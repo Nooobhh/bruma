@@ -169,20 +169,35 @@ describe('交付', () => {
     expect(await offline.delivery().publishes('main')).toBe(false)
   })
 
-  it('合并后删掉 PR 的分支；别人分叉里的分支不动，删不掉也照样发布', async () => {
+  it('合并后删掉 PR 的分支', async () => {
     const own = setup()
     await own.delivery().run()
     expect(own.github.state.deleted).toEqual(['feature/ping'])
+  })
 
-    const fork = setup()
-    fork.github.state.pr.head.repo = { full_name: 'someone/app' }
-    expect(await fork.delivery().run()).toMatchObject({ kind: 'live' })
-    expect(fork.github.state.deleted).toEqual([])
-
-    const gone = setup()
-    gone.github.state.pr.head.repo = null
-    expect(await gone.delivery().run()).toMatchObject({ kind: 'live' })
-    expect(gone.github.state.deleted).toEqual([])
+  it('交付只处理头分支在本仓库里的 PR：从别人的分叉开的（分叉删了的也算）不检查、不审查、不合并、不发布，GitHub 上什么都不动', async () => {
+    for (const repo of [{ full_name: 'someone/app' }, null]) {
+      const fork = setup()
+      fork.github.state.pr.head.repo = repo
+      expect(await fork.delivery().run()).toEqual({ kind: 'foreign' })
+      expect(fork.shells, '没跑检查、发布').toEqual([])
+      expect(fork.codex.jobs, '没审查').toEqual([])
+      expect(fork.git, '没取它的代码').toEqual([])
+      expect(fork.progress).toEqual([])
+      expect(fork.github.state.pr).toMatchObject({ merged: false, draft: false, labels: [] })
+      expect(fork.github.state.statuses.size).toBe(0)
+      expect(fork.github.state.comments).toEqual([])
+      expect(fork.github.calls.filter(args => args[0] !== 'api' || args.includes('-X')), '只读了 PR').toEqual([])
+    }
+    // 已经合并了的（你在 GitHub 上手动合的）也不归交付发布。
+    const merged = setup()
+    Object.assign(merged.github.state.pr, { state: 'closed', merged: true, merge_commit_sha: 'merge-of-head1', head: { ...merged.github.state.pr.head, repo: { full_name: 'someone/app' } } })
+    expect(await merged.delivery().run()).toEqual({ kind: 'foreign' })
+    expect(merged.shells).toEqual([])
+    // 仓库名大小写不同也是本仓库。
+    const own = setup()
+    own.github.state.pr.head.repo = { full_name: 'Owner/App' }
+    expect(await own.delivery().run()).toMatchObject({ kind: 'live' })
   })
 
   it('审查的 Codex 卡住（模型接口限流时它一声不吭地等）：连续 10 分钟没输出就结束；说明里写清卡在哪、带会话编号，不标审查失败', async () => {

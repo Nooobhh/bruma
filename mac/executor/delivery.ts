@@ -100,6 +100,8 @@ export type Delivered =
   | { kind: 'unavailable'; detail: string }
   | { kind: 'broken'; stage: 'publish' | 'verify'; merge: string; detail: string; /** 这是第几次没成。 */ attempt?: number }
   | { kind: 'closed' }
+  /** 从别人的分叉开的 PR：交付不碰，留给人自己处理。 */
+  | { kind: 'foreign' }
 
 export class DeliveryError extends Error {}
 
@@ -297,6 +299,9 @@ export function reviewPrompt(points: string | undefined, goal: string, earlier: 
   ].filter(Boolean).join('\n\n')
 }
 
+/** PR 的头分支在本仓库里（不是从别人的分叉开的）：交付只处理这种 PR。 */
+export const ownBranch = (repo: string, pull: { head?: { repo?: { full_name?: string } | null } }): boolean =>
+  String(pull.head?.repo?.full_name).toLowerCase() === repo.toLowerCase()
 /** PR 上贴着打回的标签。 */
 export const returnedLabel = (pull: { labels?: { name?: string }[] }): boolean => !!pull.labels?.some(label => label.name === RETURNED_LABEL)
 const tail = (text: string, lines = 40) => text.split('\n').filter(line => line.trim()).slice(-lines).join('\n')
@@ -434,6 +439,7 @@ export class Delivery {
 
   async run(): Promise<Delivered> {
     const pr = await this.json(`pulls/${this.job.number}`)
+    if (!ownBranch(this.job.repo, pr)) return { kind: 'foreign' }
     if (pr.state === 'closed' && !pr.merged) return { kind: 'closed' }
     const base: string = pr.base.ref
     const config = (await findDelivery(path => this.file(path, base)))?.config ?? parseDeliveryConfig(undefined)
@@ -468,10 +474,8 @@ export class Delivery {
         return await this.shelve({ kind: 'returned', stage: 'merge', detail: `合并失败：${why}` })
       }
       merge = (await this.json(`pulls/${this.job.number}`)).merge_commit_sha as string
-      // 合并后删掉 PR 的分支，免得越积越多；只删本仓库里的（别人分叉里的不归这里管），删不掉不挡发布。
-      if (String(pr.head.repo?.full_name).toLowerCase() === this.job.repo.toLowerCase()) {
-        await this.api(`git/refs/heads/${pr.head.ref}`, '-X', 'DELETE').catch(() => {})
-      }
+      // 合并后删掉 PR 的分支，免得越积越多；删不掉不挡发布。
+      await this.api(`git/refs/heads/${pr.head.ref}`, '-X', 'DELETE').catch(() => {})
     }
     if (unshipped) {
       await this.setStatus(merge, PUBLISH_STATUS, 'success', `只改了${unshipped === 'docs' ? '文档' : '项目配置'}，没单独发布`).catch(() => {})

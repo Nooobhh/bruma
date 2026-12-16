@@ -116,7 +116,7 @@ export function modelCritic(config: CriticConfig, send: typeof fetch = fetch, wa
         }
       }
     }
-    // 交付只留报错的前 200 字：最后一次的原因放最前面。
+    // 交付把它记进执行方日志：最后一次的原因放最前面。
     throw new Error([...failed].reverse().join('；'))
   }
 }

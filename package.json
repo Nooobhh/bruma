@@ -1,0 +1,27 @@
+{
+  "name": "bruma",
+  "version": "0.35.0",
+  "private": true,
+  "type": "module",
+  "description": "个人 Super Agent 中台：接事件、做研判、派工单，只在需要拍板时找你",
+  "bin": {
+    "boxci": "bin/boxci.mjs",
+    "bruma": "bin/bruma.mjs"
+  },
+  "scripts": {
+    "test": "node --test 'test/**/*.test.mjs' && vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.77.0",
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.0",
+    "typescript": "6.0.3",
+    "vitest": "4.1.8"
+  }
+}

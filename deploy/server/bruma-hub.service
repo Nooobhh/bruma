@@ -1,0 +1,16 @@
+# bruma 中台。由 deploy/server/setup.sh hub 装到 /etc/systemd/system/，__USER__、__DIR__、__NODE__ 在那时换成真的值。
+[Unit]
+Description=bruma 中台：接事件、研判、派工单
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=__NODE__ bin/bruma.mjs serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

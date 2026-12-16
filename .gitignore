@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+.runtime/
+.claude/
+.worktrees/
+
+# 讨论、方案、实现文档（开发文档）只留本地，不进 git
+docs/specs
+VERSION
+CLAUDE.md
+ROADMAP.md

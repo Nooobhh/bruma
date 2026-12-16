@@ -1,0 +1,16 @@
+# bruma 收件服务。由 deploy/server/setup.sh inbox 装到 /etc/systemd/system/，__USER__、__HOME__、__DIR__、__NODE__ 在那时换成真的值。
+[Unit]
+Description=bruma 收件服务：收各来源的事件，存一份再交给 apprise
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+EnvironmentFile=__HOME__/.config/bruma-inbox/env
+ExecStart=__NODE__ bin/inbox.mjs
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

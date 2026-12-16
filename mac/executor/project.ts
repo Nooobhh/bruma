@@ -1,0 +1,90 @@
+/**
+ * 项目自己的配置 `.bruma/project.yml`：这个项目是什么（研判靠它认项目）、编译和测试怎么跑（boxci 的阶段）、怎么交付。
+ * 接入交付的项目才放（接哪些由用户定），默认分支上有它就算接入；不上线的不写 `delivery.publish`，合并就算交付完。
+ * `name`、`box`、`env`、`stages` 和原来的 `.boxci.yml` 一样写，boxci 直接读这几项、在跑的时候细查。
+ */
+import { Document, YAMLMap, isMap as isYamlMap, parse, parseDocument } from 'yaml'
+import { RulesError, parseAgent, type Agent } from '../../shared/agents.ts'
+import { LanesError, parseLanes, type LaneRules } from './lanes.ts'
+
+export const PROJECT_FILE = '.bruma/project.yml'
+/** 旧写法：只有交付配置。迁到 project.yml 之前还认它。 */
+export const LEGACY_DELIVERY_FILE = '.bruma/delivery.yml'
+/** 找交付配置的顺序。 */
+export const DELIVERY_FILES = [PROJECT_FILE, LEGACY_DELIVERY_FILE]
+
+export class ProjectError extends Error {}
+
+export interface ProjectFile {
+  /** 不写就是仓库目录名。 */
+  name?: string
+  /** 给研判看的一句话说明。 */
+  description: string
+  agent?: Agent
+  /** boxci 的阶段名。 */
+  stages: string[]
+  /** 在本机跑的阶段（轻的）；其余上 InstaBox。 */
+  local: string[]
+  /** 改动判断的规则：一次改动走免检、直通还是完整流程。 */
+  lanes: LaneRules
+  /** 原样留着，交给交付去细查。 */
+  delivery: unknown
+}
+
+const KEYS = ['name', 'description', 'agent', 'box', 'env', 'stages', 'local', 'lanes', 'delivery']
+const isMap = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** 读出顶层的键值对；`where` 用在出错的说法里。 */
+export function projectRaw(source: string, where = PROJECT_FILE): Record<string, unknown> {
+  let raw: unknown
+  try { raw = parse(source) ?? {} } catch (error) { throw new ProjectError(`${where} 不是合法的 YAML：${error instanceof Error ? error.message : error}`) }
+  if (!isMap(raw)) throw new ProjectError(`${where} 最外层要是键值对`)
+  const extra = Object.keys(raw).filter(key => !KEYS.includes(key))
+  if (extra.length) throw new ProjectError(`${where} 里不认识 ${extra.join('、')}；能写的有 ${KEYS.join('、')}`)
+  return raw
+}
+
+export function parseProjectFile(source: string, where = PROJECT_FILE): ProjectFile {
+  const raw = projectRaw(source, where)
+  const description = typeof raw.description === 'string' ? raw.description.trim() : ''
+  if (!description) throw new ProjectError(`${where} 要写 description：一句话说明这个项目是什么，中台研判靠它认出需求属于哪个项目`)
+  if (raw.name !== undefined && !(typeof raw.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw.name))) throw new ProjectError(`${where} 的 name 只能用字母、数字、点、下划线和连字符`)
+  if (raw.stages !== undefined && !isMap(raw.stages)) throw new ProjectError(`${where} 的 stages 要是“阶段名: 命令列表”的键值对`)
+  if (raw.delivery !== undefined && raw.delivery !== null && !isMap(raw.delivery)) throw new ProjectError(`${where} 的 delivery 要是键值对`)
+  const stages = Object.keys(raw.stages ?? {})
+  const local = raw.local === undefined ? [] : Array.isArray(raw.local) ? raw.local : [raw.local]
+  const strange = local.filter(stage => typeof stage !== 'string' || !stages.includes(stage))
+  if (strange.length) throw new ProjectError(`${where} 的 local 要写 stages 里有的阶段名（${stages.join('、') || '还没有阶段'}），不认识 ${strange.join('、')}`)
+  let lanes: LaneRules
+  try { lanes = parseLanes(raw.lanes, where) } catch (error) { throw error instanceof LanesError ? new ProjectError(error.message) : error }
+  let agent: Agent | undefined
+  try { if (raw.agent !== undefined) agent = parseAgent(raw.agent, `${where} 的 agent `) }
+  catch (error) { throw error instanceof RulesError ? new ProjectError(error.message) : error }
+  return { ...(raw.name ? { name: raw.name as string } : {}), description, ...(agent ? { agent } : {}), stages, local: local as string[], lanes, delivery: raw.delivery ?? {} }
+}
+
+/**
+ * 新写一份 project.yml：`description` 加上旧的 .boxci.yml（整段搬到顶层）和旧的 delivery.yml（放进 delivery），注释照留。
+ * 旧文件写错的在这里就报出来，免得搬过去才发现。
+ */
+export function composeProjectFile(input: { description: string; boxci?: string | undefined; delivery?: string | undefined }): string {
+  const doc = new Document({ description: input.description.trim() })
+  const root = doc.contents as unknown as { items: unknown[] }
+  const old = (source: string, name: string) => {
+    const parsed = parseDocument(source)
+    if (parsed.errors.length) throw new ProjectError(`${name} 不是合法的 YAML：${parsed.errors[0]!.message}`)
+    if (parsed.contents !== null && !isYamlMap(parsed.contents)) throw new ProjectError(`${name} 最外层要是键值对`)
+    return parsed.contents as YAMLMap | null
+  }
+  if (input.boxci) {
+    const boxci = old(input.boxci, '.boxci.yml')
+    for (const pair of boxci?.items ?? []) root.items.push(pair)
+  }
+  if (input.delivery) {
+    const delivery = old(input.delivery, LEGACY_DELIVERY_FILE)
+    if (delivery?.items.length) doc.set('delivery', delivery)
+  }
+  const text = doc.toString({ lineWidth: 0 })
+  projectRaw(text)
+  return text
+}

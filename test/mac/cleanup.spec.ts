@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { parseWorktrees, sweep, toTrash } from '../../mac/executor/cleanup.ts'
+import { inUse, parseProcs, parseWorktrees, sweep, toTrash, type Proc } from '../../mac/executor/cleanup.ts'
 
 // 每个用例要起几十次真的 git；和别的测试文件一起跑时机器忙，默认的 5 秒不够。
 vi.setConfig({ testTimeout: 30_000 })
@@ -20,9 +20,13 @@ function setup() {
   /** 已合并的 PR：分支名 → 合并时的头提交。 */
   const merged = new Map<string, string>()
   const trash = join(root, 'trash')
+  /** 本机进程的工作目录：假的，用例往里放；`lsof.works` 为 false 时查不了。 */
+  const procs: Proc[] = []
+  const lsof = { works: true }
   const io = {
     // 废纸篓也在临时目录里，不碰本机真的。
     discard: async (path: string) => { toTrash(path, trash) },
+    processes: async () => { if (!lsof.works) throw new Error('lsof 失败'); return procs },
     git: async (args: string[]) => raw(root, args),
     gh: async (args: string[]) => { const head = args[args.indexOf('--head') + 1]!; return merged.has(head) ? JSON.stringify([{ number: 7, headRefOid: merged.get(head) }]) : '[]' },
   }
@@ -40,7 +44,7 @@ function setup() {
     raw(root, ['clone', '-q', origin, scratch]); writeFileSync(join(scratch, `${name.replace('/', '-')}.txt`), 'x\n'); raw(scratch, ['add', '-A']); raw(scratch, ['commit', '-q', '-m', `${name} (#7)`]); raw(scratch, ['push', '-q', 'origin', 'main'])
     raw(origin, ['branch', '-q', '-D', name])
   }
-  return { work, git, io, branch, mergePr, raw, trash }
+  return { work, git, io, branch, mergePr, raw, trash, procs, lsof }
 }
 
 describe('PR 合并后清本机的分支和 worktree', () => {
@@ -144,6 +148,45 @@ describe('PR 合并后清本机的分支和 worktree', () => {
       `worktree ${idle} 挪进了废纸篓`, '删掉本机分支 bruma/bbbb2222（改动已经都在 main 里）'])
     for (const dir of [unmerged.dir, dirty, open.dir]) expect(existsSync(dir), dir).toBe(true)
     expect(t.git('branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['bruma/cccc3333', 'bruma/dddd4444', 'bruma/ffff6666', 'main'])
+  })
+
+  it('worktree 里还有会话在用（后台在等合并结果）：这一遍不清、说清为什么；下一遍没人用了再清', async () => {
+    const t = setup()
+    const a = t.branch('fix/a', '.worktrees/a')
+    t.mergePr('fix/a', a.tip)
+    // 会话的主进程停在主目录（启动的地方），它在 worktree 子目录里起了个后台循环等合并结果；隔壁同名前缀的目录不算。
+    t.procs.push({ pid: 100, command: 'claude', cwd: t.work },
+      { pid: 4242, command: 'zsh', cwd: join(a.dir, 'src') },
+      { pid: 4300, command: 'zsh', cwd: `${a.dir}-other` })
+    expect(await sweep(t.io, t.work, 'owner/app', 'main')).toEqual([`worktree ${a.dir} 还有进程在用（zsh 4242），留到下一遍再清（fix/a：PR #7 已合并）`])
+    expect(existsSync(a.dir)).toBe(true)
+    expect(t.git('branch', '--list', 'fix/a'), '分支也留着').not.toBe('')
+
+    // 等的循环结束了：下一遍照常清，主目录里的会话不挡。
+    t.procs.splice(1, 1)
+    expect(await sweep(t.io, t.work, 'owner/app', 'main')).toEqual([`worktree ${a.dir} 挪进了废纸篓`, '删掉本机分支 fix/a（PR #7 已合并）'])
+    expect(existsSync(a.dir)).toBe(false)
+    expect(t.git('branch', '--list', 'fix/a')).toBe('')
+  })
+
+  it('查不了有没有进程在用：当有人在用，不清', async () => {
+    const t = setup()
+    const a = t.branch('fix/a', '.worktrees/a')
+    t.mergePr('fix/a', a.tip)
+    t.lsof.works = false
+    expect(await sweep(t.io, t.work, 'owner/app', 'main')).toEqual([`worktree ${a.dir} 查不了有没有进程在用（lsof 失败），留到下一遍再清（fix/a：PR #7 已合并）`])
+    expect(existsSync(a.dir)).toBe(true)
+  })
+
+  it('读 lsof 列的进程和工作目录', async () => {
+    const procs = parseProcs('p1\nclaunchd\nfcwd\nn/\np20\nczsh\nfcwd\nn/r/.worktrees/x\np21\nctail\nfcwd\nn/r/.worktrees/x/src\np30\ncsleep\nfcwd\nn/r/.worktrees/x\np31\ncnode\nfcwd\nn/r/.worktrees/x\n')
+    expect(procs.slice(0, 3)).toEqual([{ pid: 1, command: 'launchd', cwd: '/' }, { pid: 20, command: 'zsh', cwd: '/r/.worktrees/x' }, { pid: 21, command: 'tail', cwd: '/r/.worktrees/x/src' }])
+    expect(await inUse(async () => procs, '/r/.worktrees/x')).toBe('还有进程在用（zsh 20、tail 21、sleep 30 等 4 个）')
+    expect(await inUse(async () => procs, '/r/.worktrees/y')).toBe('')
+    // launchd 起的执行方没设 locale：lsof 把中文写成 `\xe4` 这样的字节，反斜杠写成 `\\`。还原了才认得出 worktree。
+    const escaped = parseProcs('p40\ncsleep\nfcwd\nn/r/.worktrees/\\xe4\\xbf\\xae\\xe5\\xa4\\x8d a\\\\b/src\n')
+    expect(escaped[0]!.cwd).toBe('/r/.worktrees/修复 a\\b/src')
+    expect(await inUse(async () => escaped, '/r/.worktrees/修复 a\\b')).toBe('还有进程在用（sleep 40）')
   })
 
   it('读 git worktree list', () => {

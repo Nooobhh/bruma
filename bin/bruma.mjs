@@ -436,6 +436,7 @@ const commands = {
     const io = {
       git: (args, cwd) => run('git', args, cwd), gh: args => run('gh', args, homedir()), say: line => console.log(line),
       discard: async path => { (await import('../mac/executor/cleanup.ts')).toTrash(path) },
+      processes: async () => { const { LSOF, parseProcs } = await import('../mac/executor/cleanup.ts'); return parseProcs(await run(LSOF[0], LSOF.slice(1))) },
       // 检查用和交付同一个命令；boxci 就在这个命令旁边，不靠 PATH 找。
       check: stages => new Promise(resolve => spawn(process.execPath, [join(REPO, 'bin', 'boxci.mjs'), 'run', ...stages], { cwd: top, stdio: 'inherit' }).on('close', code => resolve(code ?? 1))),
     }

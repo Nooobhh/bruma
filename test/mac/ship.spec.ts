@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { BIG_LINES, FULL_LABEL, LANE_STATUS, ShipError, handedNotice, ship, type ShipIO } from '../../mac/cli/ship.ts'
-import { toTrash } from '../../mac/executor/cleanup.ts'
+import { toTrash, type Proc } from '../../mac/executor/cleanup.ts'
 import { hookScript } from '../../mac/hooks/private-words.mjs'
 
 // 每个用例要起几十次真的 git；和别的测试文件一起跑时机器忙，默认的 5 秒不够。
@@ -27,6 +27,8 @@ function setup(options: { check?: number; prs?: { number: number; isDraft: boole
   write('.bruma/project.yml', options.project ?? PROJECT); write('src/a.ts', 'one\n'); write('README.md', '# 练手\n')
   commit('init'); raw(work, ['push', '-q', '-u', 'origin', 'main']); raw(work, ['remote', 'set-head', 'origin', 'main'])
   const gh: string[][] = [], said: string[] = [], checks: string[][] = []
+  /** 本机进程的工作目录：假的，用例往里放。 */
+  const procs: Proc[] = []
   const io: ShipIO = {
     // 只有“origin 是哪个 GitHub 仓库”是假的，其余都是真 git。
     git: async (args, cwd) => args.join(' ') === 'remote get-url origin' ? 'https://github.com/owner/app.git\n' : raw(cwd ?? work, args),
@@ -35,11 +37,12 @@ function setup(options: { check?: number; prs?: { number: number; isDraft: boole
     say: line => { said.push(line) },
     // 废纸篓在临时目录里，不碰本机真的。
     discard: async path => { toTrash(path, join(root, 'trash')) },
+    processes: async () => procs,
   }
   const git = (...args: string[]) => raw(work, args).trim()
   const onMain = (format = '%s') => raw(origin, ['log', `--format=${format}`, 'main']).trim().split('\n')
   const statuses = () => gh.filter(args => args[0] === 'api').map(args => ({ sha: args[1]!.split('/').at(-1), context: args.find(item => item.startsWith('context='))!.slice(8), description: args.find(item => item.startsWith('description='))!.slice(12) }))
-  return { io, gh, said, checks, write, commit, git, onMain, statuses, origin, raw, trash: join(root, 'trash') }
+  return { io, gh, said, checks, procs, write, commit, git, onMain, statuses, origin, raw, trash: join(root, 'trash') }
 }
 
 describe('bruma ship', () => {
@@ -100,6 +103,38 @@ describe('bruma ship', () => {
     expect(w.git('worktree', 'list').split('\n')).toHaveLength(1)
     expect(w.git('rev-parse', 'HEAD'), '主目录跟上了').toBe((landed as { commit: string }).commit)
     expect(w.onMain()).toEqual(['fix: change made in a worktree', 'init'])
+  })
+
+  it('直通合入后，worktree 里还有别的进程（会话的后台任务）就不挪走；ship 自己这条命令和跑它的会话不算', async () => {
+    const t = setup()
+    t.git('worktree', 'add', '-q', '-b', 'fix/busy', '.worktrees/busy')
+    const wt = t.git('rev-parse', '--show-toplevel') + '/.worktrees/busy'
+    writeFileSync(join(t.git('rev-parse', '--show-toplevel'), '.git', 'info', 'exclude'), '.worktrees/\n')
+    writeFileSync(join(wt, 'src', 'a.ts'), 'one\nfour\n')
+    t.raw(wt, ['commit', '-q', '-am', 'fix: change made in a busy worktree'])
+    // 会话是在这个 worktree 里开的（herdr 窗口的 shell → agent → 这条命令的 shell → ship，管道里还有个 tail），agent 带着辅助进程：都在它里面，都不算。
+    const at = (pid: number, pgid: number, ppid: number, command: string, cwd = wt): Proc => ({ pid, pgid, ppid, command, cwd })
+    t.procs.push(at(200, 200, 1, 'zsh'), at(300, 300, 200, 'claude'), at(301, 300, 300, 'node'),
+      at(400, 400, 300, 'zsh'), at(process.pid, 400, 400, 'node'), at(401, 400, 400, 'tail'), at(500, 500, 300, 'zsh', t.git('rev-parse', '--show-toplevel')))
+    // 这个会话的后台任务（自成一组）在子目录里等着：算有人在用。
+    t.procs.push(at(600, 600, 300, 'sleep', join(wt, 'src')))
+    const io = { ...t.io, git: async (args: string[], cwd?: string) => args.join(' ') === 'remote get-url origin' ? 'https://github.com/owner/app.git\n' : t.raw(cwd ?? wt, args) }
+    const landed = await ship(io)
+    expect(landed).toMatchObject({ kind: 'landed', cleaned: `这个 worktree（${wt}）还有进程在用（sleep 600），没挪走、分支 fix/busy 也留着：它们用完了再清` })
+    expect(t.onMain(), '改动照样合入了').toEqual(['fix: change made in a busy worktree', 'init'])
+    expect(existsSync(wt)).toBe(true)
+    expect(t.git('branch', '--list', 'fix/busy')).not.toBe('')
+
+    // 后台任务结束了：再来一次同样的合入（另开一个 worktree），只剩 ship 自己那一摊，照常挪走。
+    t.procs.splice(t.procs.findIndex(proc => proc.pid === 600), 1)
+    t.git('worktree', 'add', '-q', '-b', 'fix/free', '.worktrees/free')
+    const free = t.git('rev-parse', '--show-toplevel') + '/.worktrees/free'
+    for (const proc of t.procs) if (proc.cwd === wt) proc.cwd = free
+    writeFileSync(join(free, 'src', 'a.ts'), 'one\nfive\n')
+    t.raw(free, ['commit', '-q', '-am', 'fix: change made in a free worktree'])
+    const again = await ship({ ...io, git: async (args: string[], cwd?: string) => args.join(' ') === 'remote get-url origin' ? 'https://github.com/owner/app.git\n' : t.raw(cwd ?? free, args) })
+    expect((again as { cleaned: string }).cleaned).toContain('分支 fix/free 删掉了，这个 worktree')
+    expect(existsSync(free)).toBe(false)
   })
 
   it('只改文档：免检，不跑检查，直接合入', async () => {

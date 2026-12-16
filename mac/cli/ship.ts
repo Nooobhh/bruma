@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { FULL_LABEL, LANE_NAME, LANE_STATUS, codeSize, laneOf, parseNumstat, type Lane } from '../executor/lanes.ts'
 import { CHECK_STATUS, DeliveryError, deliveryFrom } from '../executor/delivery.ts'
 import { PROJECT_FILE, ProjectError, parseProjectFile } from '../executor/project.ts'
-import { parseWorktrees } from '../executor/cleanup.ts'
+import { inUse, parseWorktrees, type Proc } from '../executor/cleanup.ts'
 import { TITLE_HINT, titleProblem } from '../hooks/guard.mjs'
 import { MARKER, findWords, readWords, wordsFile } from '../hooks/private-words.mjs'
 
@@ -32,6 +32,8 @@ export interface ShipIO {
   say(line: string): void
   /** 把一个目录挪进废纸篓（清掉合入后的 worktree 用；里面被忽略的文件删了找不回来，所以不直接删）。 */
   discard(path: string): Promise<void>
+  /** 本机各进程的工作目录（见 cleanup.ts 的 `LSOF`）：worktree 还有别人在用就不挪走。 */
+  processes(): Promise<Proc[]>
 }
 export interface ShipOptions {
   full?: boolean; dry?: boolean; message?: string
@@ -60,7 +62,7 @@ export function handedNotice(url: string, opened: boolean | undefined, env: Node
 
 /**
  * 直接合入之后把这条分支清掉：GitHub 上推过的删掉；在主目录里就切回默认分支并跟上、删本机分支；
- * 在一个 worktree 里就把 worktree 挪进废纸篓（主目录正停在默认分支上、又干净的话顺手跟上）。清不成不算失败，改动已经合入了。
+ * 在一个 worktree 里就把 worktree 挪进废纸篓（主目录正停在默认分支上、又干净的话顺手跟上）；里面还有别的进程在用就留着。清不成不算失败，改动已经合入了。
  */
 async function tidy(io: ShipIO, branch: string, base: string): Promise<string | undefined> {
   try {
@@ -75,6 +77,9 @@ async function tidy(io: ShipIO, branch: string, base: string): Promise<string | 
     }
     const mainOnBase = trees[0]!.branch === base && !(await quiet(io.git(['-C', main, 'status', '--porcelain'])))
     await quiet(io.git(['-C', main, ...(mainOnBase ? ['merge', '-q', '--ff-only', `origin/${base}`] : ['fetch', '-q', 'origin', `${base}:${base}`])]))
+    // 除了 ship 自己这条命令和跑它的会话，还有进程在这个 worktree 里（会话的后台任务、别的会话）：不挪走，交给你。
+    const busy = await inUse(() => io.processes(), here, process.pid)
+    if (busy) return `这个 worktree（${here}）${busy}，没挪走、分支 ${branch} 也留着：它们用完了再清`
     // 先让这个 worktree 放开分支才删得掉它；挪走 worktree 放最后：之后这个目录就没了。
     await io.git(['checkout', '-q', '--detach'])
     await io.git(['-C', main, 'branch', '-q', '-D', branch])

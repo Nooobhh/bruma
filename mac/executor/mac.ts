@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { codexRunner, type Codex, type CodexResult, type CodexRun } from './codex.ts'
 import { RETURN_LABEL, TICKET_LABEL, hcHerdr, type Herdr, type Pane } from './herdr.ts'
 import { systemProxy } from './proxy.ts'
-import { sweep, toTrash } from './cleanup.ts'
+import { LSOF, parseProcs, sweep, toTrash } from './cleanup.ts'
 import { Delivery, MAX_PUBLISHES, MAX_ROUNDS, bypasses, returnedLabel, type Delivered, type Reviewer, type Shell } from './delivery.ts'
 import { resume } from './resume.ts'
 import { DELIVERY_FILES, PROJECT_FILE } from './project.ts'
@@ -884,7 +884,8 @@ export class Executor {
   /** 清一个仓库本机上已合并的分支和 worktree（见 cleanup.ts），结束了的工单的分支也一起清；出错只记日志，不耽误交付。 */
   private async cleanup(repo: string, local: string): Promise<void> {
     try {
-      for (const done of await sweep({ git: args => this.run('git', args), gh: args => this.run('gh', args), discard: async path => { toTrash(path) } }, local, repo, await this.branchOf(local), await this.finished())) this.log(`清理 ${repo}：${done}`)
+      for (const done of await sweep({ git: args => this.run('git', args), gh: args => this.run('gh', args), discard: async path => { toTrash(path) },
+        processes: async () => parseProcs(await this.run(LSOF[0], LSOF.slice(1))) }, local, repo, await this.branchOf(local), await this.finished())) this.log(`清理 ${repo}：${done}`)
     } catch (error) { this.log(`清理 ${repo} 本机的分支出错：${error instanceof Error ? error.message.slice(0, 200) : error}`) }
   }
   /** 默认分支上只改了文档的提交：不用发布，找待发布的小改动时越过去。 */

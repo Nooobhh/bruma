@@ -155,9 +155,9 @@ describe('PR 合并后清本机的分支和 worktree', () => {
     const a = t.branch('fix/a', '.worktrees/a')
     t.mergePr('fix/a', a.tip)
     // 会话的主进程停在主目录（启动的地方），它在 worktree 子目录里起了个后台循环等合并结果；隔壁同名前缀的目录不算。
-    t.procs.push({ pid: 100, pgid: 100, ppid: 1, command: 'claude', cwd: t.work },
-      { pid: 4242, pgid: 4242, ppid: 100, command: 'zsh', cwd: join(a.dir, 'src') },
-      { pid: 4300, pgid: 4300, ppid: 100, command: 'zsh', cwd: `${a.dir}-other` })
+    t.procs.push({ pid: 100, command: 'claude', cwd: t.work },
+      { pid: 4242, command: 'zsh', cwd: join(a.dir, 'src') },
+      { pid: 4300, command: 'zsh', cwd: `${a.dir}-other` })
     expect(await sweep(t.io, t.work, 'owner/app', 'main')).toEqual([`worktree ${a.dir} 还有进程在用（zsh 4242），留到下一遍再清（fix/a：PR #7 已合并）`])
     expect(existsSync(a.dir)).toBe(true)
     expect(t.git('branch', '--list', 'fix/a'), '分支也留着').not.toBe('')
@@ -178,15 +178,13 @@ describe('PR 合并后清本机的分支和 worktree', () => {
     expect(existsSync(a.dir)).toBe(true)
   })
 
-  it('读 lsof 列的进程和工作目录；认谁在用一个目录时，自己和上级进程所在的组不算', async () => {
-    const procs = parseProcs('p1\ng1\nR0\nclaunchd\nfcwd\nn/\np20\ng20\nR1\nczsh\nfcwd\nn/r/.worktrees/x\np21\ng20\nR20\nctail\nfcwd\nn/r/.worktrees/x/src\np30\ng30\nR1\ncsleep\nfcwd\nn/r/.worktrees/x\n')
-    expect(procs).toEqual([{ pid: 1, pgid: 1, ppid: 0, command: 'launchd', cwd: '/' }, { pid: 20, pgid: 20, ppid: 1, command: 'zsh', cwd: '/r/.worktrees/x' },
-      { pid: 21, pgid: 20, ppid: 20, command: 'tail', cwd: '/r/.worktrees/x/src' }, { pid: 30, pgid: 30, ppid: 1, command: 'sleep', cwd: '/r/.worktrees/x' }])
-    expect(await inUse(async () => procs, '/r/.worktrees/x')).toBe('还有进程在用（zsh 20、tail 21、sleep 30）')
-    expect(await inUse(async () => procs, '/r/.worktrees/x', 21), '自己那一组不算，别的组照算').toBe('还有进程在用（sleep 30）')
+  it('读 lsof 列的进程和工作目录', async () => {
+    const procs = parseProcs('p1\nclaunchd\nfcwd\nn/\np20\nczsh\nfcwd\nn/r/.worktrees/x\np21\nctail\nfcwd\nn/r/.worktrees/x/src\np30\ncsleep\nfcwd\nn/r/.worktrees/x\np31\ncnode\nfcwd\nn/r/.worktrees/x\n')
+    expect(procs.slice(0, 3)).toEqual([{ pid: 1, command: 'launchd', cwd: '/' }, { pid: 20, command: 'zsh', cwd: '/r/.worktrees/x' }, { pid: 21, command: 'tail', cwd: '/r/.worktrees/x/src' }])
+    expect(await inUse(async () => procs, '/r/.worktrees/x')).toBe('还有进程在用（zsh 20、tail 21、sleep 30 等 4 个）')
     expect(await inUse(async () => procs, '/r/.worktrees/y')).toBe('')
     // launchd 起的执行方没设 locale：lsof 把中文写成 `\xe4` 这样的字节，反斜杠写成 `\\`。还原了才认得出 worktree。
-    const escaped = parseProcs('p40\ng40\nR1\ncsleep\nfcwd\nn/r/.worktrees/\\xe4\\xbf\\xae\\xe5\\xa4\\x8d a\\\\b/src\n')
+    const escaped = parseProcs('p40\ncsleep\nfcwd\nn/r/.worktrees/\\xe4\\xbf\\xae\\xe5\\xa4\\x8d a\\\\b/src\n')
     expect(escaped[0]!.cwd).toBe('/r/.worktrees/修复 a\\b/src')
     expect(await inUse(async () => escaped, '/r/.worktrees/修复 a\\b')).toBe('还有进程在用（sleep 40）')
   })

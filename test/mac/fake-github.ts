@@ -66,7 +66,8 @@ export function fakeGitHub(repo = 'owner/app', number = 7) {
       // 查询里问了几个仓库就回几个，都是这一个仓库现在的样子：默认分支的头提交、开着的 PR。
       const asked = args.join(' ').match(/r\d+: repository/g) ?? []
       const now = { defaultBranchRef: { target: { oid: state.pushed.at(-1)?.sha ?? state.main.at(-1)! } },
-        pullRequests: { nodes: state.pr.state === 'open' ? [{ number, isDraft: state.pr.draft, headRefOid: state.pr.head.sha, labels: { nodes: state.pr.labels } }] : [] } }
+        pullRequests: { nodes: state.pr.state === 'open' ? [{ number, isDraft: state.pr.draft, isCrossRepository: state.pr.head.repo?.full_name.toLowerCase() !== repo.toLowerCase(),
+          headRefOid: state.pr.head.sha, labels: { nodes: state.pr.labels } }] : [] } }
       return JSON.stringify({ data: Object.fromEntries(asked.map((_, index) => [`r${index}`, now])) })
     }
     const target = args.find(arg => arg.startsWith(prefix))

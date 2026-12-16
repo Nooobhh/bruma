@@ -14,7 +14,7 @@ import { codexRunner, type Codex, type CodexResult, type CodexRun } from './code
 import { RETURN_LABEL, TICKET_LABEL, hcHerdr, type Herdr, type Pane } from './herdr.ts'
 import { systemProxy } from './proxy.ts'
 import { LSOF, parseProcs, sweep, toTrash } from './cleanup.ts'
-import { Delivery, MAX_PUBLISHES, MAX_ROUNDS, bypasses, returnedLabel, type Delivered, type Reviewer, type Shell } from './delivery.ts'
+import { Delivery, MAX_PUBLISHES, MAX_ROUNDS, bypasses, ownBranch, returnedLabel, type Delivered, type Reviewer, type Shell } from './delivery.ts'
 import { resume } from './resume.ts'
 import { DELIVERY_FILES, PROJECT_FILE } from './project.ts'
 import { discover } from './discover.ts'
@@ -293,6 +293,8 @@ export class Executor {
   private readonly reminded = new Set<string>()
   /** 报过“已关闭”的 PR，免得每次查 GitHub 都去报一遍。 */
   private readonly closed = new Set<string>()
+  /** 记过日志的、从别人的分叉开的 PR。 */
+  private readonly foreign = new Set<string>()
   private readonly handoff: string
   private readonly now: () => number
   /** 兼任通知发送方时才有。 */
@@ -616,7 +618,8 @@ export class Executor {
 
   /**
    * 定时查 GitHub：这台机器上登记了仓库、main 上放了交付配置的项目，开着的非草稿 PR 都去交付。
-   * 不管 PR 是谁开的（中台派的会话、你在 Claude Code 里、Mac Alma 的 herdr），开出非草稿 PR 就算开发完了。
+   * 不管 PR 是谁开的（中台派的会话、你在 Claude Code 里、Mac Alma 的 herdr），开出非草稿 PR 就算开发完了；
+   * 只认头分支在本仓库里的，从别人的分叉开的留给你自己处理。
    */
   async scan(): Promise<void> {
     await this.discover().catch(error => { this.log(`报项目给中台出错：${error instanceof Error ? error.message : error}`) })
@@ -636,6 +639,7 @@ export class Executor {
         await this.forget(project.repo, pulls)
         // 打回时交付把 PR 转成了草稿（贴着打回的标签）：照样看，推了新提交就转回正式再交付。你自己开的草稿不碰。
         for (const pull of pulls.filter(item => !item.draft || returnedLabel(item))) {
+          if (!ownBranch(project.repo, pull)) { this.stranger(`${project.repo}#${pull.number}`); continue }
           const base = pull.base.ref as string
           if (!configured.has(base)) {
             let found = false
@@ -864,7 +868,7 @@ export class Executor {
   }
   /** 一次查询看所有项目：默认分支的头提交、开着的 PR（编号、是不是草稿、头提交、标签）。 */
   private async glance(projects: Project[]): Promise<Map<string, { mark: string; waiting: boolean }>> {
-    const fields = 'defaultBranchRef { target { oid } } pullRequests(states: OPEN, first: 50) { nodes { number isDraft headRefOid labels(first: 10) { nodes { name } } } }'
+    const fields = 'defaultBranchRef { target { oid } } pullRequests(states: OPEN, first: 50) { nodes { number isDraft isCrossRepository headRefOid labels(first: 10) { nodes { name } } } }'
     const query = `query { ${projects.map((project, index) => {
       const [owner, name] = project.repo.split('/')
       return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ${fields} }`
@@ -874,7 +878,8 @@ export class Executor {
     projects.forEach((project, index) => {
       const repo = data[`r${index}`]
       if (!repo) return
-      const pulls = ((repo.pullRequests?.nodes ?? []) as any[]).map(pull => ({ number: pull.number, draft: !!pull.isDraft, head: pull.headRefOid, labels: ((pull.labels?.nodes ?? []) as { name: string }[]).map(label => ({ name: label.name })) }))
+      // 从别人的分叉开的 PR 交付不碰：它开着、推了提交都不算动静。
+      const pulls = ((repo.pullRequests?.nodes ?? []) as any[]).filter(pull => !pull.isCrossRepository).map(pull => ({ number: pull.number, draft: !!pull.isDraft, head: pull.headRefOid, labels: ((pull.labels?.nodes ?? []) as { name: string }[]).map(label => ({ name: label.name })) }))
       out.set(project.repo, { mark: JSON.stringify([repo.defaultBranchRef?.target?.oid ?? '', pulls]), waiting: pulls.some(pull => !pull.draft || returnedLabel(pull)) })
     })
     return out
@@ -913,6 +918,7 @@ export class Executor {
         const progress = ticket ? (text: string) => this.report(ticket.id, 'waiting', `${text}（${pr.url}）`) : (text: string) => this.prStatus(pr, text)
         const goal = ticket ? [ticket.title, ticket.mandate?.scope].filter(Boolean).join('\n\n') : undefined
         const result = await this.delivery(pr, target.reviewer, target.local, progress, goal).run()
+        if (result.kind === 'foreign') { this.stranger(name); return }
         await this.settle(target, result)
         this.log(`交付 ${name} 结束：${result.kind}${'detail' in result ? `：${result.detail}` : ''}${'unversioned' in result && result.unversioned ? `（版本号没切成：${result.unversioned}）` : ''}`)
         // 合并了：顺手把本机上那条分支和它的 worktree 清掉。
@@ -1021,7 +1027,7 @@ export class Executor {
    * 交付走完一趟之后。有工单的：上线了结束工单，没过的发回原会话，要拍板的报 blocked。
    * 没工单的（你自己开的 PR）：没有会话可发回，结果和没过的意见都经 Alma 告诉你。
    */
-  private async settle(target: Target, result: Delivered): Promise<void> {
+  private async settle(target: Target, result: Exclude<Delivered, { kind: 'foreign' }>): Promise<void> {
     const { ticket, pr } = target
     const name = `${pr.repo}#${pr.number}`
     const outcome = this.outcomeOf(result)
@@ -1326,6 +1332,12 @@ export class Executor {
     const given = record ? await this.recheck(record) : ''
     await this.prNotice(key, pr, `打回的 PR ${Math.floor(since / 3600_000)} 小时还没人改`, `${given ? `${given}\n\n` : ''}${pr.url}`, 'failure')
     this.reminded.add(key)
+  }
+  /** 从别人的分叉开的 PR：交付不碰，留给你自己处理；日志里记一笔，同一个只记一次。 */
+  private stranger(name: string): void {
+    if (this.foreign.has(name)) return
+    this.foreign.add(name)
+    this.log(`${name} 是从别人的分叉开的 PR，交付不碰，留给你自己处理`)
   }
   /** 已经不开着的 PR（合并了、你关掉了）：丢掉它的打回交接，收掉为它新开的会话。续上的原会话是你自己的，不收。 */
   private async forget(repo: string, open: { number: number }[]): Promise<void> {

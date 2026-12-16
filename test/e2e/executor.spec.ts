@@ -380,6 +380,40 @@ describe('Mac 执行方', () => {
     expect(messages.map((item: any) => [item.pr, item.tone])).toEqual([['owner/app#7', 'success']])
   })
 
+  it('交付只处理头分支在本仓库里的 PR：从别人的分叉开的不检查、不审查、不合并，留给你自己处理，日志里记一笔、同一个只记一次；本仓库分支开的照常交付', async () => {
+    const { executor, call, codex, github, shells, logs } = await setup()
+    github.state.pr.head.repo = { full_name: 'stranger/app' }
+    await executor.scan()
+    await executor.scan()
+    expect(codex.jobs).toEqual([])
+    expect(shells).toEqual([])
+    expect(github.state.pr).toMatchObject({ merged: false, draft: false, labels: [] })
+    expect(github.state.statuses.size).toBe(0)
+    expect((await call('GET', '/outbox')).messages).toEqual([])
+    // 挑 PR 时就跳过：不进交付的队伍，日志里也只有这一笔。
+    expect(logs.filter(line => line.includes('owner/app#7'))).toEqual(['owner/app#7 是从别人的分叉开的 PR，交付不碰，留给你自己处理'])
+
+    github.state.pr.head.repo = { full_name: 'owner/app' }
+    await executor.scan()
+    expect(github.state.pr).toMatchObject({ merged: true })
+  })
+
+  it('工单报做完时附的链接指向从别人的分叉开的 PR：一样不交付，日志里记一笔', async () => {
+    const { executor, ask, call, codex, github, shells, logs } = await setup()
+    const ticket = await ask('看看 acme 的 #7')
+    await executor.take()
+    Object.assign(github.state.pr.head, { repo: { full_name: 'stranger/app' }, ref: `bruma/${ticket.id.slice(0, 8)}` })
+    await call('POST', `/tickets/${ticket.id}/report`, { state: 'ready', summary: '看过了，https://github.com/owner/app/pull/7' })
+    await executor.ship(ticket.id)
+    expect(logs.filter(line => line.includes('分叉'))).toEqual(['owner/app#7 是从别人的分叉开的 PR，交付不碰，留给你自己处理'])
+    await executor.scan()
+    expect(codex.jobs).toEqual([])
+    expect(shells).toEqual([])
+    expect(github.state.pr).toMatchObject({ merged: false, draft: false })
+    expect(github.state.statuses.size).toBe(0)
+    expect(logs.filter(line => line.includes('分叉')), '同一个只记一次').toHaveLength(1)
+  })
+
   it('发布命令说还有一步要人做：上线通知的标题和正文都说出来，不报发布失败；要你动手，飞书上红色、@你', async () => {
     const { executor, call, github, outage } = await setup()
     await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'd', path: '/repos/acme', repo: 'owner/app' }] })
@@ -937,6 +971,19 @@ describe('Mac 执行方', () => {
     expect(await round(), '刚变').toBeGreaterThan(0)
     clock.now += 16 * 60_000
     expect(await round()).toBe(0)
+  })
+
+  it('从别人的分叉开的 PR 不算等着交付、也不算动静：开着不为它每轮细查，它推了新提交也不细查', async () => {
+    const clock = { now: Date.now() }
+    const { executor, github } = await setup(undefined, '', '', 'ready', { now: () => clock.now })
+    github.state.glance = true
+    github.state.pr.head.repo = { full_name: 'stranger/app' }
+    const round = async () => { const before = github.calls.length; await executor.scan(); return github.calls.slice(before).filter(args => args[1] !== 'graphql').length }
+    await round()
+    clock.now += 16 * 60_000
+    expect(await round(), '开着的非草稿 PR 是分叉来的：不细查').toBe(0)
+    github.state.pr.head.sha = 'head2'
+    expect(await round(), '它推了新提交：不算动静').toBe(0)
   })
 
   it('发布没成的项目接着盯：到点重试，不因为“没变化”被跳过', async () => {

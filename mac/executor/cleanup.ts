@@ -31,6 +31,14 @@ export interface CleanupIO {
  */
 export const LSOF = ['/usr/sbin/lsof', '-w', '-g', '-R', '-d', 'cwd', '-F', 'pgRcn'] as const
 
+const ESCAPED: Record<string, number> = { b: 8, f: 12, n: 10, r: 13, t: 9, '\\': 92 }
+/**
+ * lsof 把路径里的反斜杠、控制字符写成 `\\`、`\n`，没设 UTF-8 locale 时（launchd 起的执行方就没设）非 ASCII 字节写成 `\xe4`：
+ * 还原成原样，才能和 git 给的路径比。
+ */
+const lsofPath = (text: string) => Buffer.concat(text.split(/(\\x[0-9a-f]{2}|\\[bfnrt\\])/)
+  .map((part, index) => Buffer.from(index % 2 ? [part[1] === 'x' ? parseInt(part.slice(2), 16) : ESCAPED[part[1]!]!] : part))).toString()
+
 /** 读 `LSOF` 的输出：每个进程一段，`p` 编号、`g` 进程组、`R` 父进程、`c` 命令名，`n` 是工作目录。 */
 export function parseProcs(text: string): Proc[] {
   const procs: Proc[] = []
@@ -42,8 +50,8 @@ export function parseProcs(text: string): Proc[] {
     else if (field === 'R') at.ppid = Number(value)
     else if (field === 'c') at.command = value
     else if (field === 'n' && at.pid !== undefined && at.cwd === undefined) {
-      at.cwd = value
-      procs.push({ pid: at.pid, pgid: at.pgid ?? at.pid, ppid: at.ppid ?? 0, command: at.command ?? '', cwd: value })
+      at.cwd = lsofPath(value)
+      procs.push({ pid: at.pid, pgid: at.pgid ?? at.pid, ppid: at.ppid ?? 0, command: at.command ?? '', cwd: at.cwd })
     }
   }
   return procs

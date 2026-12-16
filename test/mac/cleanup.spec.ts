@@ -185,6 +185,10 @@ describe('PR 合并后清本机的分支和 worktree', () => {
     expect(await inUse(async () => procs, '/r/.worktrees/x')).toBe('还有进程在用（zsh 20、tail 21、sleep 30）')
     expect(await inUse(async () => procs, '/r/.worktrees/x', 21), '自己那一组不算，别的组照算').toBe('还有进程在用（sleep 30）')
     expect(await inUse(async () => procs, '/r/.worktrees/y')).toBe('')
+    // launchd 起的执行方没设 locale：lsof 把中文写成 `\xe4` 这样的字节，反斜杠写成 `\\`。还原了才认得出 worktree。
+    const escaped = parseProcs('p40\ng40\nR1\ncsleep\nfcwd\nn/r/.worktrees/\\xe4\\xbf\\xae\\xe5\\xa4\\x8d a\\\\b/src\n')
+    expect(escaped[0]!.cwd).toBe('/r/.worktrees/修复 a\\b/src')
+    expect(await inUse(async () => escaped, '/r/.worktrees/修复 a\\b')).toBe('还有进程在用（sleep 40）')
   })
 
   it('读 git worktree list', () => {

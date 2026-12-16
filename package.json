@@ -1,6 +1,6 @@
 {
   "name": "bruma",
-  "version": "0.35.2",
+  "version": "0.35.3",
   "private": true,
   "type": "module",
   "description": "个人 Super Agent 中台：接事件、做研判、派工单，只在需要拍板时找你",

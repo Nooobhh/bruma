@@ -15,6 +15,8 @@ function setup() {
   const git: string[][] = []
   const shells: { command: string; cwd: string; env?: Record<string, string> | undefined }[] = []
   const progress: string[] = []
+  /** 执行方日志。 */
+  const logs: string[] = []
   /** 各条 shell 命令怎么回；health 默认回线上现在的版本。 */
   /** `publishLog`：发布命令的完整输出（像真的 shell 那样写进 logFile）；不给就和屏幕输出一样。 */
   const answers = { check: { code: 0, output: '全部通过' } as Shell, publish: { code: 0, output: '已部署' } as Shell, publishLog: undefined as string | undefined, live: 'base0',
@@ -39,9 +41,9 @@ function setup() {
   const workRoot = mkdtempSync(join(tmpdir(), 'bruma-delivery-'))
   const delivery = (effort = 'xhigh', extra: { critic?: Critic; goal?: string } = {}) => new Delivery({
     gh: github.gh, git: async args => { git.push(args); return args.includes('--numstat') ? answers.numstat : answers.git?.(args) ?? '' }, shell, codex: codex.codex, pause: async () => {},
-    progress: async text => { progress.push(text) }, ...(extra.critic ? { critic: extra.critic } : {}),
+    progress: async text => { progress.push(text) }, log: text => { logs.push(text) }, ...(extra.critic ? { critic: extra.critic } : {}),
   }, { repo: 'owner/app', number: 7, local: '/repos/app', workRoot, reviewer: { effort }, ...(extra.goal ? { goal: extra.goal } : {}) })
-  return { github, codex, git, shells, progress, answers, workRoot, delivery }
+  return { github, codex, git, shells, progress, logs, answers, workRoot, delivery }
 }
 
 describe('交付', () => {
@@ -113,7 +115,7 @@ describe('交付', () => {
       if (args.some(arg => arg.includes('contents/.bruma/project.yml')) && ++reads === 2) throw new Error('gh: HTTP 502')
       return gh(args)
     }
-    const delivery = new Delivery({ gh: flaky, git: async args => args.includes('--numstat') ? '1\t0\tapp.js\0' : '', shell: async () => ({ code: 0, output: '' }), codex: t.codex.codex, pause: async () => {}, progress: async () => {} },
+    const delivery = new Delivery({ gh: flaky, git: async args => args.includes('--numstat') ? '1\t0\tapp.js\0' : '', shell: async () => ({ code: 0, output: '' }), codex: t.codex.codex, pause: async () => {}, progress: async () => {}, log: () => {} },
       { repo: 'owner/app', number: 7, local: '/repos/app', workRoot: t.workRoot, reviewer: { effort: 'xhigh' } })
     await expect(delivery.run()).rejects.toThrow('HTTP 502')
     expect(t.github.state.pr.merged, '没合并').toBe(false)
@@ -638,7 +640,7 @@ describe('交付', () => {
     expect(codex.jobs.at(-1)!.prompt).toContain('app.js:3 变量名不好')
   })
 
-  it('批评只驳回一部分：留下的发回作者，不算进被驳回的；批评出错就全部保留并写明没经过批评', async () => {
+  it('批评只驳回一部分：留下的发回作者，不算进被驳回的；批评出错就全部保留并写明没经过批评，报错原文只进执行方日志', async () => {
     const two = '{"findings":[{"title":"app.js:3 密钥写死","text":"任何人看到代码就拿到密钥"},{"title":"app.js:9 缩进","text":"不好看"}]}'
     const partly = setup()
     partly.codex.reviews.push(two)
@@ -652,11 +654,19 @@ describe('交付', () => {
 
     const broken = setup()
     broken.codex.reviews.push(two)
-    const failing: Critic = async () => { throw new Error('HTTP 502') }
+    // 报错原文带着批评模型名和模型网关的回复：意见评论贴在 GitHub 上，公开仓库人人看得到。
+    const failing: Critic = async () => { throw new Error('批评（critic-model-x）返回 HTTP 502：gateway says no route') }
     const kept = await broken.delivery('xhigh', { critic: failing }).run()
     const text = kept.kind === 'returned' ? kept.detail : ''
     expect(text).toContain('app.js:9 缩进')
-    expect(text).toContain('批评没跑成，意见没经过批评：HTTP 502')
+    expect(text).toContain('（批评没跑成，意见没经过批评）')
+    const review = broken.github.state.comments.find(body => body.startsWith('<!-- bruma:review -->'))!
+    expect(review).toContain('批评没跑成，意见没经过批评')
+    for (const leaked of ['critic-model-x', 'HTTP 502', 'gateway says no route']) {
+      expect(review, '评论里不带报错原文').not.toContain(leaked)
+      expect(text, '打回说明（通知、交给修的会话）里也不带').not.toContain(leaked)
+    }
+    expect(broken.logs).toEqual(['owner/app#7 的批评没跑成，意见原样发回：批评（critic-model-x）返回 HTTP 502：gateway says no route'])
   })
 
   it('配置和审查回复写错时说清楚', () => {

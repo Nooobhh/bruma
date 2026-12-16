@@ -76,6 +76,8 @@ export interface DeliveryIO {
   pause(ms: number): Promise<void>
   /** 走到哪一步了，给中台看。 */
   progress(text: string): Promise<void>
+  /** 记进执行方日志：报错原文放这里，不写到 GitHub（公开仓库人人看得到）。 */
+  log(text: string): void
 }
 export interface DeliveryJob {
   repo: string
@@ -523,12 +525,18 @@ export class Delivery {
     return { kind: 'returned', stage: 'review', detail }
   }
 
-  /** 意见交给批评逐条裁决；没配批评或批评出错，意见全部保留（宁可多改一轮，不漏真问题），并写明没经过批评。 */
+  /**
+   * 意见交给批评逐条裁决；没配批评或批评出错，意见全部保留（宁可多改一轮，不漏真问题），并写明没经过批评。
+   * 出错的原文（模型名、网关的回复）只记执行方日志：说明跟着意见贴成 PR 评论。
+   */
   private async criticize(goal: string, diff: string, findings: Finding[]): Promise<{ kept: Finding[]; dropped: { finding: Finding; reason: string }[]; note?: string }> {
     if (!this.io.critic) return { kept: findings, dropped: [] }
     let verdicts
     try { verdicts = await this.io.critic({ goal, diff, findings }) }
-    catch (error) { return { kept: findings, dropped: [], note: `（批评没跑成，意见没经过批评：${String(error instanceof Error ? error.message : error).slice(0, 200)}）` } }
+    catch (error) {
+      this.io.log(`${this.job.repo}#${this.job.number} 的批评没跑成，意见原样发回：${error instanceof Error ? error.message : String(error)}`)
+      return { kept: findings, dropped: [], note: '（批评没跑成，意见没经过批评）' }
+    }
     const kept = findings.filter((_, index) => verdicts[index]!.keep)
     const dropped = findings.flatMap((finding, index) => verdicts[index]!.keep ? [] : [{ finding, reason: verdicts[index]!.reason }])
     return { kept, dropped }

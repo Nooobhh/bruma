@@ -892,7 +892,7 @@ export class Executor {
 
   private delivery(pr: PullRequest, reviewer: Reviewer, local: string, progress: (text: string) => Promise<void> = async () => {}, goal?: string): Delivery {
     const pause = this.options.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
-    return new Delivery({ gh: args => this.run('gh', args), git: args => this.run('git', args), shell: this.shell, codex: this.codex, pause, progress,
+    return new Delivery({ gh: args => this.run('gh', args), git: args => this.run('git', args), shell: this.shell, codex: this.codex, pause, progress, log: this.log,
       ...(this.options.critic ? { critic: this.options.critic } : {}) },
       { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}) })
   }

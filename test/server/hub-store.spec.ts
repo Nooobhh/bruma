@@ -10,6 +10,7 @@ import type { Judge } from '../../server/hub/assessor.ts'
 import type { Project } from '../../server/hub/projects.ts'
 import { SqliteStore } from '../../server/hub/sqlite.ts'
 import { MemoryStore } from '../../server/hub/store.ts'
+import type { Approval } from '../../shared/approval.ts'
 
 const me = { source: 'alma', id: 'me' }
 const projects: Project[] = [
@@ -66,15 +67,20 @@ describe('SQLite 存储', () => {
     expect(open().prCards.get('owner/app#7')).toMatchObject({ message: 'om_1', status: '已上线', tone: 'success' })
     close()
   })
-  it('飞书上的放行重启后还在，同一个 PR 再放行换成新的，用掉就删', () => {
+  it('飞书决定重启后还在，按 PR、头提交和原因区分，消费标记持久化且反例可查询', () => {
     const { open, close } = disk()
-    const approval = (pr: string, head: string) => ({ pr, head, at: '2026-12-12T10:00:00.000Z' })
+    const approval = (pr: string, head: string, reason: Approval['reason'] = 'review-limit'): Approval => ({ pr, head, reason, decision: reason === 'evaluator-dispute' ? 'counterexample' : 'approve', testId: reason === 'evaluator-dispute' ? 'case-4' : undefined, rationale: reason === 'evaluator-dispute' ? '错误的前置条件' : undefined, at: '2026-12-12T10:00:00.000Z' })
     const first = open()
-    first.approvals.save(approval('owner/app#7', 'h1')); first.approvals.save(approval('owner/app#8', 'h8')); first.approvals.save(approval('owner/app#7', 'h2'))
+    first.approvals.save(approval('owner/app#7', 'h1'))
+    first.approvals.save(approval('owner/app#7', 'h1', 'evaluator-dispute'))
+    first.approvals.save({ ...approval('owner/app#7', 'h1', 'evaluator-dispute'), testId: 'case-5', decision: 'invalid' })
+    first.approvals.save(approval('owner/app#8', 'h8'))
     const hub = open()
-    expect(hub.approvals.list()).toEqual([approval('owner/app#7', 'h2'), approval('owner/app#8', 'h8')])
-    hub.approvals.remove('owner/app#7')
-    expect(open().approvals.list()).toEqual([approval('owner/app#8', 'h8')])
+    expect(hub.approvals.list()).toHaveLength(4)
+    expect(hub.approvals.counterexamples()).toMatchObject([{ testId: 'case-4', rationale: '错误的前置条件' }])
+    hub.approvals.consume('owner/app#7', 'h1', 'review-limit')
+    expect(open().approvals.list()).toHaveLength(3)
+    expect(open().approvals.list({ includeConsumed: true })).toHaveLength(4)
     close()
   })
 })

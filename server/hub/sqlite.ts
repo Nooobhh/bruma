@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { latestAssignment } from '../core/index.ts'
 import type { Decision, OutboundMessage, ReplyStatus, Repositories, Thread, Ticket, Trigger, TriggerDisposition } from '../core/index.ts'
-import type { Approval, ApprovalStore, HubOutbox, HubStore, PrCard, PrCardStore, ProjectStore } from './store.ts'
+import { approvalKey, type Approval, type ApprovalReason, type ApprovalStore, type HubOutbox, type HubStore, type PrCard, type PrCardStore, type ProjectStore } from './store.ts'
 import type { Project } from './projects.ts'
 import type { DevSession, LineStore, ProjectNotes } from './lines.ts'
 
@@ -130,8 +130,13 @@ export class SqliteStore implements HubStore {
 
   readonly prCards: PrCardStore = { get: pr => this.get<PrCard>('pr_card', pr), save: (pr, card) => { this.put('pr_card', pr, card) } }
   readonly approvals: ApprovalStore = {
-    list: () => this.all<Approval>('approval'),
-    save: approval => { this.put('approval', approval.pr, approval) },
-    remove: pr => { this.db.prepare('DELETE FROM approval WHERE id = ?').run(pr) },
+    list: options => this.all<Approval>('approval').filter(item => options?.includeConsumed || !item.consumedAt),
+    save: approval => { this.put('approval', approvalKey(approval), approval) },
+    consume: (pr, head, reason, testId) => {
+      const approval = this.all<Approval>('approval').find(item => item.pr === pr && item.head === head && (item.reason ?? 'review-limit') === reason && (item.testId ?? '') === (testId ?? ''))
+      if (approval) this.put('approval', approvalKey(approval), { ...approval, consumedAt: new Date().toISOString() })
+    },
+    remove: pr => { this.db.prepare('DELETE FROM approval WHERE id = ?').run(pr); this.db.prepare('DELETE FROM approval WHERE id LIKE ?').run(`${pr}|%`) },
+    counterexamples: () => this.all<Approval>('approval').filter(item => item.reason === 'evaluator-dispute' && item.decision === 'counterexample'),
   }
 }

@@ -6,7 +6,7 @@ import { key, type OutboundMessage } from '../../server/core/index.ts'
 import { ROUTER, SOURCES } from './alert-sources.ts'
 import { appriseNotice } from '../../server/hub/apprise-channel.ts'
 import { fixedJudge } from '../../server/hub/config.ts'
-import { SUMMARY_MAX, askCard, feishuChannel, loadFeishuConfig, mainCard, onClick, prBoard, room, summaryCard, withFeishu, type Card, type FeishuApi, type FeishuChannelOptions } from '../../server/hub/feishu.ts'
+import { SUMMARY_MAX, askCard, feishuChannel, loadFeishuConfig, mainCard, onClick, prBoard, prCard, room, summaryCard, withFeishu, type Card, type FeishuApi, type FeishuChannelOptions } from '../../server/hub/feishu.ts'
 import { Hub } from '../../server/hub/hub.ts'
 import { startServer, type Running } from '../../server/hub/server.ts'
 import type { Channel } from '../../server/hub/sender.ts'
@@ -237,7 +237,7 @@ describe('PR 主卡和话题', () => {
     await channel.say('k2', stuck.text, { ...stuck, approve: head })
     await settled()
     expect(buttons(feishu.replies[1]!.card)).toEqual([{ tag: 'button', type: 'primary', text: { tag: 'plain_text', content: '放行合并' },
-      value: { approve: 'owner/app#7', head, title: '【app #7】PR 审查 3 轮还没通过（加开关）' } }])
+      value: { approve: 'owner/app#7', head, reason: 'review-limit', decision: 'approve', title: '【app #7】PR 审查 3 轮还没通过（加开关）' } }])
     expect(buttons(feishu.sent[0]!.card)).toEqual([])
   })
   it('还没有状态的 PR 的通知（改版前的执行方发的）改发 apprise；改版前开的主卡接着往它的话题里回，没新状态不重画', async () => {
@@ -343,8 +343,33 @@ describe('点按钮', () => {
     expect(reply.card?.data.header).toMatchObject({ title: { content: value.title } })
     expect(buttons(reply.card!.data)).toEqual([])
     expect((reply.card!.data.elements as any[])[0].text.content).toBe('已放行头提交 aaaaaaa：交付下一轮照常合并、发布，上线后在这个话题里说。https://github.com/owner/app/pull/7')
-    expect(h.approvals.list()).toEqual([{ pr: 'owner/app#7', head, at: expect.any(String) }])
+    expect(h.approvals.list()).toEqual([{ pr: 'owner/app#7', head, reason: 'review-limit', decision: 'approve', at: expect.any(String) }])
     expect(log).toEqual([expect.stringContaining('有不是群主的人点了放行 owner/app#7 的按钮')])
+  })
+  it('争议卡片提供三种显式裁决，普通 approve 点击不会把它转成争议裁决', async () => {
+    const h = new Hub({ owner: { source: 'alma', id: 'me' }, projects: [], judge: fixedJudge({ project: null, mode: 'headless' }) })
+    const head = 'b'.repeat(40)
+    const card = prCard('Evaluator dispute', 'case-1 disputed', 'failure', { pr: 'owner/app#7', head, reason: 'evaluator-dispute', testId: 'case-1', test: 'assert.equal(2, 3)', evidence: 'latest main also fails' })
+    expect(buttons(card).map(button => button.value.decision)).toEqual(['invalid', 'counterexample', 'uphold'])
+    const click = onClick(h, room(fakeFeishu().api), () => {})
+    const value = buttons(card)[1]!.value
+    await click({ operator: { open_id: 'ou_owner' }, action: { value } })
+    expect(h.approvals.list()).toEqual([expect.objectContaining({ reason: 'evaluator-dispute', decision: 'counterexample', testId: 'case-1', test: 'assert.equal(2, 3)', evidence: 'latest main also fails' })])
+    expect(h.approvals.counterexamples()).toHaveLength(1)
+    await click({ operator: { open_id: 'ou_owner' }, action: { value: { approve: 'owner/app#8', head } } })
+    expect(h.approvals.list()).toHaveLength(2)
+    expect(h.approvals.list().find(item => item.pr === 'owner/app#8')).toMatchObject({ reason: 'review-limit', decision: 'approve' })
+  })
+  it('同一争议卡片的每条 evaluator 测试都独立裁决并保存同一组引用资料', async () => {
+    const h = new Hub({ owner: { source: 'alma', id: 'me' }, projects: [], judge: fixedJudge({ project: null, mode: 'headless' }) })
+    const card = prCard('Evaluator dispute', '两个测试需要决定', 'failure', { pr: 'owner/app#7', head: 'd'.repeat(40), reason: 'evaluator-dispute', evalRef: 'refs/bruma/eval/7',
+      tests: [{ testId: 'case-1', kind: 'acceptance', scenario: 'valid setup', expect: 'returns 200', failure: 'expected 200, got 500' }, { testId: 'case-2', kind: 'suspicion', scenario: 'setup absent', expect: 'no crash', failure: 'expected no crash' }], evidence: 'PR run and main run attached' })
+    const actions = buttons(card)
+    expect(actions).toHaveLength(6)
+    const click = onClick(h, room(fakeFeishu().api), () => {})
+    for (const action of [actions[0], actions[5]]) await click({ operator: { open_id: 'ou_owner' }, action: { value: action!.value } })
+    expect(h.approvals.list().map(item => [item.testId, item.decision, item.evalRef, item.evidence])).toEqual([
+      ['case-1', 'invalid', 'refs/bruma/eval/7', 'PR run and main run attached'], ['case-2', 'uphold', 'refs/bruma/eval/7', 'PR run and main run attached']])
   })
   it('单已经结束了：告诉你这条结束了', async () => {
     const { hub } = await blocked()

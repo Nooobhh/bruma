@@ -29,6 +29,7 @@ import { leadThreads } from '../hooks/guard.mjs'
 import { parseSettings } from '../hooks/settings.mjs'
 import { dropReturn, handoffDir, handoffText, listReturns, loadReturn, markTold, pusher, saveReturn, type ReturnRecord, type ShipmentRecord } from '../hooks/handoff.mjs'
 import { repoName, tag, type PrState, type Tone } from '../../shared/notice.ts'
+import type { Approval, ApprovalReason, ApprovalRequest } from '../../shared/approval.ts'
 
 export const DEFAULT_HUB = 'http://127.0.0.1:4517'
 /** 项目有了变化（推了提交、开了 PR）之后接着细查多久：比“刚推上来的提交先不定性”的那段时间长一点。 */
@@ -132,6 +133,8 @@ export interface ExecutorOptions {
   now?: () => number
   /** 手上正在做的事。bin/executor.mjs 传 `sharedInFlight()`，换代码前后的执行方共用；不给就自己一份。 */
   inFlight?: InFlight
+  /** 应用已持久化的 evaluator dispute 决定。invalid/counterexample/uphold 必须由 evaluator delivery 实现。 */
+  applyApproval?: (approval: Approval) => Promise<void>
 }
 /**
  * 执行方手上正在做的事。发布时 bin/executor.mjs 在进程里换代码，只等旧执行方停下 5 秒就启动新的，旧执行方手上的交付、无头会话会接着跑完；
@@ -957,12 +960,12 @@ export class Executor {
    * 告诉你一件事；归到 PR 的带上 PR、它现在到哪一步了和颜色：飞书上这个 PR 的主卡换成这一步，通知回进主卡的话题，failure（要你动手）会 @你。
    * `approve` 是等你放行的头提交：飞书卡片上带“放行合并”按钮。PR 的通知一般用 `prNotice`，第一行由它拼。
    */
-  private async notice(key: string, text: string, pr?: { of: PullRequest; status: string; tone: Tone; approve?: string }): Promise<void> {
-    await this.hub('POST', '/notices', { key, text, ...(pr ? { pr: `${pr.of.repo}#${pr.of.number}`, tone: pr.tone, state: prState(pr.of, pr.status), ...(pr.approve ? { approve: pr.approve } : {}) } : {}) })
+  private async notice(key: string, text: string, pr?: { of: PullRequest; status: string; tone: Tone; approve?: string; approval?: ApprovalRequest }): Promise<void> {
+    await this.hub('POST', '/notices', { key, text, ...(pr ? { pr: `${pr.of.repo}#${pr.of.number}`, tone: pr.tone, state: prState(pr.of, pr.status), ...(pr.approve ? { approve: pr.approve } : {}), ...(pr.approval ? { approval: pr.approval } : {}) } : {}) })
   }
   /** PR 的通知：第一行是项目、PR 编号、状态、标题（PR 通知的第一行只在这里拼），空一行接 `detail`。 */
-  private async prNotice(key: string, pr: PullRequest, status: string, detail: string, tone: Tone, approve?: string): Promise<void> {
-    await this.notice(key, `${prTag(pr)}**${status}**（${pr.title ?? `${pr.repo}#${pr.number}`}）${detail ? `\n\n${detail}` : ''}`, { of: pr, status, tone, ...(approve ? { approve } : {}) })
+  private async prNotice(key: string, pr: PullRequest, status: string, detail: string, tone: Tone, approve?: string | { head: string; request: ApprovalRequest }): Promise<void> {
+    await this.notice(key, `${prTag(pr)}**${status}**（${pr.title ?? `${pr.repo}#${pr.number}`}）${detail ? `\n\n${detail}` : ''}`, { of: pr, status, tone, ...(typeof approve === 'string' ? { approve } : approve ? { approve: approve.head, approval: approve.request } : {}) })
   }
   /** 报一个 PR 交付到哪一步了：飞书上的主卡跟着换，不发通知。报不上只记一笔，不耽误交付。 */
   private async prStatus(pr: PullRequest, status: string, tone: Tone = 'info'): Promise<void> {
@@ -974,8 +977,9 @@ export class Executor {
    * 推了新提交（头提交变了）这次放行不算，告诉你一声；PR 已经不开着了就丢掉。用掉的报给中台删掉。
    */
   private async approvals(projects: Project[]): Promise<void> {
-    const { approvals } = await this.hub('GET', '/approvals') as { approvals: { pr: string; head: string }[] }
-    for (const { pr: name, head } of approvals) {
+    const { approvals } = await this.hub('GET', '/approvals') as { approvals: Approval[] }
+    for (const item of approvals) {
+      const { pr: name, head, reason = 'review-limit', decision = 'approve' } = item
       const [repo = '', number = ''] = name.split('#')
       const project = projects.find(item => item.repo === repo)
       if (!project) continue
@@ -983,15 +987,27 @@ export class Executor {
         const pull = JSON.parse(await this.run('gh', ['api', `repos/${repo}/pulls/${number}`])) as any
         const pr = pullOf(project, pull)
         if (pull.state === 'open' && pull.head?.sha === head) {
-          await this.delivery(pr, project.reviewer, project.path).approve(head)
-          this.log(`${name} 你在飞书放行了，头提交 ${head.slice(0, 7)} 的审查标成通过`)
+          if (reason === 'review-limit' && decision === 'approve') {
+            await this.delivery(pr, project.reviewer, project.path).approve(head)
+            this.log(`${name} 你在飞书放行了，头提交 ${head.slice(0, 7)} 的审查标成通过`)
+          } else if (reason === 'evaluator-dispute') {
+            if (!this.options.applyApproval) { this.log(`${name} 有 evaluator dispute 决定 ${decision}，等待 evaluator approval handler`); continue }
+            await this.options.applyApproval(item)
+          } else if (reason === 'high-risk' && decision === 'confirm') {
+            if (!this.options.applyApproval) { this.log(`${name} 有高风险确认，等待 delivery approval handler`); continue }
+            await this.options.applyApproval(item)
+          } else {
+            this.log(`${name} 收到不匹配的审批决定 ${reason}/${decision}，保留待处理`)
+            continue
+          }
         } else if (pull.state === 'open') {
           await this.prNotice(`${name}|approve|${head}`, pr, '放行没用上：放行之后又推了新提交', `这次放行不算；新提交审查轮数也用完了，会另发一张带放行按钮的卡片：${pr.url}`, 'warning')
         }
-        await this.hub('POST', '/approvals/done', { pr: name })
+        await this.hub('POST', '/approvals/done', { pr: name, head, reason, ...(item.testId ? { testId: item.testId } : {}) })
       } catch (error) { this.log(`放行 ${name} 出错，下一轮再试：${error instanceof Error ? error.message : error}`) }
     }
   }
+
 
   /**
    * Alma 换了版本就把执行方用到的 Alma 接口查一遍（alma-watch.ts）。有认不得的：递一条需求给中台开单修，再通知你。

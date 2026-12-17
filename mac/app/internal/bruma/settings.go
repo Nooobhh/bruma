@@ -16,6 +16,8 @@ type Settings struct {
 	Log    string  `json:"log"`  // 执行方自己的日志
 	Node   string  `json:"node"` // 跑执行方的 node
 	Tunnel *Tunnel `json:"tunnel,omitempty"`
+	EvaluationBox string `json:"evaluationBox,omitempty"`
+	ConfirmPaths []string `json:"confirmPaths,omitempty"`
 }
 
 // Tunnel：中台在别的机器上时，起 SSH 端口转发，执行方照旧连本机端口。

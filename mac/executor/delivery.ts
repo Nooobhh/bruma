@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { parse } from 'yaml'
 import type { Codex } from './codex.ts'
 import type { Critic } from './critic.ts'
+import type { Judge } from './judge.ts'
+import { parseEvaluatorReply, evaluatorMessage, type Evaluation, type EvaluationInput } from './evaluator.ts'
+import { junitResults } from './junit.ts'
 import { describeFailure, logPath } from './failure.ts'
 import { repoName, tag } from '../../shared/notice.ts'
 import { DOCS, FREE_DOCS, FULL_LABEL, LANE_STATUS, isDoc, laneFromStatus, laneOf, parseLanes, parseNumstat, type Lane, type LaneRules } from './lanes.ts'
@@ -20,6 +23,7 @@ export const CHECK_STATUS = 'bruma/check'
 export const MERGE_STATUS = 'bruma/merge'
 /** 记在合并提交上：上线了是 success，发布或核对没成是 failure（描述里写第几次）。 */
 export const PUBLISH_STATUS = 'bruma/publish'
+export const EVALUATION_STATUS = 'bruma/evaluation'
 /** 合并后发布（含核对线上版本）最多自动试几次。 */
 export const MAX_PUBLISHES = 3
 /** 头提交上有这些状态失败，就是在等人推新提交，定时查 GitHub 时不再重跑。 */
@@ -59,7 +63,7 @@ export interface DeliveryConfig {
   health?: string
   /** 切版本时改版本号文件的命令（版本号不只记在 package.json 里的项目）；拿得到 `BRUMA_VERSION`。 */
   version?: string
-  evaluate?: { stage: string; dir: string; examples: string[] }
+  evaluate?: { stage: string; dir: string; junit: string; examples: string[] }
   /** 发布后最多等多少秒线上版本对上。 */
   wait: number
 }
@@ -74,6 +78,9 @@ export interface DeliveryIO {
   codex: Codex
   /** 审查意见发回作者前的批评；没有就不批评，意见原样发回。 */
   critic?: Critic
+  judge?: Judge
+  evaluationBox?: string
+  confirmPaths?: string[]
   pause(ms: number): Promise<void>
   /** 走到哪一步了，给中台看。 */
   progress(text: string): Promise<void>
@@ -89,6 +96,8 @@ export interface DeliveryJob {
   reviewer: Reviewer
   /** 这个 PR 要做的事（中台派的工单的标题和要求）；没有就用 PR 的标题和说明当目标。 */
   goal?: string
+  description?: string
+  paths?: string[]
 }
 /** `repeat`：这条是前几轮哪一条没修好、又报了一次（“轮-条”，比如 "1-3"）；新问题没有。 */
 export interface Finding { title: string; text: string; repeat?: string }
@@ -97,6 +106,7 @@ export type Delivered =
       /** 这次交付出的版本号（x.y.z）。 */ release?: string; /** 有要出版本的提交、版本却没切成的原因。 */ unversioned?: string
       /** 发布命令说自动能发的都发了、还有一步要人做（退出码 `MANUAL_EXIT`），这是它输出的最后一行。 */ todo?: string }
   | { kind: 'returned'; stage: 'review' | 'check' | 'merge'; detail: string; /** PR 转成了草稿。 */ draft?: boolean }
+  | { kind: 'returned'; stage: 'evaluation'; detail: string; draft?: boolean }
   | { kind: 'stuck'; detail: string; head: string }
   | { kind: 'unavailable'; detail: string }
   | { kind: 'broken'; stage: 'publish' | 'verify'; merge: string; detail: string; /** 这是第几次没成。 */ attempt?: number }
@@ -241,9 +251,10 @@ function deliveryOf(raw: unknown, where: string): DeliveryConfig {
     if (!evaluate || typeof evaluate !== 'object' || Array.isArray(evaluate)) throw new DeliveryError('evaluate must be a mapping')
     const value = evaluate as Record<string, unknown>
     const stage = text(value.stage, 'evaluate.stage'), dir = text(value.dir, 'evaluate.dir')
-    if (!stage || !dir || Object.keys(value).some(key => !['stage', 'dir', 'examples'].includes(key))) throw new DeliveryError('evaluate needs stage and dir, with optional examples')
+    const junit = text(value.junit, 'evaluate.junit')
+    if (!stage || !dir || !junit || Object.keys(value).some(key => !['stage', 'dir', 'junit', 'examples'].includes(key))) throw new DeliveryError('evaluate needs stage, dir, junit, and optional examples')
     if (value.examples !== undefined && (!Array.isArray(value.examples) || value.examples.some(item => typeof item !== 'string'))) throw new DeliveryError('evaluate.examples must be a path list')
-    config.evaluate = { stage, dir: dir.replace(/^\/+|\/+$/g, ''), examples: (value.examples ?? []) as string[] }
+    config.evaluate = { stage, dir: dir.replace(/^\/+|\/+$/g, ''), junit, examples: (value.examples ?? []) as string[] }
   }
   const points = text(review, 'review'); if (points) config.review = points
   const ship = text(publish, 'publish'); if (ship) config.publish = ship
@@ -472,7 +483,7 @@ export class Delivery {
         if (await this.status(head, REVIEW_STATUS) !== 'success') await this.setStatus(head, REVIEW_STATUS, 'success', `${skip}，不审查`)
       } else {
         const goal = this.job.goal ?? [pr.title, pr.body].filter(Boolean).join('\n\n')
-        const reviewed = await this.review(head, base, config, rules, goal, fixing(pr))
+        const reviewed = config.evaluate ? await this.evaluate(head, base, config, goal) : await this.review(head, base, config, rules, goal, fixing(pr))
         if (reviewed) return await this.shelve(reviewed)
       }
       await this.io.progress('交付中：合并')
@@ -492,6 +503,67 @@ export class Delivery {
       return { kind: 'live', merge, deferred: true }
     }
     return await this.ship(merge, base, config)
+  }
+
+  private async evaluate(head: string, base: string, config: DeliveryConfig, goal: string): Promise<Delivered | undefined> {
+    const settings = config.evaluate!
+    if (!this.io.judge) throw new DeliveryError('Evaluator model is not configured')
+    if (await this.status(head, REVIEW_STATUS) === 'success') return undefined
+    const marker = '<!-- bruma:evaluation -->'
+    const comments = await this.io.gh(['api', '--paginate', 'repos/' + this.job.repo + '/issues/' + this.job.number + '/comments?per_page=100', '--jq', '.[] | select(.body | startswith("' + marker + '")) | .body | @json'])
+    const saved = comments.split('\n').filter(Boolean).map(line => JSON.parse(line) as string).at(-1)
+    let evaluation: Evaluation
+    if (saved) evaluation = JSON.parse(saved.slice(marker.length).trim()) as Evaluation
+    else {
+      const diff = await this.api('pulls/' + this.job.number, '-H', 'Accept: application/vnd.github.diff')
+      const paths = (await this.json('pulls/' + this.job.number + '/files?per_page=100') as { filename: string }[]).map(file => file.filename)
+      const examples = await Promise.all(settings.examples.map(async path => path + '\n' + (await this.file(path, base) ?? '').slice(0, 12000)))
+      const input: EvaluationInput = { goal, diff, description: this.job.description ?? '', paths, dir: settings.dir, examples, pr: this.job.number }
+      evaluation = parseEvaluatorReply(await this.io.judge(input), settings.dir, this.job.number)
+      await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=' + marker + '\n' + JSON.stringify(evaluation))
+    }
+    if (!evaluation.files.length || !evaluation.cases.length) {
+      await this.setStatus(head, REVIEW_STATUS, 'success', '没有有效的评估测试')
+      return undefined
+    }
+    await this.io.progress('交付中：独立评估')
+    const prResults = await this.runEvaluation(head, settings, evaluation)
+    const baseResults = await this.runEvaluation(base, settings, evaluation)
+    const blockers = prResults.filter(result => result.state === 'failed' && (result.kind === 'acceptance' || baseResults.find(item => item.id === result.id)?.state !== 'failed'))
+    const info = prResults.filter(result => result.state === 'failed' && !blockers.includes(result))
+    const invalid = prResults.filter(result => result.state === 'invalid')
+    const report = [...blockers.map(item => '阻断 ' + item.kind + ' ' + item.id + ': ' + item.detail),
+      ...info.map(item => '默认分支已有同样失败，仅报告 ' + item.kind + ' ' + item.id),
+      ...invalid.map(item => '评估测试无效，丢弃 ' + item.id + ': ' + item.detail), ...evaluation.gaps.map(item => '评估缺口: ' + item)]
+    await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=' + marker + '\n' + JSON.stringify(evaluation) + '\n' + report.join('\n'))
+    if (blockers.length) {
+      await this.setStatus(head, REVIEW_STATUS, 'failure', '独立评估有失败')
+      return { kind: 'returned', stage: 'evaluation', detail: '独立评估失败，只重跑这些测试：\n' + blockers.map(item => item.id + ': ' + item.detail).join('\n') }
+    }
+    await this.setStatus(head, REVIEW_STATUS, 'success', '独立评估通过')
+    return undefined
+  }
+
+  private async runEvaluation(ref: string, settings: NonNullable<DeliveryConfig['evaluate']>, evaluation: Evaluation): Promise<(Evaluation['cases'][number] & { id: string; state: string; detail: string })[]> {
+    const directory = await this.checkout(ref, ref === 'main' ? 'refs/heads/main' : 'refs/pull/' + this.job.number + '/head')
+    for (const file of evaluation.files) {
+      const target = join(directory, file.path)
+      mkdirSync(join(target, '..'), { recursive: true })
+      if (!existsSync(target)) writeFileSync(target, file.content)
+    }
+    await this.io.git(['-C', directory, 'add', '--', ...evaluation.files.map(file => file.path)])
+    await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit', '-q', '--allow-empty', '-m', 'test: evaluator'])
+    const target = this.io.evaluationBox ?? 'worker'
+    const run = await this.io.shell('boxci run ' + settings.stage + ' --box ' + target, { cwd: directory, timeoutMs: CHECK_MS })
+    const artifactName = settings.junit.split('/').at(-1)!
+    const artifact = run.output.split('\n').map(line => /产物 (.+)$/.exec(line)?.[1]).find(path => path?.endsWith('/' + artifactName))
+    let parsed
+    try { if ((run.code !== 0 && run.code !== 1) || !artifact) throw new Error(run.output.slice(-500)); parsed = junitResults(readFileSync(artifact, 'utf8')) }
+    catch (error) { return evaluation.cases.map(item => ({ ...item, id: item.file + '::' + item.name, state: 'invalid', detail: String(error) })) }
+    return evaluation.cases.map(item => {
+      const found = parsed.find(result => result.name.endsWith(item.name))
+      return { ...item, id: item.file + '::' + item.name, state: found?.state ?? 'invalid', detail: found?.detail ?? 'JUnit 中找不到此测试' }
+    })
   }
 
   private async review(head: string, base: string, config: DeliveryConfig, rules: LaneRules, goal: string, fix: boolean): Promise<Delivered | undefined> {

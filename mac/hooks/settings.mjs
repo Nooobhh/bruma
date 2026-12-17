@@ -22,7 +22,7 @@ const real = path => { try { return realpathSync(path) } catch { return path } }
 export function parseSettings(raw, home = homedir()) {
   const given = raw && typeof raw === 'object' ? raw : {}
   const root = real(typeof given.projectsRoot === 'string' && given.projectsRoot.trim() ? resolve(expand(given.projectsRoot.trim(), home)) : join(home, 'Project'))
-  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production) }
+  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluationBox: typeof given.evaluationBox === 'string' ? given.evaluationBox : 'worker', confirmPaths: list(given.confirmPaths) }
 }
 
 export function localSettings(home = homedir()) {

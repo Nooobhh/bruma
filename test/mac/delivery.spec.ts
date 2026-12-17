@@ -709,10 +709,10 @@ describe('project.yml 里的交付配置', () => {
     expect(() => deliveryFrom('.bruma/project.yml', 'delivery:\n  merge: squash\n')).toThrow('要写 description')
   })
 
-  it('evaluate 阶段必须存在，目录和范例路径由项目配置声明', () => {
-    const project = ['description: app', 'stages:', '  test: [npm test]', '  eval: [npm run eval]', 'delivery:', '  check: test', '  evaluate:', '    stage: eval', '    dir: tests/eval', '    examples: [tests/example.spec.ts]', ''].join('\n')
-    expect(deliveryFrom('.bruma/project.yml', project).evaluate).toEqual({ stage: 'eval', dir: 'tests/eval', examples: ['tests/example.spec.ts'] })
-    const missingStage = ['description: app', 'stages: {test: [npm test]}', 'delivery: {evaluate: {stage: eval, dir: tests/eval}}', ''].join('\n')
+  it('evaluate 阶段必须存在，JUnit 输出、目录和范例路径由项目配置声明', () => {
+    const project = ['description: app', 'stages:', '  test: [npm test]', '  eval: [npm run eval]', 'delivery:', '  check: test', '  evaluate:', '    stage: eval', '    dir: tests/eval', '    junit: $OUT/eval.xml', '    examples: [tests/example.spec.ts]', ''].join('\n')
+    expect(deliveryFrom('.bruma/project.yml', project).evaluate).toEqual({ stage: 'eval', dir: 'tests/eval', junit: '$OUT/eval.xml', examples: ['tests/example.spec.ts'] })
+    const missingStage = ['description: app', 'stages: {test: [npm test]}', 'delivery: {evaluate: {stage: eval, dir: tests/eval, junit: eval.xml}}', ''].join('\n')
     expect(() => deliveryFrom('.bruma/project.yml', missingStage)).toThrow('stages 里没有这个阶段')
   })
 

@@ -19,6 +19,7 @@ import { resume } from './resume.ts'
 import { DELIVERY_FILES, PROJECT_FILE } from './project.ts'
 import { discover } from './discover.ts'
 import type { Critic } from './critic.ts'
+import type { Judge } from './judge.ts'
 import { almaArchive, type Archived } from './lead.ts'
 import { almaSleep, waking, type Sleep } from './sleep.ts'
 import { almaAlive, almaProbes, almaWatch, auditRequest, installedAlma } from './alma-watch.ts'
@@ -91,6 +92,8 @@ export interface ExecutorOptions {
   /** 你的 GitHub 账号、项目根下不算开发项目的目录：和 hook 同一份设置（executor.json，见 mac/hooks/settings.mjs）。 */
   owners?: string[]
   exclude?: string[]
+  evaluationBox?: string
+  confirmPaths?: string[]
   log?: (line: string) => void
   /** 多久看一次会话有没有停下没回报。 */
   checkMs?: number
@@ -109,6 +112,7 @@ export interface ExecutorOptions {
   codex?: Codex
   /** 交付审查意见的批评（经模型网关）；不给就不批评。bin/executor.mjs 按 ~/.config/bruma/jev.env 建。 */
   critic?: Critic
+  judge?: Judge
   /** herdr 会话；测试时换成假的。 */
   herdr?: Herdr
   /** Alma 的会话休眠（睡着的发话前先叫醒）；不给就用 Alma 本机接口。 */
@@ -898,9 +902,12 @@ export class Executor {
 
   private delivery(pr: PullRequest, reviewer: Reviewer, local: string, progress: (text: string) => Promise<void> = async () => {}, goal?: string): Delivery {
     const pause = this.options.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    const settings = parseSettings({ evaluationBox: this.options.evaluationBox, confirmPaths: this.options.confirmPaths })
     return new Delivery({ gh: args => this.run('gh', args), git: args => this.run('git', args), shell: this.shell, codex: this.codex, pause, progress, log: this.log,
-      ...(this.options.critic ? { critic: this.options.critic } : {}) },
-      { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}) })
+      ...(this.options.critic ? { critic: this.options.critic } : {}),
+      ...(this.options.judge ? { judge: this.options.judge } : {}),
+      evaluationBox: settings.evaluationBox, confirmPaths: settings.confirmPaths },
+      { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}), description: pr.project ?? '', paths: [] })
   }
   /** 交付一个 PR。同一个 PR 只走一份，同一个仓库排队（交付的检出目录只有一份）。出错不找人，下次查 GitHub 时自动重试，只告诉你一声。 */
   private async deliverPr(target: Target): Promise<void> {
@@ -1044,7 +1051,7 @@ export class Executor {
     if (!ticket) {
       const given = result.kind === 'returned' ? await this.handBack(target, result) : ''
       const [status, detail] = result.kind === 'live' ? [result.deferred ? '已合并' : liveHead(result), live]
-        : result.kind === 'returned' ? [`PR ${{ review: '审查', check: '检查', merge: '合并' }[result.stage]}没过${result.draft ? '，已转成草稿' : ''}`, `${result.detail}\n\n${given ? `${given}\n\n` : ''}`
+        : result.kind === 'returned' ? [`PR ${{ review: '审查', check: '检查', merge: '合并', evaluation: '评估' }[result.stage]}没过${result.draft ? '，已转成草稿' : ''}`, `${result.detail}\n\n${given ? `${given}\n\n` : ''}`
           + `修好推到同一个分支，会自动${result.draft ? '转回正式 PR、' : ''}重新交付：${pr.url}`]
         : result.kind === 'stuck' ? [`PR 审查 ${MAX_ROUNDS} 轮还没通过`, pr.url]
         : result.kind === 'broken' && (result.attempt ?? 1) < MAX_PUBLISHES
@@ -1065,7 +1072,7 @@ export class Executor {
       return
     }
     if (result.kind === 'returned') {
-      const what = { review: '审查', check: '检查', merge: '合并' }[result.stage]
+      const what = { review: '审查', check: '检查', merge: '合并', evaluation: '评估' }[result.stage]
       await this.report(id, 'progress', `${what}没过，已发回原会话修（${pr.url}）`)
       await this.say(ticket, `工单 ${id.slice(0, 8)} 的 PR ${pr.url} ${what}没过。\n\n${result.detail}\n\n`
         + `修好后提交并推送到同一个分支，再报一次做完（摘要里附上 PR 链接）：${this.command(id)} ready "<改了什么>，${pr.url}"`)
@@ -1094,7 +1101,7 @@ export class Executor {
     const found = pusher(pr.repo, pr.branch, this.handoff)
     const owner = found?.host === this.options.host ? found : undefined
     const route = owner?.agent === 'claude' && owner.transcript && existsSync(owner.transcript) ? 'hook' : owner && owner.agent !== 'claude' ? 'resume' : 'fresh'
-    const record: ReturnRecord = { repo: pr.repo, number: pr.number, url: pr.url, title: pr.title ?? `${pr.repo}#${pr.number}`, branch: pr.branch, stage: result.stage,
+    const record: ReturnRecord = { repo: pr.repo, number: pr.number, url: pr.url, title: pr.title ?? `${pr.repo}#${pr.number}`, branch: pr.branch, stage: result.stage === 'evaluation' ? 'review' : result.stage,
       ...(pr.project ? { project: pr.project } : {}),
       detail: result.detail, at: new Date(this.now()).toISOString(), route, local: target.local, ...(owner ? { owner } : {}) }
     saveReturn(record, this.handoff)

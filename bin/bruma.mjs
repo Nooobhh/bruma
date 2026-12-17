@@ -259,6 +259,7 @@ function executorSettings(before) {
   const tunnel = flags.tunnel ? { host: flags.tunnel, local: DEFAULT_PORT, remote: DEFAULT_PORT } : before.tunnel
   return { repo: REPO, hub: flags.tunnel ? `http://127.0.0.1:${DEFAULT_PORT}` : before.hub ?? baseUrl(), worker: flags.worker ?? before.worker ?? 'mac-1', host: flags.host ?? before.host ?? 'mac',
     ...(tunnel ? { tunnel } : {}),
+    ...(before.evaluationBox ? { evaluationBox: before.evaluationBox } : {}), ...(before.confirmPaths ? { confirmPaths: before.confirmPaths } : {}),
     workRoot: flags['work-root'] ?? before.workRoot ?? join(homedir(), 'bruma-work'), projectsRoot: flags['projects-root'] ?? before.projectsRoot ?? join(homedir(), 'Project'),
     log: join(homedir(), '.local', 'share', 'bruma', 'executor.log') }
 }

@@ -14,7 +14,7 @@ const REMOTE_ROOT = '/data/home/ci'
 /** 结果里记“在本机跑的”用的名字。 */
 const LOCAL = 'local'
 const USAGE = `用法:
-  boxci run <阶段>... [--config <文件>] [--box <机器>] [--verbose]
+  boxci run <阶段>... [--config <文件>] [--box <机器|worker>] [--verbose]
   boxci status [--config <文件>]
 
 在项目目录里运行。跑的是已提交的 HEAD，没提交的改动不会带上去。
@@ -221,7 +221,7 @@ async function runLocal({ root, config, name, steps, commit, version, options })
     const tsv = join(work, 'result.tsv')
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
     const artifacts = []
-    if (summary.ok) {
+    {
       for (const entry of readdirSync(join(work, 'out'), { withFileTypes: true }).filter(item => item.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
         const path = join(runDir, entry.name)
         copyFileSync(join(work, 'out', entry.name), path)
@@ -239,7 +239,7 @@ async function run(options) {
   const version = git(root, ['describe', '--tags', '--always'])
   if (git(root, ['status', '--porcelain'])) console.log(`注意：工作区有没提交的改动，这一轮跑的是已提交的 ${commit}`)
   // 点名了机器（--box）就上机器。
-  if (!options.box && runsLocally(config, options.stages)) return runLocal({ root, config, name, steps, commit, version, options })
+  if (options.box === 'worker' || (!options.box && runsLocally(config, options.stages))) return runLocal({ root, config, name, steps, commit, version, options })
   const box = options.box ?? config.box ?? DEFAULT_BOX
   const dir = `${REMOTE_ROOT}/${name}`
   const runDir = join(HOME, name, commit)
@@ -257,7 +257,7 @@ async function run(options) {
     const log = join(runDir, 'run.log')
     await follow(box, job.jobId, steps, log, options.verbose)
     const summary = summarize(steps, parseResult(must(remote(box, `cat ${dir}/result.tsv`), '读取结果')))
-    const artifacts = summary.ok ? await collect(box, dir, runDir) : []
+    const artifacts = await collect(box, dir, runDir)
     return finish({ project: name, box, commit, version, stages: [...new Set(options.stages)], ...summary, artifacts, log, startedAt, finishedAt: new Date().toISOString() }, runDir, options.verbose)
   } finally {
     restore()

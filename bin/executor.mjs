@@ -8,12 +8,10 @@ import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { parseSettings } from '../mac/hooks/settings.mjs'
 
 const { values } = parseArgs({ options: { settings: { type: 'string' } } })
 if (!values.settings) { console.error('用法：executor.mjs --settings <设置文件>'); process.exit(2) }
-const rawSettings = JSON.parse(readFileSync(values.settings, 'utf8'))
-const settings = { ...rawSettings, ...parseSettings(rawSettings) }
+const settings = JSON.parse(readFileSync(values.settings, 'utf8'))
 mkdirSync(dirname(settings.log), { recursive: true })
 const log = line => { appendFileSync(settings.log, `${new Date().toISOString()} ${line}\n`) }
 const short = version => version ? `（${version.slice(0, 7)}）` : ''
@@ -40,7 +38,7 @@ async function prepare() {
     critic = modelCritic({ baseUrl, apiKey })
   } catch (error) { log(`审查意见不经批评：${error?.message ?? error}`) }
   let judge
-  if (settings.evaluate.length) {
+  if (Array.isArray(settings.evaluate) && settings.evaluate.length) {
     try {
       const { evaluationModels, modelJudge } = await load('mac/executor/judge.ts')
       judge = modelJudge(evaluationModels(settings))

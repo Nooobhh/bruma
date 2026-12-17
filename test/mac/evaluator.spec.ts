@@ -13,13 +13,13 @@ describe('independent evaluator', () => {
         { path: 'tests/eval/test_old.spec.ts', content: 'test(...)' },
       ],
       cases: [
-        { file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned' },
+        { file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned', goalRelated: true },
         { file: 'tests/eval/test_pr19_login.spec.ts', name: 'missing scenario', kind: 'suspect', scenario: '', expect: 'error' },
       ], gaps: ['missing logout test'],
     })
     expect(parseEvaluatorReply(said, 'tests/eval', 19)).toEqual({
       files: [{ path: 'tests/eval/test_pr19_login.spec.ts', content: 'test(...)' }],
-      cases: [{ file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned' }],
+      cases: [{ file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned', goalRelated: true }],
       gaps: ['missing logout test'],
     })
   })
@@ -40,9 +40,9 @@ describe('independent evaluator', () => {
   })
 
   it('passes models through the production executor settings parser', () => {
-    const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model' }] })
+    const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }] })
     expect(evaluationModels(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent').models)
-      .toEqual([{ model: 'independent-model', apiKey: 'fake-secret' }])
+      .toEqual([{ model: 'independent-model', apiKey: 'fake-secret', reasoning: true }])
   })
 
   it('classifies assertion failures and non-runnable cases from JUnit', () => {

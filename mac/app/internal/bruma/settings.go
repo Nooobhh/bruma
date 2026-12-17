@@ -9,15 +9,20 @@ import (
 
 // Settings 是 ~/.local/share/bruma/executor.json：执行方进程（bin/executor.mjs）读同一份，Bruma.app 只用其中几项。
 type Settings struct {
-	Repo   string  `json:"repo"`   // 发布目录，执行方从这里加载
-	Hub    string  `json:"hub"`    // 执行方连的中台地址，经通道时是本机端口
-	Worker string  `json:"worker"` // 执行方在中台上的名字
-	Host   string  `json:"host"`
-	Log    string  `json:"log"`  // 执行方自己的日志
-	Node   string  `json:"node"` // 跑执行方的 node
-	Tunnel *Tunnel `json:"tunnel,omitempty"`
-	EvaluationBox string `json:"evaluationBox,omitempty"`
-	ConfirmPaths []string `json:"confirmPaths,omitempty"`
+	Repo          string   `json:"repo"`   // 发布目录，执行方从这里加载
+	Hub           string   `json:"hub"`    // 执行方连的中台地址，经通道时是本机端口
+	Worker        string   `json:"worker"` // 执行方在中台上的名字
+	Host          string   `json:"host"`
+	Log           string   `json:"log"`  // 执行方自己的日志
+	Node          string   `json:"node"` // 跑执行方的 node
+	Tunnel        *Tunnel  `json:"tunnel,omitempty"`
+	EvaluationBox string   `json:"evaluationBox,omitempty"`
+	ConfirmPaths  []string `json:"confirmPaths,omitempty"`
+	Evaluate      []struct {
+		Env       string `json:"env"`
+		Model     string `json:"model"`
+		Reasoning bool   `json:"reasoning,omitempty"`
+	} `json:"evaluate,omitempty"`
 }
 
 // Tunnel：中台在别的机器上时，起 SSH 端口转发，执行方照旧连本机端口。

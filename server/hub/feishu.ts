@@ -144,7 +144,7 @@ export function doneCard(ticket: Ticket, option: string, how: string): Card {
 
 const COLORS: Record<Tone, string> = { success: 'green', warning: 'orange', failure: 'red', muted: 'grey', info: 'blue' }
 /** 卡片上的“放行合并”按钮：点了放行的是哪个 PR 的哪个头提交。 */
-export interface Approve { pr: string; head: string; reason?: ApprovalReason; evalRef?: string; tests?: ApprovalTest[]; testId?: string; test?: string; evidence?: string; decision?: ApprovalDecision }
+export interface Approve { pr: string; head: string; reason?: ApprovalReason; evalRef?: string; tests?: ApprovalTest[]; testId?: string; test?: string; evidence?: string; evidenceFiles?: Record<string, string>; decision?: ApprovalDecision }
 /** PR 通知的卡片（回进话题的）：标题、正文取通知原文（和 apprise 那边同一份整理），颜色按 `tone`；等你放行的带一个“放行合并”按钮。 */
 export function prCard(title: string, body: string, tone: Tone = 'info', approve?: Approve): Card {
   return {
@@ -159,7 +159,7 @@ function approvalButtons(title: string, approval: Approve): Record<string, unkno
   const labels: Record<ApprovalDecision, string> = { approve: '放行合并', invalid: '判定测试无效', counterexample: '记录为反例', uphold: '维持测试，退回作者', confirm: '确认高风险合并' }
   const tests = approval.reason === 'evaluator-dispute' ? approval.tests ?? [{ testId: approval.testId ?? '', kind: '', scenario: '', expect: '', failure: approval.test ?? '' }] : [undefined]
   return tests.flatMap(test => decisions.map(decision => ({ tag: 'button', type: decision === 'uphold' ? 'default' : 'primary', text: { tag: 'plain_text', content: test ? `${test.testId}: ${labels[decision]}` : labels[decision] },
-    value: { approve: approval.pr, head: approval.head, reason: approval.reason ?? 'review-limit', decision, ...(approval.evalRef ? { evalRef: approval.evalRef } : {}), ...(test ? { testId: test.testId, kind: test.kind, scenario: test.scenario, expect: test.expect, failure: test.failure } : {}), ...(approval.test ? { test: approval.test } : {}), ...(approval.evidence ? { evidence: approval.evidence } : {}), title } })))
+    value: { approve: approval.pr, head: approval.head, reason: approval.reason ?? 'review-limit', decision, ...(approval.evalRef ? { evalRef: approval.evalRef } : {}), ...(test ? { testId: test.testId, kind: test.kind, scenario: test.scenario, expect: test.expect, failure: test.failure } : {}), ...(approval.test ? { test: approval.test } : {}), ...(approval.evidence ? { evidence: approval.evidence } : {}), ...(approval.evidenceFiles ? { evidenceFiles: approval.evidenceFiles } : {}), ...(approval.tests ? { tests: approval.tests } : {}), title } })))
 }
 /** 点了放行之后换上的卡片：按钮去掉，说清放行了哪个头提交、接下来怎么走。 */
 export function approvedCard(title: string, approve: Approve): Card {
@@ -319,7 +319,7 @@ const CLICK_MS = 2_500
  */
 export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string) => void, limitMs = CLICK_MS): (click: Click) => Promise<ClickReply> {
   return async click => {
-    const value = (click.action?.value ?? {}) as { attention?: unknown; option?: unknown; approve?: unknown; head?: unknown; title?: unknown; reason?: unknown; decision?: unknown; evalRef?: unknown; tests?: unknown; testId?: unknown; kind?: unknown; scenario?: unknown; expect?: unknown; failure?: unknown; test?: unknown; evidence?: unknown; rationale?: unknown }
+    const value = (click.action?.value ?? {}) as { attention?: unknown; option?: unknown; approve?: unknown; head?: unknown; title?: unknown; reason?: unknown; decision?: unknown; evalRef?: unknown; tests?: unknown; testId?: unknown; kind?: unknown; scenario?: unknown; expect?: unknown; failure?: unknown; test?: unknown; evidence?: unknown; evidenceFiles?: unknown; rationale?: unknown }
     const { attention, option, approve, head, title, reason, decision } = value
     const deciding = typeof approve === 'string' && typeof head === 'string'
     if (!deciding && (typeof attention !== 'string' || typeof option !== 'string')) return { toast: { type: 'error', content: '认不出这张卡片' } }
@@ -349,7 +349,7 @@ export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string
       const approval = { pr: approve, head, reason: pickedReason as ApprovalReason, decision: pickedDecision as ApprovalDecision, at: new Date().toISOString(),
         ...(typeof value.evalRef === 'string' ? { evalRef: value.evalRef } : {}), ...(typeof value.testId === 'string' ? { testId: value.testId } : {}), ...(typeof value.kind === 'string' ? { kind: value.kind } : {}),
         ...(typeof value.scenario === 'string' ? { scenario: value.scenario } : {}), ...(typeof value.expect === 'string' ? { expect: value.expect } : {}), ...(typeof value.failure === 'string' ? { failure: value.failure } : {}), ...(typeof value.test === 'string' ? { test: value.test } : {}),
-        ...(typeof value.evidence === 'string' ? { evidence: value.evidence } : {}), ...(typeof value.rationale === 'string' ? { rationale: value.rationale } : {}) }
+        ...(typeof value.evidence === 'string' ? { evidence: value.evidence } : {}), ...(value.evidenceFiles && typeof value.evidenceFiles === 'object' ? { evidenceFiles: value.evidenceFiles as Record<string, string> } : {}), ...(typeof value.rationale === 'string' ? { rationale: value.rationale } : {}) }
       if (pickedReason === 'evaluator-dispute' && !approval.testId && Array.isArray(value.tests)) {
         const tests = value.tests.filter(test => !!test && typeof test === 'object').map(test => test as Record<string, unknown>)
         for (const test of tests) {

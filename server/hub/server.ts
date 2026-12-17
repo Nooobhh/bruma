@@ -59,7 +59,8 @@ function approvalRequest(value: unknown): ApprovalRequest | undefined {
   const tests = Array.isArray(item.tests) ? item.tests.filter(test => test && typeof test === 'object').map(test => test as Body)
     .filter(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string'))
     .map(test => ({ testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string })) : undefined
-  return { reason, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(tests?.length ? { tests } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(text('evidence') ? { evidence: text('evidence') } : {}) }
+  const evidenceFiles = item.evidenceFiles && typeof item.evidenceFiles === 'object' && !Array.isArray(item.evidenceFiles) ? item.evidenceFiles as Record<string, string> : undefined
+  return { reason, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(tests?.length ? { tests } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(text('evidence') ? { evidence: text('evidence') } : {}), ...(evidenceFiles ? { evidenceFiles } : {}) }
 }
 function decisionBody(body: Body): Approval[] {
   const reason = approvalReason(body.reason), decision = APPROVAL_DECISIONS.find(item => item === body.decision)
@@ -70,9 +71,10 @@ function decisionBody(body: Body): Approval[] {
   const common = { pr: str(body, 'pr'), head: str(body, 'head'), reason, decision, at: optional(body, 'at') ?? new Date().toISOString() }
   const text = (field: string) => typeof body[field] === 'string' && (body[field] as string).trim() ? body[field] as string : undefined
   const rationale = text('rationale'), evidence = text('evidence')
+  const evidenceFiles = body.evidenceFiles && typeof body.evidenceFiles === 'object' && !Array.isArray(body.evidenceFiles) ? body.evidenceFiles as Record<string, string> : undefined
   const tests = Array.isArray(body.tests) ? body.tests.filter(test => test && typeof test === 'object').map(test => test as Body) : []
-  if (reason === 'evaluator-dispute' && tests.length) return tests.filter(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')).map(test => ({ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string, ...(evidence ? { evidence } : {}), ...(rationale ? { rationale } : {}) }))
-  return [{ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(evidence ? { evidence } : {}), ...(rationale ? { rationale } : {}) }]
+  if (reason === 'evaluator-dispute' && tests.length) return tests.filter(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')).map(test => ({ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string, ...(evidence ? { evidence } : {}), ...(evidenceFiles ? { evidenceFiles } : {}), ...(rationale ? { rationale } : {}) }))
+  return [{ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(evidence ? { evidence } : {}), ...(evidenceFiles ? { evidenceFiles } : {}), ...(rationale ? { rationale } : {}) }]
 }
 
 /** 工单给人看的概况。 */

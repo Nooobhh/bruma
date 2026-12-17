@@ -24,17 +24,17 @@ test('文件没有、读不懂都按默认，不抛错', () => {
   mkdirSync(join(home, '.local', 'share', 'bruma'), { recursive: true })
   writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), '{ 坏的')
   assert.deepEqual(localSettings(home), parseSettings({}, home))
-  writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), JSON.stringify({ worker: 'mac-1', owners: ['Acme'], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model' }, { env: 2, model: 'ignored' }], evaluationBox: '4c8g', confirmPaths: ['db/**'] }))
-  assert.deepEqual(localSettings(home), { projects: join(home, 'Project'), owners: ['Acme'], exclude: [], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model' }], evaluationBox: '4c8g', confirmPaths: ['db/**'] })
+  writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), JSON.stringify({ worker: 'mac-1', owners: ['Acme'], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }, { env: 2, model: 'ignored' }], evaluationBox: '4c8g', confirmPaths: ['db/**'] }))
+  assert.deepEqual(localSettings(home), { projects: join(home, 'Project'), owners: ['Acme'], exclude: [], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }], evaluationBox: '4c8g', confirmPaths: ['db/**'] })
 })
 
 test('executor.json 的 evaluate 模型和 delivery 评估目标设置可被解析', () => {
   assert.deepEqual(parseSettings({
-    evaluate: [{ env: ' EVAL_KEY ', model: ' judge-v1 ' }, { env: '', model: 'ignored' }, { env: 'KEY', model: 3 }],
+    evaluate: [{ env: ' EVAL_KEY ', model: ' judge-v1 ', reasoning: true }, { env: '', model: 'ignored' }, { env: 'KEY', model: 3 }],
     evaluationBox: ' 4c8g ', confirmPaths: [' db/** ', 2], production: [' prod-1 '],
   }, '/home/x'), {
     projects: '/home/x/Project', owners: [], exclude: [], production: ['prod-1'],
-    evaluate: [{ env: 'EVAL_KEY', model: 'judge-v1' }], evaluationBox: '4c8g', confirmPaths: ['db/**'],
+    evaluate: [{ env: 'EVAL_KEY', model: 'judge-v1', reasoning: true }], evaluationBox: '4c8g', confirmPaths: ['db/**'],
   })
 })
 

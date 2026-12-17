@@ -39,6 +39,7 @@ export function fakeGitHub(repo = 'owner/app', number = 7) {
     onboarded: undefined as string | undefined,
     /** 被删掉的分支。 */
     deleted: [] as string[],
+    refs: new Map<string, string>(),
     /** 仓库里建过的标签。 */
     labels: [] as string[],
     /** 认不认“一次看所有项目”的那个查询（GraphQL）。默认不认：执行方问不出来就每轮全都细查，和没有这一步时一样。 */
@@ -77,6 +78,7 @@ export function fakeGitHub(repo = 'owner/app', number = 7) {
     const field = (name: string) => args.filter((_, index) => args[index - 1] === '-f').find(item => item.startsWith(`${name}=`))?.slice(name.length + 1)
     if (path === 'pulls?state=open&per_page=50') return JSON.stringify(state.pr.state === 'open' ? [state.pr] : [])
     if (path.startsWith(`pulls/${number}/files`)) return JSON.stringify(state.pr.files.map(fileOf))
+    if (path === `pulls/${number}/commits?per_page=100`) return JSON.stringify([{ sha: state.pr.head.sha }])
     if (/^pulls\/\d+\/files/.test(path)) return JSON.stringify([{ filename: 'app.js' }])
     if (path === `pulls/${number}`) return args.includes('Accept: application/vnd.github.diff') ? state.pr.files.map(file => `diff --git a/${file} b/${file}\n+// ${state.pr.head.sha}\n`).join('') : JSON.stringify(state.pr)
     // 别处合进 main 的 PR 也能按编号查到（接着发布已合并的 PR 时要读它）。
@@ -122,6 +124,8 @@ export function fakeGitHub(repo = 'owner/app', number = 7) {
     if (path.startsWith('commits?sha=main&path=')) return JSON.stringify(state.configured.map((date, index) => ({ ...(index === state.configured.length - 1 && state.onboarded ? { sha: state.onboarded } : {}), commit: { committer: { date } } })))
     const ref = /^git\/refs\/heads\/(.+)$/.exec(path)
     if (ref && post) { state.deleted.push(ref[1]!); return '' }
+    const customRef = /^git\/refs\/(.+)$/.exec(path)
+    if (customRef && args.includes('DELETE')) { state.refs.delete('refs/' + customRef[1]!); return '' }
     // 只有一页：翻到第二页就没有了。
     if (path.startsWith('commits?sha=main&') && /[?&]page=(?!1(&|$))\d+/.test(path)) return '[]'
     if (path.startsWith('commits?sha=main&')) return JSON.stringify([...state.pushed].reverse().map(item => ({ sha: item.sha, html_url: `https://github.com/${repo}/commit/${item.sha}`, commit: { message: item.message, author: { name: item.author }, committer: { date: item.date } } })))

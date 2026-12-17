@@ -95,6 +95,7 @@ export interface ExecutorOptions {
   exclude?: string[]
   evaluationBox?: string
   confirmPaths?: string[]
+  evaluate?: { env: string; model: string; reasoning?: boolean }[]
   log?: (line: string) => void
   /** 多久看一次会话有没有停下没回报。 */
   checkMs?: number
@@ -723,6 +724,13 @@ export class Executor {
   private async consider(project: Project, pull: any): Promise<void> {
     const pr = pullOf(project, pull)
     if (this.delivering.has(`${pr.repo}#${pr.number}`)) return
+    const pendingApprovals = await this.hub('GET', '/approvals/all') as { approvals: Approval[] }
+    const pendingEvaluatorDispute = pendingApprovals.approvals.some(item => item.pr === pr.repo + '#' + pr.number && item.reason === 'evaluator-dispute' && !item.consumedAt)
+      || await this.delivery(pr, project.reviewer, project.path).hasOpenDispute(pendingApprovals.approvals)
+    if (pendingEvaluatorDispute) {
+      await this.deliverPr({ pr, reviewer: project.reviewer, local: project.path })
+      return
+    }
     const failed = await this.delivery(pr, project.reviewer, project.path).failedAt(pull.head.sha)
     if (failed) { await this.remind(pr, pull.head.sha, failed); return }
     // 中台派的活开的 PR（分支 bruma/<工单前8位>）：工单的 agent 报了做完才交付，还在做就等它。
@@ -905,11 +913,20 @@ export class Executor {
 
   private delivery(pr: PullRequest, reviewer: Reviewer, local: string, progress: (text: string) => Promise<void> = async () => {}, goal?: string): Delivery {
     const pause = this.options.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
-    const settings = parseSettings({ evaluationBox: this.options.evaluationBox, confirmPaths: this.options.confirmPaths })
+    const settings = parseSettings({ evaluationBox: this.options.evaluationBox, confirmPaths: this.options.confirmPaths, evaluate: this.options.evaluate })
     return new Delivery({ gh: args => this.run('gh', args), git: args => this.run('git', args), shell: this.shell, codex: this.codex, pause, progress, log: this.log,
       ...(this.options.critic ? { critic: this.options.critic } : {}),
       ...(this.options.judge ? { judge: this.options.judge } : {}),
-      evaluationBox: settings.evaluationBox, confirmPaths: settings.confirmPaths },
+      evaluationBox: settings.evaluationBox, confirmPaths: settings.confirmPaths,
+      approvals: async () => (await this.hub('GET', '/approvals/all') as { approvals: Approval[] }).approvals,
+      consumeApproval: async approval => { await this.hub('POST', '/approvals/done', { pr: approval.pr, head: approval.head, reason: approval.reason, ...(approval.testId ? { testId: approval.testId } : {}) }) },
+      requestApproval: async (request, detail) => {
+        const pull = JSON.parse(await this.run('gh', ['api', `repos/${pr.repo}/pulls/${pr.number}`]))
+        const current = pullOf({ repo: pr.repo, name: pr.project ?? repoName(pr.repo) }, pull)
+        const dispute = request.reason === 'evaluator-dispute'
+        await this.prNotice(`${pr.repo}#${pr.number}|${request.reason}|${request.head ?? ''}`, current, dispute ? '评估争议等待裁决' : '等待高风险确认', detail, 'failure', { head: request.head ?? '', request })
+      },
+    },
       { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}), description: pr.project ?? '', paths: [] })
   }
   /** 交付一个 PR。同一个 PR 只走一份，同一个仓库排队（交付的检出目录只有一份）。出错不找人，下次查 GitHub 时自动重试，只告诉你一声。 */
@@ -978,6 +995,7 @@ export class Executor {
    */
   private async approvals(projects: Project[]): Promise<void> {
     const { approvals } = await this.hub('GET', '/approvals') as { approvals: Approval[] }
+    const handledEvaluatorDisputes = new Set<string>()
     for (const item of approvals) {
       const { pr: name, head, reason = 'review-limit', decision = 'approve' } = item
       const [repo = '', number = ''] = name.split('#')
@@ -986,16 +1004,31 @@ export class Executor {
       try {
         const pull = JSON.parse(await this.run('gh', ['api', `repos/${repo}/pulls/${number}`])) as any
         const pr = pullOf(project, pull)
-        if (pull.state === 'open' && pull.head?.sha === head) {
-          if (reason === 'review-limit' && decision === 'approve') {
+        if (pull.state === 'open' && (pull.head?.sha === head || reason === 'evaluator-dispute')) {
+          if (reason === 'evaluator-dispute') {
+            const groupKey = `${name}|${head}|${item.evalRef ?? ''}`
+            if (handledEvaluatorDisputes.has(groupKey)) continue
+            handledEvaluatorDisputes.add(groupKey)
+            const currentRef = await this.run('gh', ['api', 'repos/' + repo + '/git/ref/heads/' + pull.head.ref]).then(value => JSON.parse(value).object.sha as string, () => '')
+            if (!currentRef) { this.log(`${name} 无法读取 PR 分支 head，争议决定保留待处理`); continue }
+            const delivery = this.delivery(pr, project.reviewer, project.path)
+            const decisions = approvals.filter(candidate => candidate.pr === name && candidate.head === head && candidate.reason === 'evaluator-dispute' && candidate.evalRef === item.evalRef)
+            for (const decision of decisions) await delivery.applyApproval(decision)
+            const result = await delivery.run()
+            if (result.kind === 'returned') await this.settle({ ticket: undefined, pr, reviewer: project.reviewer, local: project.path }, result)
+            else if (result.kind !== 'live') continue
+            for (const decision of decisions) {
+              if (decision.decision === 'uphold' && result.kind === 'returned') continue
+              await this.hub('POST', '/approvals/done', { pr: name, head, reason, testId: decision.testId })
+            }
+          }
+          else if (reason === 'review-limit' && decision === 'approve') {
             await this.delivery(pr, project.reviewer, project.path).approve(head)
             this.log(`${name} 你在飞书放行了，头提交 ${head.slice(0, 7)} 的审查标成通过`)
-          } else if (reason === 'evaluator-dispute') {
-            if (!this.options.applyApproval) { this.log(`${name} 有 evaluator dispute 决定 ${decision}，等待 evaluator approval handler`); continue }
-            await this.options.applyApproval(item)
           } else if (reason === 'high-risk' && decision === 'confirm') {
-            if (!this.options.applyApproval) { this.log(`${name} 有高风险确认，等待 delivery approval handler`); continue }
-            await this.options.applyApproval(item)
+            await this.delivery(pr, project.reviewer, project.path).applyApproval(item)
+            const result = await this.delivery(pr, project.reviewer, project.path).run()
+            if (result.kind !== 'foreign') await this.settle({ pr, reviewer: project.reviewer, local: project.path }, result)
           } else {
             this.log(`${name} 收到不匹配的审批决定 ${reason}/${decision}，保留待处理`)
             continue

@@ -5,7 +5,7 @@ import { EVALUATOR_SYSTEM, evaluatorMessage, type EvaluationInput } from './eval
 export type Judge = (input: EvaluationInput) => Promise<string>
 const TIMEOUT_MS = 5 * 60_000
 
-export function evaluationModels(settings: unknown, env: Record<string, string | undefined> = process.env, file = JEV_ENV_FILE): { baseUrl: string; models: { model: string; apiKey: string }[] } {
+export function evaluationModels(settings: unknown, env: Record<string, string | undefined> = process.env, file = JEV_ENV_FILE): { baseUrl: string; models: { model: string; apiKey: string; reasoning?: boolean }[] } {
   const values = envFile(file)
   const baseUrl = env.JEV_BASE_URL || values.JEV_BASE_URL
   if (!baseUrl) throw new Error('Missing JEV_BASE_URL in environment or ' + file)
@@ -14,7 +14,7 @@ export function evaluationModels(settings: unknown, env: Record<string, string |
   const models = configured.flatMap((item: any) => {
     if (typeof item?.env !== 'string' || typeof item.model !== 'string') return []
     const apiKey = env[item.env] || values[item.env]
-    return apiKey ? [{ model: item.model, apiKey }] : []
+    return apiKey ? [{ model: item.model, apiKey, ...(item.reasoning === true ? { reasoning: true } : {}) }] : []
   })
   if (!models.length) throw new Error('No configured evaluate model has credentials')
   return { baseUrl: baseUrl.replace(/\/+$/, ''), models }
@@ -27,7 +27,7 @@ export function modelJudge(config: ReturnType<typeof evaluationModels>, send: ty
       try {
         const response = await send(config.baseUrl + '/v1/chat/completions', {
           method: 'POST', headers: { Authorization: 'Bearer ' + model.apiKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: model.model, max_tokens: 32_000, messages: [
+          body: JSON.stringify({ model: model.model, max_tokens: 32_000, ...(model.reasoning ? { reasoning_effort: 'high' } : {}), messages: [
             { role: 'system', content: EVALUATOR_SYSTEM }, { role: 'user', content: evaluatorMessage(input) },
           ] }), signal: AbortSignal.timeout(TIMEOUT_MS),
         })

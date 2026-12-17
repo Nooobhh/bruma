@@ -17,7 +17,7 @@ export const settingsFile = home => join(home, '.local', 'share', 'bruma', 'exec
 const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : []
 const evaluationModels = value => Array.isArray(value) ? value.flatMap(item =>
   item && typeof item.env === 'string' && item.env.trim() && typeof item.model === 'string' && item.model.trim()
-    ? [{ env: item.env.trim(), model: item.model.trim() }] : []) : []
+    ? [{ env: item.env.trim(), model: item.model.trim(), ...(item.reasoning === true ? { reasoning: true } : {}) }] : []) : []
 const expand = (path, home) => path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path
 const real = path => { try { return realpathSync(path) } catch { return path } }
 

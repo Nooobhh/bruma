@@ -282,9 +282,10 @@ describe('常驻进程的接口', () => {
   })
   it('单次争议请求展开为按 testId 独立消费的审批记录', async () => {
     const { call, hub } = await serve()
-    await call('POST', '/approvals/decide', { pr: 'owner/acme#3', head: 'e'.repeat(40), reason: 'evaluator-dispute', decision: 'uphold', evalRef: 'refs/bruma/eval/3', evidence: 'rerun logs', tests: [
+    await call('POST', '/approvals/decide', { pr: 'owner/acme#3', head: 'e'.repeat(40), reason: 'evaluator-dispute', decision: 'uphold', evalRef: 'refs/bruma/eval/3', evidence: 'rerun logs', evidenceFiles: { 'evidence.md': 'steps and output' }, tests: [
       { testId: 'case-a', kind: 'acceptance', scenario: 'x', expect: 'y', failure: 'z' }, { testId: 'case-b', kind: 'suspicion', scenario: 'p', expect: 'q', failure: 'r' }] })
     expect(hub.approvals.list().map(item => item.testId)).toEqual(['case-a', 'case-b'])
+    expect(hub.approvals.list()[0]).toMatchObject({ evidenceFiles: { 'evidence.md': 'steps and output' } })
     await call('POST', '/approvals/done', { pr: 'owner/acme#3', head: 'e'.repeat(40), reason: 'evaluator-dispute', testId: 'case-a' })
     expect(hub.approvals.list().map(item => item.testId)).toEqual(['case-b'])
   })

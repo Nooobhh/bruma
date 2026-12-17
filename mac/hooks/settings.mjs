@@ -15,6 +15,9 @@ import { join, resolve } from 'node:path'
 export const settingsFile = home => join(home, '.local', 'share', 'bruma', 'executor.json')
 
 const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : []
+const evaluationModels = value => Array.isArray(value) ? value.flatMap(item =>
+  item && typeof item.env === 'string' && item.env.trim() && typeof item.model === 'string' && item.model.trim()
+    ? [{ env: item.env.trim(), model: item.model.trim() }] : []) : []
 const expand = (path, home) => path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path
 const real = path => { try { return realpathSync(path) } catch { return path } }
 
@@ -22,7 +25,7 @@ const real = path => { try { return realpathSync(path) } catch { return path } }
 export function parseSettings(raw, home = homedir()) {
   const given = raw && typeof raw === 'object' ? raw : {}
   const root = real(typeof given.projectsRoot === 'string' && given.projectsRoot.trim() ? resolve(expand(given.projectsRoot.trim(), home)) : join(home, 'Project'))
-  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluationBox: typeof given.evaluationBox === 'string' ? given.evaluationBox : 'worker', confirmPaths: list(given.confirmPaths) }
+  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluate: evaluationModels(given.evaluate), evaluationBox: typeof given.evaluationBox === 'string' && given.evaluationBox.trim() ? given.evaluationBox.trim() : 'worker', confirmPaths: list(given.confirmPaths) }
 }
 
 export function localSettings(home = homedir()) {

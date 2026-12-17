@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parseEvaluatorReply } from '../../mac/executor/evaluator.ts'
 import { evaluationModels, modelJudge } from '../../mac/executor/judge.ts'
 import { junitResults } from '../../mac/executor/junit.ts'
+import { parseSettings } from '../../mac/hooks/settings.mjs'
 
 describe('independent evaluator', () => {
   it('accepts only PR-named tests under the configured directory with scenarios', () => {
@@ -36,6 +37,12 @@ describe('independent evaluator', () => {
     expect(JSON.parse(request.body).messages).toHaveLength(2)
     expect(JSON.parse(request.body)).not.toHaveProperty('tools')
     expect(() => evaluationModels({}, { JEV_BASE_URL: 'https://model.invalid' }, '/absent')).toThrow('at least one evaluate model')
+  })
+
+  it('passes models through the production executor settings parser', () => {
+    const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model' }] })
+    expect(evaluationModels(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent').models)
+      .toEqual([{ model: 'independent-model', apiKey: 'fake-secret' }])
   })
 
   it('classifies assertion failures and non-runnable cases from JUnit', () => {

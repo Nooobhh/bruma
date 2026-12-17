@@ -39,9 +39,9 @@ function setup() {
     return { code: 0, output: `Warning: 一行杂音\n{"version":"${answers.live}"}` }
   }
   const workRoot = mkdtempSync(join(tmpdir(), 'bruma-delivery-'))
-  const delivery = (effort = 'xhigh', extra: { critic?: Critic; goal?: string } = {}) => new Delivery({
+  const delivery = (effort = 'xhigh', extra: { critic?: Critic; goal?: string; judge?: (input: any) => Promise<string> } = {}) => new Delivery({
     gh: github.gh, git: async args => { git.push(args); return args.includes('--numstat') ? answers.numstat : answers.git?.(args) ?? '' }, shell, codex: codex.codex, pause: async () => {},
-    progress: async text => { progress.push(text) }, log: text => { logs.push(text) }, ...(extra.critic ? { critic: extra.critic } : {}),
+    progress: async text => { progress.push(text) }, log: text => { logs.push(text) }, ...(extra.critic ? { critic: extra.critic } : {}), ...(extra.judge ? { judge: extra.judge } : {}),
   }, { repo: 'owner/app', number: 7, local: '/repos/app', workRoot, reviewer: { effort }, ...(extra.goal ? { goal: extra.goal } : {}) })
   return { github, codex, git, shells, progress, logs, answers, workRoot, delivery }
 }
@@ -502,7 +502,7 @@ describe('交付', () => {
   it('版本切不成不挡发布：照旧发布合并的那个提交，结果里带上没切成的原因，不建 Release', async () => {
     const t = setup()
     releasing(t, ['fix: x'], args => { if (args.includes('push')) throw new Error('! [rejected] main -> main (fetch first)'); return undefined })
-    const result = await t.delivery().run()
+    const result = await t.delivery('xhigh', { judge: async () => '{"files":[],"cases":[],"gaps":[]}' }).run()
     expect(result).toMatchObject({ kind: 'live', merge: 'merge-of-head1', version: 'merge-of-head1' })
     expect(result).not.toHaveProperty('release')
     expect((result as { unversioned?: string }).unversioned).toContain('版本 0.3.6 推不上 main')
@@ -743,6 +743,20 @@ describe('project.yml 里的交付配置', () => {
     expect(found[0]!.text).toMatch(/^【acme #12】\*\*PR 没走交付就合并了\*\*/)
     const unnamed = await bypasses(github.gh, 'owner/app', 'main', '2026-11-16T00:00:00Z', new Set())
     expect(unnamed[0]!.text).toMatch(/^【app #12】/)
+  })
+})
+
+describe('评估结果恢复', () => {
+  it('同一头提交重试时从包含 JSON 正文和诊断报告的评估评论恢复原结果', async () => {
+    const t = setup()
+    t.github.state.files.delete('.bruma/delivery.yml')
+    t.github.state.files.set('.bruma/project.yml', [
+      'description: app', 'stages:', '  test: [npm test]', '  eval: [npm run eval]', 'delivery:',
+      '  check: test', '  merge: squash', '  evaluate:', '    stage: eval', '    dir: tests/eval', '    junit: $OUT/eval.xml', '',
+    ].join('\n'))
+    t.github.state.comments.push('<!-- bruma:evaluation -->\n{"files":[{"path":"tests/eval/test_pr7_ping.spec.ts","content":"test(1)"}],"cases":[{"file":"tests/eval/test_pr7_ping.spec.ts","name":"ping","kind":"acceptance","scenario":"GET /ping","expect":"200"}],"gaps":[]}\n诊断说明')
+    const result = await t.delivery('xhigh', { judge: async () => '{"files":[],"cases":[],"gaps":[]}' }).run()
+    expect(result).toMatchObject({ kind: 'live' })
   })
 })
 

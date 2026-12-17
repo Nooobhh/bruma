@@ -513,7 +513,11 @@ export class Delivery {
     const comments = await this.io.gh(['api', '--paginate', 'repos/' + this.job.repo + '/issues/' + this.job.number + '/comments?per_page=100', '--jq', '.[] | select(.body | startswith("' + marker + '")) | .body | @json'])
     const saved = comments.split('\n').filter(Boolean).map(line => JSON.parse(line) as string).at(-1)
     let evaluation: Evaluation
-    if (saved) evaluation = JSON.parse(saved.slice(marker.length).trim()) as Evaluation
+    if (saved) {
+      const payload = saved.slice(marker.length).trim().split('\n')[0]
+      if (!payload) throw new DeliveryError('Saved evaluator comment has no result')
+      evaluation = JSON.parse(payload) as Evaluation
+    }
     else {
       const diff = await this.api('pulls/' + this.job.number, '-H', 'Accept: application/vnd.github.diff')
       const paths = (await this.json('pulls/' + this.job.number + '/files?per_page=100') as { filename: string }[]).map(file => file.filename)
@@ -527,15 +531,15 @@ export class Delivery {
       return undefined
     }
     await this.io.progress('交付中：独立评估')
-    const prResults = await this.runEvaluation(head, settings, evaluation)
-    const baseResults = await this.runEvaluation(base, settings, evaluation)
+    const prResults = await this.runEvaluation(head, 'refs/pull/' + this.job.number + '/head', settings, evaluation)
+    const baseResults = await this.runEvaluation(base, 'refs/heads/' + base, settings, evaluation)
     const blockers = prResults.filter(result => result.state === 'failed' && (result.kind === 'acceptance' || baseResults.find(item => item.id === result.id)?.state !== 'failed'))
     const info = prResults.filter(result => result.state === 'failed' && !blockers.includes(result))
     const invalid = prResults.filter(result => result.state === 'invalid')
     const report = [...blockers.map(item => '阻断 ' + item.kind + ' ' + item.id + ': ' + item.detail),
       ...info.map(item => '默认分支已有同样失败，仅报告 ' + item.kind + ' ' + item.id),
       ...invalid.map(item => '评估测试无效，丢弃 ' + item.id + ': ' + item.detail), ...evaluation.gaps.map(item => '评估缺口: ' + item)]
-    await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=' + marker + '\n' + JSON.stringify(evaluation) + '\n' + report.join('\n'))
+    await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=' + marker + '\n' + JSON.stringify(evaluation) + (report.length ? '\n' + report.join('\n') : ''))
     if (blockers.length) {
       await this.setStatus(head, REVIEW_STATUS, 'failure', '独立评估有失败')
       return { kind: 'returned', stage: 'evaluation', detail: '独立评估失败，只重跑这些测试：\n' + blockers.map(item => item.id + ': ' + item.detail).join('\n') }
@@ -544,8 +548,8 @@ export class Delivery {
     return undefined
   }
 
-  private async runEvaluation(ref: string, settings: NonNullable<DeliveryConfig['evaluate']>, evaluation: Evaluation): Promise<(Evaluation['cases'][number] & { id: string; state: string; detail: string })[]> {
-    const directory = await this.checkout(ref, ref === 'main' ? 'refs/heads/main' : 'refs/pull/' + this.job.number + '/head')
+  private async runEvaluation(ref: string, sourceRef: string, settings: NonNullable<DeliveryConfig['evaluate']>, evaluation: Evaluation): Promise<(Evaluation['cases'][number] & { id: string; state: string; detail: string })[]> {
+    const directory = await this.checkout(ref, sourceRef)
     for (const file of evaluation.files) {
       const target = join(directory, file.path)
       mkdirSync(join(target, '..'), { recursive: true })

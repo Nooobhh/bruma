@@ -59,6 +59,7 @@ export interface DeliveryConfig {
   health?: string
   /** 切版本时改版本号文件的命令（版本号不只记在 package.json 里的项目）；拿得到 `BRUMA_VERSION`。 */
   version?: string
+  evaluate?: { stage: string; dir: string; examples: string[] }
   /** 发布后最多等多少秒线上版本对上。 */
   wait: number
 }
@@ -211,6 +212,7 @@ export function deliveryFrom(path: string, source: string): DeliveryConfig {
   const config = deliveryOf(project.delivery, `${PROJECT_FILE} 的 delivery`)
   const missing = config.check.filter(stage => !project.stages.includes(stage))
   if (missing.length) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.check 写了 ${missing.join('、')}，stages 里没有这个阶段`)
+  if (config.evaluate && !project.stages.includes(config.evaluate.stage)) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.evaluate.stage 写了 ${config.evaluate.stage}，stages 里没有这个阶段`)
   return config
 }
 
@@ -221,7 +223,7 @@ export function parseDeliveryConfig(source: string | undefined): DeliveryConfig 
 
 function deliveryOf(raw: unknown, where: string): DeliveryConfig {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new DeliveryError(`${where} 最外层要是键值对`)
-  const { review, check, merge, publish, health, wait, version, ...extra } = raw as Record<string, unknown>
+  const { review, check, merge, publish, health, wait, version, evaluate, ...extra } = raw as Record<string, unknown>
   if (Object.keys(extra).length) throw new DeliveryError(`${where} 里不认识 ${Object.keys(extra).join('、')}`)
   const text = (value: unknown, name: string) => {
     if (value === undefined) return undefined
@@ -235,6 +237,14 @@ function deliveryOf(raw: unknown, where: string): DeliveryConfig {
   const seconds = wait ?? 120
   if (typeof seconds !== 'number' || seconds <= 0) throw new DeliveryError(`${where} 的 wait 要写秒数`)
   const config: DeliveryConfig = { check: stages as string[], merge: how, wait: seconds }
+  if (evaluate !== undefined) {
+    if (!evaluate || typeof evaluate !== 'object' || Array.isArray(evaluate)) throw new DeliveryError('evaluate must be a mapping')
+    const value = evaluate as Record<string, unknown>
+    const stage = text(value.stage, 'evaluate.stage'), dir = text(value.dir, 'evaluate.dir')
+    if (!stage || !dir || Object.keys(value).some(key => !['stage', 'dir', 'examples'].includes(key))) throw new DeliveryError('evaluate needs stage and dir, with optional examples')
+    if (value.examples !== undefined && (!Array.isArray(value.examples) || value.examples.some(item => typeof item !== 'string'))) throw new DeliveryError('evaluate.examples must be a path list')
+    config.evaluate = { stage, dir: dir.replace(/^\/+|\/+$/g, ''), examples: (value.examples ?? []) as string[] }
+  }
   const points = text(review, 'review'); if (points) config.review = points
   const ship = text(publish, 'publish'); if (ship) config.publish = ship
   const live = text(health, 'health'); if (live) config.health = live

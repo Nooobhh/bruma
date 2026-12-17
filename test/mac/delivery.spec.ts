@@ -709,6 +709,13 @@ describe('project.yml 里的交付配置', () => {
     expect(() => deliveryFrom('.bruma/project.yml', 'delivery:\n  merge: squash\n')).toThrow('要写 description')
   })
 
+  it('evaluate 阶段必须存在，目录和范例路径由项目配置声明', () => {
+    const project = ['description: app', 'stages:', '  test: [npm test]', '  eval: [npm run eval]', 'delivery:', '  check: test', '  evaluate:', '    stage: eval', '    dir: tests/eval', '    examples: [tests/example.spec.ts]', ''].join('\n')
+    expect(deliveryFrom('.bruma/project.yml', project).evaluate).toEqual({ stage: 'eval', dir: 'tests/eval', examples: ['tests/example.spec.ts'] })
+    const missingStage = ['description: app', 'stages: {test: [npm test]}', 'delivery: {evaluate: {stage: eval, dir: tests/eval}}', ''].join('\n')
+    expect(() => deliveryFrom('.bruma/project.yml', missingStage)).toThrow('stages 里没有这个阶段')
+  })
+
   it('两份都在时认 project.yml；只有旧的 delivery.yml 照旧认；都没有是 undefined', async () => {
     const files = new Map([['.bruma/project.yml', PROJECT], ['.bruma/delivery.yml', 'merge: rebase\n']])
     const read = async (path: string) => files.get(path)

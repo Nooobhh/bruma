@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+import { parseEvaluatorReply } from '../../mac/executor/evaluator.ts'
+import { evaluationModels, modelJudge } from '../../mac/executor/judge.ts'
+import { junitResults } from '../../mac/executor/junit.ts'
+
+describe('independent evaluator', () => {
+  it('accepts only PR-named tests under the configured directory with scenarios', () => {
+    const said = JSON.stringify({
+      files: [
+        { path: 'tests/eval/test_pr19_login.spec.ts', content: 'test(...)' },
+        { path: 'tests/other/test_pr19_bad.spec.ts', content: 'test(...)' },
+        { path: 'tests/eval/test_old.spec.ts', content: 'test(...)' },
+      ],
+      cases: [
+        { file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned' },
+        { file: 'tests/eval/test_pr19_login.spec.ts', name: 'missing scenario', kind: 'suspect', scenario: '', expect: 'error' },
+      ], gaps: ['missing logout test'],
+    })
+    expect(parseEvaluatorReply(said, 'tests/eval', 19)).toEqual({
+      files: [{ path: 'tests/eval/test_pr19_login.spec.ts', content: 'test(...)' }],
+      cases: [{ file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'valid user logs in', expect: 'session returned' }],
+      gaps: ['missing logout test'],
+    })
+  })
+
+  it('requires a configured model credential and has no tool interface', async () => {
+    const config = evaluationModels({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model' }] },
+      { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent')
+    let request: any
+    const judge = modelJudge(config, async (url, init) => {
+      request = { url, ...init }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"files":[],"cases":[],"gaps":[]}' } }] }), { status: 200 })
+    })
+    expect(await judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 })).toContain('files')
+    expect(request.url).toBe('https://model.invalid/v1/chat/completions')
+    expect(JSON.parse(request.body).messages).toHaveLength(2)
+    expect(JSON.parse(request.body)).not.toHaveProperty('tools')
+    expect(() => evaluationModels({}, { JEV_BASE_URL: 'https://model.invalid' }, '/absent')).toThrow('at least one evaluate model')
+  })
+
+  it('classifies assertion failures and non-runnable cases from JUnit', () => {
+    const xml = '<testsuite><testcase classname="suite" name="works"/><testcase classname="suite" name="wrong"><failure>expected true</failure></testcase><testcase classname="suite" name="broken"><error>import failed</error></testcase></testsuite>'
+    expect(junitResults(xml)).toEqual([
+      { name: 'suite::works', state: 'passed', detail: '' },
+      { name: 'suite::wrong', state: 'failed', detail: 'expected true' },
+      { name: 'suite::broken', state: 'invalid', detail: 'import failed' },
+    ])
+    expect(() => junitResults('<testsuite/>')).toThrow('no testcase')
+  })
+})

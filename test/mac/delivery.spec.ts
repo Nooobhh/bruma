@@ -1,5 +1,6 @@
 /** 交付：假的 GitHub、假的 codex、假的 shell，看一个 PR 怎么走完审查、检查、合并、发布、核对，以及每一步不过时怎样。 */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -36,8 +37,7 @@ function setup() {
         evaluationRuns++
         mkdirSync(options.cwd, { recursive: true })
         const artifact = join(options.cwd, 'eval.xml')
-        const failingBaseline = answers.junit.includes('unexpected allow')
-        writeFileSync(artifact, failingBaseline && evaluationRuns === 1 ? '<testsuite><testcase classname="test_pr7_login" name="login"/></testsuite>' : answers.junit)
+        writeFileSync(artifact, answers.junit.includes('unexpected allow') && evaluationRuns === 1 ? '<testsuite><testcase classname="test_pr7_login" name="login"/></testsuite>' : answers.junit)
         return { code: 0, output: '产物 ' + artifact }
       }
       return answers.check
@@ -53,7 +53,7 @@ function setup() {
   }
   const workRoot = mkdtempSync(join(tmpdir(), 'bruma-delivery-'))
   const delivery = (effort = 'xhigh', extra: { critic?: Critic; goal?: string; judge?: (input: any) => Promise<string>; eval?: boolean; confirmPaths?: string[]; approvals?: any[]; requestApproval?: (request: any, detail: string) => Promise<void> } = {}) => new Delivery({
-    gh: github.gh, git: async args => { git.push(args); const command = args.slice(2).join(' '); if (command.startsWith('show FETCH_HEAD:.bruma-evaluation.json')) return github.state.refs.get('refs/bruma/eval/7') ?? ''; if (command.includes('push') && command.includes('refs/bruma/eval/')) { github.state.refs.set('refs/bruma/eval/7', JSON.stringify({ head: 'head1', base: 'main', evaluation: answers.judge({ goal: 'goal' }) })); return '' } if (command.includes('rev-parse HEAD^') || command.includes('FETCH_HEAD^')) return 'head1'; if (command.startsWith('merge-base')) return ''; if (command.includes('commit-tree')) return 'merge-tree'; return args.includes('--numstat') ? answers.numstat : answers.git?.(args) ?? '' }, shell, codex: codex.codex, pause: async () => {},
+    gh: github.gh, git: async args => { git.push(args); const command = args.slice(2).join(' '); if (command.startsWith('show FETCH_HEAD:.bruma-evaluation.json')) return github.state.refs.get('refs/bruma/eval/7') ?? ''; if (command.includes('push') && command.includes('refs/bruma/eval/')) { github.state.refs.set('refs/bruma/eval/7', JSON.stringify({ head: 'head1', base: 'main', evaluation: answers.judge({ goal: 'goal' }) })); return '' } if (command.includes('rev-parse HEAD^') || command.includes('FETCH_HEAD^')) return 'head1'; if (command.startsWith('merge-base')) return ''; if (command.includes('commit-tree')) return 'merge-tree'; if (command.includes('update-ref')) return ''; return args.includes('--numstat') ? answers.numstat : answers.git?.(args) ?? '' }, shell, codex: codex.codex, pause: async () => {},
     progress: async text => { progress.push(text) }, log: text => { logs.push(text) }, ...(extra.critic ? { critic: extra.critic } : {}), ...(extra.judge ? { judge: extra.judge } : {}),
     ...(extra.eval ? { judge: extra.judge ?? (async input => answers.judge(input)) } : {}), evaluationBox: 'worker', ...(extra.confirmPaths ? { confirmPaths: extra.confirmPaths } : {}), approvals: async () => extra.approvals ?? [], requestApproval: extra.requestApproval,
   }, { repo: 'owner/app', number: 7, local: '/repos/app', workRoot, reviewer: { effort }, ...(extra.goal ? { goal: extra.goal } : {}) })
@@ -551,7 +551,7 @@ describe('交付', () => {
     releasing(t, ['fix: x'], args => args.includes('merge1..FETCH_HEAD') ? 'release1\tmerge1\tchore: release 0.3.6\n' : undefined)
     expect(await t.delivery().run()).toEqual({ kind: 'live', merge: 'merge1', version: 'release1', release: '0.3.6' })
     expect(t.git).toContainEqual(['-C', checkout, 'log', '--format=%H%x09%P%x09%s', 'merge1..FETCH_HEAD'])
-    expect(t.git.some(call => call.includes('commit') || call.includes('push') || call.includes('-a') || call.includes('-d'))).toBe(false)
+    expect(t.git.some(call => call.includes('commit') || call.includes('push') || call.includes('-a') || call.includes('-d') && !call.includes('update-ref'))).toBe(false)
     // 上一回建 Release 可能没成：照样建一次（说明取 tag 上的），建过了 GitHub 会报错，不管。
     expect(t.git).toContainEqual(['-C', checkout, 'tag', '-l', '--format=%(contents)', 'v0.3.6'])
     expect(t.github.calls).toContainEqual(['release', 'create', 'v0.3.6', '--repo', 'owner/app', '--title', 'v0.3.6', '--notes', '### Fixes\n- x', '--verify-tag'])
@@ -843,6 +843,66 @@ describe('评估结果恢复', () => {
     t.answers.judge = input => JSON.stringify({ files: [{ path: 'tests/eval/test_pr7_token.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_token.spec.ts', name: 'expired', kind: 'suspect', scenario: 'expired tokens are rejected', expect: 'reject', goalRelated: true }], gaps: [] })
     const result = await t.delivery('xhigh', { eval: true, goal: 'Change src/auth.ts so expired tokens are rejected' }).run()
     expect(result).toMatchObject({ kind: 'returned', stage: 'evaluation' })
+  })
+
+  it('作者修复后只重跑失败项，并在分批修复中保留之前通过的测试文件', async () => {
+    const t = setup()
+    t.github.state.files.delete('.bruma/delivery.yml')
+    t.github.state.files.set('.bruma/project.yml', 'description: app\nstages: {test: [npm test], eval: [npm run eval]}\ndelivery: {check: test, evaluate: {stage: eval, dir: tests/eval, junit: eval.xml}}\n')
+    t.github.state.pr.labels = [{ name: '完整流程' }]
+    const cases = [
+      { file: 'tests/eval/test_pr7_auth.spec.ts', name: 'allowed', kind: 'acceptance', scenario: 'allowed request', expect: '200' },
+      { file: 'tests/eval/test_pr7_auth_other.spec.ts', name: 'denied', kind: 'acceptance', scenario: 'denied request', expect: '403' },
+    ]
+    t.answers.judge = () => JSON.stringify({ files: cases.map(item => ({ path: item.file, content: 'tests' })), cases, gaps: [] })
+    t.answers.junit = '<testsuite><testcase classname="test_pr7_auth" name="allowed"/><testcase classname="test_pr7_auth_other" name="denied"><failure>expected 403</failure></testcase></testsuite>'
+    const context = (name: string) => 'bruma/eval/' + createHash('sha256').update(cases.find(item => item.name === name)!.file + '::' + name).digest('hex').slice(0, 16)
+    t.github.state.statuses.set('old', [
+      { context: context('allowed'), state: 'success', description: '', created_at: '2026-12-01' },
+      { context: context('denied'), state: 'failure', description: '', created_at: '2026-12-01' },
+    ])
+    t.github.state.statuses.set('head1', [
+      { context: context('denied'), state: 'failure', description: '', created_at: '2026-12-02' },
+    ])
+    t.github.state.statuses.set('base0', [
+      { context: context('allowed'), state: 'success', description: '', created_at: '2026-12-01' },
+      { context: context('denied'), state: 'success', description: '', created_at: '2026-12-01' },
+    ])
+    const gh = t.github.gh
+    t.github.gh = async args => args.some(arg => arg.includes('pulls/7/commits'))
+      ? ['old', 'head1'].join('\n') : gh(args)
+    const result = await t.delivery('xhigh', { eval: true }).run()
+    expect(result).toMatchObject({ kind: 'returned', stage: 'evaluation' })
+    expect(t.shells.filter(item => item.command.startsWith('boxci run eval'))).toHaveLength(2)
+  })
+
+  it('第 101 个文件和 rename 的旧路径参与高风险确认及 evaluator 输入', async () => {
+    const t = setup()
+    t.github.state.pr.labels = [{ name: '完整流程' }]
+    t.github.state.pr.files = Array.from({ length: 100 }, (_, index) => `src/file-${index}.ts`)
+    t.github.state.pr.files[99] = { filename: 'src/ordinary.ts', previous_filename: 'src/protected/renamed.ts' } as any
+    t.github.state.pr.files.push('src/extra.ts')
+    const gh = t.github.gh
+    t.github.gh = async args => {
+      if (args.some(arg => arg.includes('--paginate')) && args.some(arg => arg.includes('/pulls/7/files'))) return ['src/file-0.ts', 'src/protected/renamed.ts', 'src/extra.ts'].join('\n')
+      return gh(args)
+    }
+    const requests: any[] = []
+    const result = await t.delivery('xhigh', { confirmPaths: ['src/protected/**'], requestApproval: async request => { requests.push(request) } }).run()
+    expect(result).toMatchObject({ kind: 'unavailable' })
+    expect(requests).toHaveLength(1)
+  })
+
+  it('旧格式反例已存在时不重复追加新格式记录', async () => {
+    const t = setup()
+    t.github.state.files.delete('.bruma/delivery.yml')
+    t.github.state.files.set('.bruma/project.yml', 'description: app\nstages: {test: [npm test], eval: [npm run eval]}\ndelivery: {check: test, evaluate: {stage: eval, dir: tests/eval, junit: eval.xml}}\n')
+    t.answers.judge = input => JSON.stringify({ files: [{ path: 'tests/eval/test_pr7_ping.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_ping.spec.ts', name: 'ping', kind: 'acceptance', scenario: 'GET /ping', expect: '200' }], gaps: [] })
+    t.answers.junit = '<testsuite><testcase classname="test_pr7_ping" name="ping"><failure>wrong response</failure></testcase></testsuite>'
+    const approval = { pr: 'owner/app#7', head: 'head1', at: 'now', reason: 'evaluator-dispute', decision: 'counterexample', evalRef: 'refs/bruma/eval/7', testId: 'tests/eval/test_pr7_ping.spec.ts::ping', kind: 'acceptance', scenario: 'GET /ping', expect: '200', failure: 'wrong response', rationale: '反例', evidence: 'evidence' }
+    t.github.state.comments.push('<!-- bruma:evaluation-counterexample -->\n' + JSON.stringify({ evalRef: approval.evalRef, testId: approval.testId, rationale: approval.rationale, evidence: approval.evidence }))
+    await t.delivery('xhigh', { eval: true, approvals: [approval] }).run()
+    expect(t.github.state.comments.filter(body => body.startsWith('<!-- bruma:evaluation-counterexample -->'))).toHaveLength(1)
   })
 })
 

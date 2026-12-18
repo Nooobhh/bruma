@@ -644,7 +644,7 @@ export class Executor {
         const pulls = JSON.parse(await this.run('gh', ['api', `repos/${project.repo}/pulls?state=open&per_page=50`])) as any[]
         for (const pull of pulls) fresh.add(`${project.repo}#${pull.number}`)
         const configured = new Map<string, boolean>()
-        await this.forget(project.repo, pulls)
+        await this.forget(project.repo, pulls, project.path)
         // 打回时交付把 PR 转成了草稿（贴着打回的标签）：照样看，推了新提交就转回正式再交付。你自己开的草稿不碰。
         for (const pull of pulls.filter(item => !item.draft || returnedLabel(item))) {
           if (!ownBranch(project.repo, pull)) { this.stranger(`${project.repo}#${pull.number}`); continue }
@@ -785,7 +785,7 @@ export class Executor {
       const ticket = await this.ticketOf(pull.head?.ref)
       this.log(`${name} 已合并还没上线，接着发布${state.attempts ? `（第 ${state.attempts + 1} 次）` : ''}`)
       started.push(this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path })
-        .catch(error => { this.log(`接着发布 ${name} 出错：${error instanceof Error ? error.message : error}`) }))
+        .then(() => undefined).catch(error => { this.log(`接着发布 ${name} 出错：${error instanceof Error ? error.message : error}`) }))
       break
     }
     return started
@@ -930,12 +930,13 @@ export class Executor {
       { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}), description: pr.project ?? '', paths: [] })
   }
   /** 交付一个 PR。同一个 PR 只走一份，同一个仓库排队（交付的检出目录只有一份）。出错不找人，下次查 GitHub 时自动重试，只告诉你一声。 */
-  private async deliverPr(target: Target): Promise<void> {
+  private async deliverPr(target: Target, beforeRun?: (delivery: Delivery) => Promise<void>): Promise<Exclude<Delivered, { kind: 'foreign' }> | undefined> {
     const { ticket, pr } = target
     const name = `${pr.repo}#${pr.number}`
     if (this.delivering.has(name)) return
     this.delivering.add(name)
     if (ticket) this.delivering.add(ticket.id)
+    let delivered: Exclude<Delivered, { kind: 'foreign' }> | undefined
     // 又来交付了（推了新提交、工单报了做完）：上回打回的交接作废。
     dropReturn(pr.repo, pr.number, this.handoff)
     try {
@@ -944,8 +945,11 @@ export class Executor {
         // 交付走到哪一步：工单的报进工单，你自己开的 PR 报给中台，飞书上它的主卡跟着换。
         const progress = ticket ? (text: string) => this.report(ticket.id, 'waiting', `${text}（${pr.url}）`) : (text: string) => this.prStatus(pr, text)
         const goal = ticket ? [ticket.title, ticket.mandate?.scope].filter(Boolean).join('\n\n') : undefined
-        const result = await this.delivery(pr, target.reviewer, target.local, progress, goal).run()
+        const delivery = this.delivery(pr, target.reviewer, target.local, progress, goal)
+        await beforeRun?.(delivery)
+        const result = await delivery.run()
         if (result.kind === 'foreign') { this.stranger(name); return }
+        delivered = result
         await this.settle(target, result)
         this.log(`交付 ${name} 结束：${result.kind}${'detail' in result ? `：${result.detail}` : ''}${'unversioned' in result && result.unversioned ? `（版本号没切成：${result.unversioned}）` : ''}`)
         // 合并了：顺手把本机上那条分支和它的 worktree 清掉。
@@ -956,6 +960,7 @@ export class Executor {
       this.lanes.set(pr.repo, lane.catch(() => {}))
       await lane
       this.failing.delete(name)
+      return delivered
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const why = message.slice(0, 300)
@@ -968,6 +973,7 @@ export class Executor {
       if (this.now() - since >= STALLED_MS) {
         await this.prNotice(`${name}|stalled|${since}`, pr, `交付接连出错 ${Math.round((this.now() - since) / 60_000)} 分钟了，还在自动重试`, `最近一次：${why}\n\n${pr.url}`, 'failure').catch(() => {})
       }
+      return undefined
     } finally {
       this.delivering.delete(name)
       if (ticket) this.delivering.delete(ticket.id)
@@ -1003,6 +1009,7 @@ export class Executor {
       if (!project) continue
       try {
         const pull = JSON.parse(await this.run('gh', ['api', `repos/${repo}/pulls/${number}`])) as any
+        let settledByDelivery = false
         const pr = pullOf(project, pull)
         if (pull.state === 'open' && (pull.head?.sha === head || reason === 'evaluator-dispute')) {
           if (reason === 'evaluator-dispute') {
@@ -1011,32 +1018,31 @@ export class Executor {
             handledEvaluatorDisputes.add(groupKey)
             const currentRef = await this.run('gh', ['api', 'repos/' + repo + '/git/ref/heads/' + pull.head.ref]).then(value => JSON.parse(value).object.sha as string, () => '')
             if (!currentRef) { this.log(`${name} 无法读取 PR 分支 head，争议决定保留待处理`); continue }
-            const delivery = this.delivery(pr, project.reviewer, project.path)
+            const ticket = await this.ticketOf(pull.head?.ref)
             const decisions = approvals.filter(candidate => candidate.pr === name && candidate.head === head && candidate.reason === 'evaluator-dispute' && candidate.evalRef === item.evalRef)
-            for (const decision of decisions) await delivery.applyApproval(decision)
-            const result = await delivery.run()
-            if (result.kind === 'returned') await this.settle({ ticket: undefined, pr, reviewer: project.reviewer, local: project.path }, result)
-            else if (result.kind !== 'live') continue
-            for (const decision of decisions) {
-              if (decision.decision === 'uphold' && result.kind === 'returned') continue
-              await this.hub('POST', '/approvals/done', { pr: name, head, reason, testId: decision.testId })
-            }
+            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, async delivery => {
+              for (const decision of decisions) await delivery.applyApproval(decision)
+            })
+            if (!result || result.kind === 'unavailable') continue
+            settledByDelivery = true
           }
           else if (reason === 'review-limit' && decision === 'approve') {
             await this.delivery(pr, project.reviewer, project.path).approve(head)
             this.log(`${name} 你在飞书放行了，头提交 ${head.slice(0, 7)} 的审查标成通过`)
           } else if (reason === 'high-risk' && decision === 'confirm') {
-            await this.delivery(pr, project.reviewer, project.path).applyApproval(item)
-            const result = await this.delivery(pr, project.reviewer, project.path).run()
-            if (result.kind !== 'foreign') await this.settle({ pr, reviewer: project.reviewer, local: project.path }, result)
+            const ticket = await this.ticketOf(pull.head?.ref)
+            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, delivery => delivery.applyApproval(item))
+            if (!result || result.kind === 'unavailable') continue
           } else {
             this.log(`${name} 收到不匹配的审批决定 ${reason}/${decision}，保留待处理`)
             continue
           }
         } else if (pull.state === 'open') {
           await this.prNotice(`${name}|approve|${head}`, pr, '放行没用上：放行之后又推了新提交', `这次放行不算；新提交审查轮数也用完了，会另发一张带放行按钮的卡片：${pr.url}`, 'warning')
+        } else {
+          await this.delivery(pr, project.reviewer, project.path).run()
         }
-        await this.hub('POST', '/approvals/done', { pr: name, head, reason, ...(item.testId ? { testId: item.testId } : {}) })
+        if (!settledByDelivery) await this.hub('POST', '/approvals/done', { pr: name, head, reason, ...(item.testId ? { testId: item.testId } : {}) })
       } catch (error) { this.log(`放行 ${name} 出错，下一轮再试：${error instanceof Error ? error.message : error}`) }
     }
   }
@@ -1396,7 +1402,15 @@ export class Executor {
     this.log(`${name} 是从别人的分叉开的 PR，交付不碰，留给你自己处理`)
   }
   /** 已经不开着的 PR（合并了、你关掉了）：丢掉它的打回交接，收掉为它新开的会话。续上的原会话是你自己的，不收。 */
-  private async forget(repo: string, open: { number: number }[]): Promise<void> {
+  private async forget(repo: string, open: { number: number }[], local: string): Promise<void> {
+    const refs = await this.run('git', ['-C', local, 'for-each-ref', '--format=%(refname)', 'refs/bruma/pr/']).then(output => output.trim().split(String.fromCharCode(10)).filter(Boolean), () => [])
+    for (const ref of refs) {
+      const number = Number(ref.slice('refs/bruma/pr/'.length))
+      if (!Number.isInteger(number) || number < 1 || open.some(pull => pull.number === number)) continue
+      const pullPath = 'repos/' + repo + '/pulls/' + number
+      const pull = await this.run('gh', ['api', pullPath]).then(JSON.parse, () => undefined)
+      if (pull && (pull.state === 'closed' || pull.merged)) await this.run('git', ['-C', local, 'update-ref', '-d', ref]).catch(() => {})
+    }
     for (const record of listReturns(this.handoff)) {
       if (record.repo.toLowerCase() !== repo.toLowerCase() || open.some(pull => pull.number === record.number)) continue
       dropReturn(record.repo, record.number, this.handoff)

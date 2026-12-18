@@ -602,7 +602,7 @@ export class Delivery {
     }
     const invalidTests = new Map<string, Approval>()
     for (const decision of orderedDecisions) {
-      if (decision.head === head && (decision.decision === 'invalid' || decision.decision === 'counterexample')) invalidTests.set(decision.testId ?? '', decision)
+      if (headOrder.get(decision.head)! <= headOrder.get(head)! && (decision.decision === 'invalid' || decision.decision === 'counterexample')) invalidTests.set(decision.testId ?? '', decision)
     }
     if (fresh && orderedDecisions.some(item => item.decision)) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation-dispute -->\n' + JSON.stringify({ head, evalRef, tests: orderedDecisions }))
     const previousResults = savedBaseCommit === baseCommit ? await this.previousEvaluationResults(head, evaluation.cases, !fresh) : new Map<string, string>()
@@ -655,7 +655,7 @@ export class Delivery {
       return ran ?? { ...item, id, state: previous === 'success' ? 'passed' : 'failed', detail: previous === 'success' ? '上次评估已通过，本轮只重跑失败项' : '上次评估失败，本轮只重跑失败项' }
     })) : ranResults
     const active = prResults.map(result => {
-      const decision = orderedDecisions.find(item => item.testId === result.id && (item.decision === 'invalid' || item.decision === 'counterexample'))
+      const decision = orderedDecisions.find(item => item.testId === result.id && headOrder.get(item.head)! <= headOrder.get(head)! && (item.decision === 'invalid' || item.decision === 'counterexample'))
       return decision
         ? { ...result, state: 'invalid', detail: decision.rationale ?? 'haze 已判定测试无效' }
         : result
@@ -670,7 +670,7 @@ export class Delivery {
     if (!(await baseStillCurrent())) throw new DeliveryError('Base branch changed while evaluator tests were running')
     const info = active.filter(result => result.state === 'failed' && !blockers.includes(result))
     const invalid = active.filter(result => result.state === 'invalid')
-    if (active.length > 0 && active.every(result => result.state === 'invalid') && !invalid.some(result => orderedDecisions.some(decision => decision.testId === result.id && decision.decision === 'counterexample'))) throw new DeliveryError('No evaluator case produced a valid JUnit result ' + active.map(result => result.id + ':' + result.detail).join('; '))
+    if (active.length > 0 && active.every(result => result.state === 'invalid') && !invalid.some(result => orderedDecisions.some(decision => decision.testId === result.id && headOrder.get(decision.head)! <= headOrder.get(head)! && (decision.decision === 'invalid' || decision.decision === 'counterexample')))) throw new DeliveryError('No evaluator case produced a valid JUnit result ' + active.map(result => result.id + ':' + result.detail).join('; '))
     const upheld = active.filter(result => result.state === 'failed' && orderedDecisions.some(decision => decision.testId === result.id && decision.decision === 'uphold' && decision.head === head))
     const report = [...blockers.map(item => '阻断 ' + item.kind + ' ' + item.id + ': ' + item.detail),
       ...upheld.map(item => '你已裁定维持该测试，仍需修复 ' + item.id + ': ' + item.detail),
@@ -679,15 +679,17 @@ export class Delivery {
     if (fresh) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation -->\n' + JSON.stringify({ ref: evalRef, head }))
     if (report.length) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation-report -->\n' + JSON.stringify({ ref: evalRef, head, report }))
     if (pendingDisputes.length) {
-      const disputeHead = pendingDisputes[0]!.head
-      const headDisputes = pendingDisputes.filter(item => item.head === disputeHead)
-      const tests = headDisputes.flatMap(dispute => {
-        const item = evaluation.cases.find(test => test.file + '::' + test.name === dispute.testId)
-        const result = active.find(test => test.id === dispute.testId)
-        return item && result ? [{ testId: dispute.testId, kind: item.kind, scenario: item.scenario, expect: item.expect, failure: result.detail }] : []
-      })
       if (!this.io.requestApproval) throw new DeliveryError('Evaluator dispute transport is not configured')
-      await this.io.requestApproval({ reason: 'evaluator-dispute', head: disputeHead, evalRef, tests, evidence: headDisputes.map(item => `${item.testId}\n${item.evidence}`).join('\n\n') }, '作者对评估失败提出争议，附证据如下。请逐项裁定测试无效、记录为反例或维持失败。')
+      const disputesByHead = new Map<string, typeof pendingDisputes>()
+      for (const dispute of pendingDisputes) disputesByHead.set(dispute.head, [...disputesByHead.get(dispute.head) ?? [], dispute])
+      for (const [disputeHead, headDisputes] of disputesByHead) {
+        const tests = headDisputes.flatMap(dispute => {
+          const item = evaluation.cases.find(test => test.file + '::' + test.name === dispute.testId)
+          const result = active.find(test => test.id === dispute.testId)
+          return item && result ? [{ testId: dispute.testId, kind: item.kind, scenario: item.scenario, expect: item.expect, failure: result.detail }] : []
+        })
+        await this.io.requestApproval({ reason: 'evaluator-dispute', head: disputeHead, evalRef, tests, evidence: headDisputes.map(item => `${item.testId}\n${item.evidence}`).join('\n\n') }, '作者对评估失败提出争议，附证据如下。请逐项裁定测试无效、记录为反例或维持失败。')
+      }
       return { kind: 'unavailable', detail: '作者已提交争议证据，等待 haze 逐项裁定。' }
     }
     const casesByFile = new Map<string, typeof evaluation.cases>()
@@ -900,8 +902,10 @@ export class Delivery {
       mkdirSync(join(target, '..'), { recursive: true })
       if (!existsSync(target) || readFileSync(target, 'utf8') !== file.content) writeFileSync(target, file.content)
     }
-    await this.io.git(['-C', directory, 'add', '--', ...selectedFiles])
-    await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit', '-q', '--allow-empty', '-m', 'test: evaluator'])
+    if (subset) {
+      await this.io.git(['-C', directory, 'add', '-A', '--', settings.dir])
+      await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit', '-q', '--allow-empty', '-m', 'test: evaluator'])
+    }
     const target = this.io.evaluationBox ?? 'worker'
     const run = await this.io.shell('boxci run ' + settings.stage + ' --box ' + target, { cwd: directory, timeoutMs: CHECK_MS })
     const artifactSuffix = settings.junit.replace(/^\$OUT\/?/, '').replace(/^\.\//, '').replace(/\\/g, '/')
@@ -938,23 +942,26 @@ export class Delivery {
     await this.io.git(['-C', this.job.local, 'fetch', '-q', 'origin', 'refs/pull/' + this.job.number + '/head:refs/bruma/pr/' + this.job.number])
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     const prCommit = (await this.io.git(['-C', directory, 'rev-parse', 'refs/bruma/pr/' + this.job.number])).trim()
+    if (prCommit !== head) throw new DeliveryError('PR head changed before evaluator merge')
     await this.io.git(['-C', directory, 'checkout', '--detach', '--force', base])
     try { await this.io.git(['-C', directory, 'merge', '--no-edit', '--no-commit', prCommit]) }
     catch (error) { throw new EvaluationMergeConflict(String(error)) }
     const tree = (await this.io.git(['-C', directory, 'write-tree'])).trim()
     const synthetic = (await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit-tree', tree, '-p', base, '-p', prCommit])).trim()
     await this.io.git(['-C', directory, 'checkout', '--detach', synthetic])
-    const selected = subset ?? evaluation.cases
-    const selectedFiles = [...new Set(selected.map(item => item.file))]
+    const selectedFiles = [...new Set((subset ?? evaluation.cases).map(item => item.file))]
     for (const file of evaluation.files) {
-      if (!selectedFiles.includes(file.path)) continue
       const target = join(directory, file.path)
+      if (!selectedFiles.includes(file.path)) {
+        if (existsSync(target)) unlinkSync(target)
+        continue
+      }
       mkdirSync(join(target, '..'), { recursive: true })
       if (!existsSync(target) || readFileSync(target, 'utf8') !== file.content) writeFileSync(target, file.content)
     }
-    await this.io.git(['-C', directory, 'add', '--', ...selectedFiles])
+    await this.io.git(['-C', directory, 'add', '-A', '--', settings.dir])
     await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit', '-q', '--allow-empty', '-m', 'test: run evaluator tests on merge result'])
-    return await this.runEvaluationDirectory(directory, settings, evaluation, selected)
+    return await this.runEvaluationDirectory(directory, settings, evaluation, subset)
   }
 
   private async review(head: string, base: string, config: DeliveryConfig, rules: LaneRules, goal: string, fix: boolean): Promise<Delivered | undefined> {

@@ -1025,6 +1025,9 @@ export class Executor {
               for (const decision of decisions) await delivery.applyApproval(decision)
             })
             if (!result || result.kind === 'unavailable') continue
+            for (const decision of decisions) {
+              await this.hub('POST', '/approvals/done', { pr: name, head: decision.head, reason: decision.reason, ...(decision.testId ? { testId: decision.testId } : {}) })
+            }
             settledByDelivery = true
           }
           else if (reason === 'review-limit' && decision === 'approve') {

@@ -115,7 +115,7 @@ function fakeAlma(opening: Opening = 'trust') {
   return { chats, tasks, keys, closed, opened, state, send, herdr, nap, woken }
 }
 
-async function setup(judge = '{ project: acme, mode: herdr }', extra = '', projectAgent = '', opening: Opening = 'trust', override: { lingerMs?: number; now?: () => number; inFlight?: InFlight; path?: string } = {}) {
+async function setup(judge = '{ project: acme, mode: herdr }', extra = '', projectAgent = '', opening: Opening = 'trust', override: Partial<ExecutorOptions> & { path?: string } = {}) {
   const config = parseHubConfig(`
 owner: me
 projects:
@@ -745,6 +745,55 @@ describe('Mac 执行方', () => {
     await executor.scan()
     expect([github.state.statuses.get('head1'), github.state.statuses.get('head2')!.length, github.state.pr.merged, hub.approvals.list()]).toEqual([undefined, 1, false, []])
     expect((await call('GET', '/outbox')).messages).toEqual([expect.objectContaining({ text: expect.stringContaining('**放行没用上：放行之后又推了新提交**'), pr: 'owner/app#7', tone: 'warning' })])
+  })
+
+  it.each([false, true])('争议裁决交付失败=%s 时按结果结算或保留审批', async retryable => {
+    const { executor, github, hub, git, logs } = await setup(undefined, '', '', 'ready', {
+      evaluate: [{ env: 'EVAL_KEY', model: 'evaluator' }],
+      evaluationBox: 'worker',
+      judge: async () => JSON.stringify({ files: [{ path: 'tests/eval/test_pr7_ping.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_ping.spec.ts', name: 'ping', kind: 'acceptance', scenario: 'ping', expect: '200' }], gaps: [] }),
+      shell: async (command, options) => {
+        if (!command.startsWith('boxci run eval')) return { code: 0, output: '' }
+        const artifact = join(options.cwd, 'eval.xml')
+        writeFileSync(artifact, '<testsuite><testcase classname="tests.eval" name="ping"><failure>still fails</failure></testcase></testsuite>')
+        return { code: 0, output: '产物 ' + artifact }
+      },
+      run: async (command, args) => {
+        if (command === 'gh') return await github.gh(args)
+        git.push([command, ...args])
+        if (args.includes('rev-parse') && args.includes('HEAD^')) return 'head1\n'
+        if (args.includes('git/ref/heads/feature/ping')) return JSON.stringify({ object: { sha: 'head1' } })
+        if (args.includes('merge-base')) return ''
+        if (args.includes('rev-parse') && args.some(arg => arg.includes('refs/bruma/pr/7'))) return 'head1\n'
+        if (args.includes('merge') && args.includes('--no-commit')) throw new Error('CONFLICT (content): Merge conflict in src/app.ts')
+        if (args.includes('origin/HEAD')) return 'origin/main\n'
+        if (args.includes('ls-remote')) return ''
+        if (args.includes('for-each-ref')) return ''
+        return ''
+      },
+    })
+    github.state.files.delete('.bruma/delivery.yml')
+    github.state.files.set('.bruma/project.yml', 'description: app\nstages: {test: [npm test], eval: [npm run eval]}\ndelivery: {check: test, evaluate: {stage: eval, dir: tests/eval, junit: eval.xml}}\n')
+    const gh = github.gh
+    let statusFailure = retryable
+    github.gh = async args => {
+      if (args.some(arg => arg.includes('git/ref/heads/feature/ping'))) return JSON.stringify({ object: { sha: 'head1' } })
+      if (statusFailure && args.some(arg => arg.includes('statuses/head1'))) {
+        statusFailure = false
+        throw new Error('temporary GitHub failure')
+      }
+      return gh(args)
+    }
+    hub.approvals.save({ pr: 'owner/app#7', head: 'head1', reason: 'evaluator-dispute', decision: 'uphold', evalRef: 'refs/bruma/eval/7', testId: 'tests/eval/test_pr7_ping.spec.ts::ping', at: new Date().toISOString() })
+
+    await executor.scan()
+
+    expect(git, JSON.stringify(logs)).not.toEqual([])
+    expect(hub.approvals.list(), logs.join('\n')).toHaveLength(retryable ? 1 : 0)
+    const mergeAttempts = git.filter(args => args.includes('merge') && args.includes('--no-commit')).length
+    await executor.scan()
+    expect(git.filter(args => args.includes('merge') && args.includes('--no-commit'))).toHaveLength(mergeAttempts + (retryable ? 1 : 0))
+    expect(hub.approvals.list()).toEqual([])
   })
 
   it('提醒前先看修复会话还在不在：在就带上会话编号；不在了就如实说、重新开一个把意见再交一次', async () => {

@@ -1,6 +1,6 @@
 /** Independent model caller for evaluation. No tools are exposed to the model. */
 import { JEV_ENV_FILE, envFile } from '../../shared/jev-config.ts'
-import { EVALUATOR_SYSTEM, evaluatorMessage, parseEvaluatorReply, type EvaluationInput } from './evaluator.ts'
+import { EVALUATOR_SYSTEM, evaluatorMessage, parseEvaluatorReply, type Evaluation, type EvaluationInput } from './evaluator.ts'
 
 export type Judge = (input: EvaluationInput) => Promise<string>
 const TIMEOUT_MS = 5 * 60_000
@@ -44,8 +44,22 @@ export function modelJudge(config: ReturnType<typeof evaluationModels>, send: ty
     }
     if (!outputs.length) throw new Error('All evaluation models failed: ' + errors.join('; '))
     const merged = outputs.map(content => parseEvaluatorReply(content, input.dir, input.pr))
-    const files = new Map(merged.flatMap(item => item.files.map(file => [file.path, file] as const)))
-    const cases = new Map(merged.flatMap(item => item.cases.map(test => [test.file + '::' + test.name, test] as const)))
+    const files = new Map<string, Evaluation['files'][number]>()
+    const cases = new Map<string, Evaluation['cases'][number]>()
+    const caseByFile = new Map<string, string>()
+    for (const evaluation of merged) {
+      for (const file of evaluation.files) {
+        const previous = files.get(file.path)
+        if (previous && previous.content !== file.content) throw new Error('Conflicting evaluator test file: ' + file.path)
+        files.set(file.path, file)
+      }
+      for (const test of evaluation.cases) {
+        const previous = caseByFile.get(test.file)
+        if (previous && previous !== test.name) throw new Error('Conflicting evaluator test cases for file: ' + test.file)
+        caseByFile.set(test.file, test.name)
+        cases.set(test.file + '::' + test.name, test)
+      }
+    }
     return JSON.stringify({ files: [...files.values()], cases: [...cases.values()], gaps: [...new Set(merged.flatMap(item => item.gaps))] })
   }
 }

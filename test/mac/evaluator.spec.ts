@@ -70,6 +70,23 @@ describe('independent evaluator', () => {
     expect(result).toContain('logout')
   })
 
+  it.each([
+    ['different generated content', (test: string) => `test('${test}', () => {})`],
+    ['different cases in the same source', () => 'test cases are shared'],
+  ])('rejects %s at the same file path', async (_description, sourceFor) => {
+    const config = { baseUrl: 'https://model.invalid', models: [{ model: 'one', apiKey: 'a' }, { model: 'two', apiKey: 'b' }] }
+    const judge = modelJudge(config, async (_url, init) => {
+      const model = JSON.parse(String(init?.body)).model
+      const test = model === 'one' ? 'login' : 'logout'
+      const source = sourceFor(test)
+      const content = JSON.stringify({ files: [{ path: 'tests/eval/test_pr19_auth.spec.ts', content: source }], cases: [{ file: 'tests/eval/test_pr19_auth.spec.ts', name: test, kind: 'acceptance', scenario: test, expect: 'works' }], gaps: [] })
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
+    })
+
+    await expect(judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 }))
+      .rejects.toThrow(/Conflicting evaluator test (file|cases)/)
+  })
+
   it('passes models through the production executor settings parser', () => {
     const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }] })
     expect(evaluationModels(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent').models)

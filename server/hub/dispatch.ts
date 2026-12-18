@@ -5,6 +5,7 @@
 import { latestAssignment, liveTicket, runningAssignment, waitsForPerson } from '../core/index.ts'
 import type { Assignment, ExecutionMode, Executor, Repositories, Ticket } from '../core/index.ts'
 import { awaitsDelivery } from './github.ts'
+import type { Project } from './projects.ts'
 
 export interface Job { ticketId: string; assignmentId: string }
 /** 广播的内容。`host` 是这件事该在哪台机器上做；没有就是哪台都行。 */
@@ -29,10 +30,11 @@ export class Dispatch implements Executor {
   private readonly repo: Repositories
   /** 一张工单该在哪台机器上做：已经开过工的回原来那台，否则看它的项目登记在哪。 */
   private readonly hostOf: (ticket: Ticket) => string | undefined
+  private readonly projectOf: (ticket: Ticket) => Project | undefined
   private readonly clock: () => number
 
-  constructor(repo: Repositories, hostOf: (ticket: Ticket) => string | undefined, clock: () => number = Date.now) {
-    this.repo = repo; this.hostOf = hostOf; this.clock = clock
+  constructor(repo: Repositories, hostOf: (ticket: Ticket) => string | undefined, clock: () => number = Date.now, projectOf: (ticket: Ticket) => Project | undefined = () => undefined) {
+    this.repo = repo; this.hostOf = hostOf; this.projectOf = projectOf; this.clock = clock
   }
 
   start(ticket: Ticket, assignment: Assignment): void { this.announce(this.job(ticket, assignment)) }
@@ -67,7 +69,7 @@ export class Dispatch implements Executor {
   backlog(worker: Worker): Announcement[] {
     const jobs = this.waiting(worker).map(item => { const ticket = this.repo.tickets.get(item.ticketId)!; return this.job(ticket, latestAssignment(ticket)!) })
     const inputs = this.takeDeliveries(worker).map(id => this.addressed({ type: 'inputs', ticketId: id }, this.repo.tickets.get(id)!))
-    const ships = this.repo.tickets.active().reverse().filter(ticket => awaitsDelivery(ticket) && this.fits(ticket, worker))
+    const ships = this.repo.tickets.active().reverse().filter(ticket => this.projectOf(ticket)?.delivery && awaitsDelivery(ticket) && this.fits(ticket, worker))
       .map(ticket => this.addressed({ type: 'deliver', ticketId: ticket.id }, ticket))
     return [...jobs, ...inputs, ...ships]
   }

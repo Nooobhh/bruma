@@ -9,9 +9,9 @@ import { projectOf } from '../hooks/sync.mjs'
 import { PROJECT_FILE, parseProjectFile } from './project.ts'
 import type { Agent } from '../../shared/agents.ts'
 
-export interface Found { name: string; description: string; path: string; repo?: string; agent?: Agent }
+export interface Found { name: string; description: string; path: string; repo?: string; agent?: Agent; delivery?: boolean }
 
-const repoOf = (origin: string) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(origin.trim())?.[1]
+export const repoOf = (origin: string) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(origin.trim())?.[1]
 
 /** 主仓库（.git 是目录）才算；worktree 的 .git 是个文件，它和主仓库是同一个项目，不另报。 */
 const isRepo = (dir: string) => { try { return statSync(join(dir, '.git')).isDirectory() } catch { return false } }
@@ -49,7 +49,7 @@ export async function discover(root: string, origin: (dir: string) => Promise<st
       const repo = repoOf(url)
       const name = config.name ?? found.name
       if (projects.some(item => item.name === name)) { problems.push(`${found.name}：项目名 ${name} 和别的项目重了，没报`); continue }
-      projects.push({ name, description: config.description, path: dir, ...(repo ? { repo } : {}), ...(config.agent ? { agent: config.agent } : {}) })
+      projects.push({ name, description: config.description, path: dir, ...(repo ? { repo } : {}), ...(config.agent ? { agent: config.agent } : {}), ...(config.delivery ? { delivery: true } : {}) })
     } catch (error) { problems.push(error instanceof Error ? error.message : String(error)) }
   }
   return { projects, problems }

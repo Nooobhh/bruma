@@ -13,4 +13,6 @@ export interface Project {
   repo?: string
   /** 这个项目的 herdr 会话默认用哪个 agent；不写用中台配置里的默认。 */
   agent?: Agent
+  /** 是否启用 Bruma 自动交付；缺失的旧登记按未启用处理。 */
+  delivery?: boolean
 }

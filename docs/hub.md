@@ -40,6 +40,8 @@ notify: apprise                   # apprise：经收件服务交给 apprise 发�
 
 ## 项目配置
 
+项目不必在开发早期接入交付。先保持项目自己的开发、测试和手动合并流程，等流程稳定后再逐个加入 `.bruma/project.yml`。接入前不要为了 Bruma 增加评估测试、JUnit 报告或发布配置。
+
 接入交付的项目放一份 `.bruma/project.yml`，不论上不上线；接哪些由你手动挑（12-15 起不再所有项目都接）。接入时在仓库根目录跑 `bruma init --description "<一句话>"`：没有 git 就建，没有 origin 就在 GitHub 上（gh 登录的账号下）建私有仓库，写好这份配置；旧项目跑它会把 `.boxci.yml`、`.bruma/delivery.yml` 合进来（注释照留）后删掉。全新的项目（本机还没有提交、GitHub 上还是空仓库）它再铺好文档（已有的不动）：README.md、README.zh-CN.md 和 `.gitignore` 跟配置一起作为 main 上的第一个提交推上去，CLAUDE.md、ROADMAP.md 只留本机、写进 `.gitignore`；main 从一开始就是默认分支，之后开分支写代码、`bruma ship` 照常交付。别的情况它只动本地文件，提交和开 PR 留给你。
 
 ```yaml

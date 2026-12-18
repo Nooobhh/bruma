@@ -1,6 +1,5 @@
 /**
- * 项目自己的配置 `.bruma/project.yml`：这个项目是什么（研判靠它认项目）、编译和测试怎么跑（boxci 的阶段）、怎么交付。
- * 接入交付的项目才放（接哪些由用户定），默认分支上有它就算接入；不上线的不写 `delivery.publish`，合并就算交付完。
+ * 项目自己的配置 `.bruma/project.yml`：项目登记和 boxci 阶段始终独立于自动交付，只有显式填写非空 `delivery` 才启用交付。
  * `name`、`box`、`env`、`stages` 和原来的 `.boxci.yml` 一样写，boxci 直接读这几项、在跑的时候细查。
  */
 import { Document, YAMLMap, isMap as isYamlMap, parse, parseDocument } from 'yaml'
@@ -27,8 +26,8 @@ export interface ProjectFile {
   local: string[]
   /** 改动判断的规则：一次改动走免检、直通还是完整流程。 */
   lanes: LaneRules
-  /** 原样留着，交给交付去细查。 */
-  delivery: unknown
+  /** 有效的交付配置；缺失或空值表示只登记项目，不启用自动交付。 */
+  delivery?: unknown
 }
 
 const KEYS = ['name', 'description', 'agent', 'box', 'env', 'stages', 'local', 'lanes', 'delivery']
@@ -60,7 +59,8 @@ export function parseProjectFile(source: string, where = PROJECT_FILE): ProjectF
   let agent: Agent | undefined
   try { if (raw.agent !== undefined) agent = parseAgent(raw.agent, `${where} 的 agent `) }
   catch (error) { throw error instanceof RulesError ? new ProjectError(error.message) : error }
-  return { ...(raw.name ? { name: raw.name as string } : {}), description, ...(agent ? { agent } : {}), stages, local: local as string[], lanes, delivery: raw.delivery ?? {} }
+  return { ...(raw.name ? { name: raw.name as string } : {}), description, ...(agent ? { agent } : {}), stages, local: local as string[], lanes,
+    ...(raw.delivery !== undefined && raw.delivery !== null && isMap(raw.delivery) && Object.keys(raw.delivery).length ? { delivery: raw.delivery } : {}) }
 }
 
 /**

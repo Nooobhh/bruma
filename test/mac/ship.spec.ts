@@ -43,6 +43,19 @@ function setup(options: { check?: number; prs?: { number: number; isDraft: boole
 }
 
 describe('bruma ship', () => {
+  it('project.yml 只登记项目、delivery 为空时不允许 ship；--dry 和 --full 也不推送、不检查、不合入', async () => {
+    for (const options of [{}, { dry: true }, { full: true }]) {
+      const t = setup({ project: 'description: 练手\nstages: { test: [npm test] }\ndelivery: {}\n' })
+      t.git('switch', '-q', '-c', 'fix/small')
+      t.write('src/a.ts', 'one\ntwo\n'); t.commit('fix: add a line')
+      await expect(ship(t.io, options)).rejects.toThrow('没有启用自动交付')
+      expect(t.checks).toEqual([])
+      expect(t.gh).toEqual([])
+      expect(t.raw(t.origin, ['branch', '--list', 'fix/small']).trim()).toBe('')
+      expect(t.onMain()).toEqual(['init'])
+    }
+  })
+
   it('PR 交给交付：在 Claude Code 里让 agent 用 <pr-created> 写出链接，桌面应用才挂得到会话上；别处照常一句', () => {
     const url = 'https://github.com/o/r/pull/7'
     expect(handedNotice(url, true, { CLAUDECODE: '1' })).toContain(`<pr-created>${url}</pr-created>`)

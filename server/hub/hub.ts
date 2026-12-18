@@ -76,7 +76,10 @@ export class Hub {
     this.lines = new Lines(store.lines, options.now)
     this.prCards = store.prCards
     this.approvals = store.approvals
-    this.dispatch = new Dispatch(this.repo, ticket => this.direct(ticket) ? DIRECT_HOST : ticket.execution?.host ?? this.projects.find(item => item.name === ticket.project)?.host)
+    this.dispatch = new Dispatch(this.repo,
+      ticket => this.direct(ticket) ? DIRECT_HOST : ticket.execution?.host ?? this.projects.find(item => item.name === ticket.project)?.host,
+      Date.now,
+      ticket => this.projects.find(item => item.name === ticket.project))
     const policy = soloPolicy(options.owner, options.alertTickets, options.alertSources)
     this.assessor = new JudgeAssessor(options.judge, () => this.projects, { thresholds: options.thresholds, llm: options.llm, admits: policy.admitsInferred, alertSources: options.alertSources })
     this.engine = new Engine({

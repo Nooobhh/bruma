@@ -9,7 +9,7 @@ import { Sender } from '../../server/hub/sender.ts'
 const config = parseHubConfig(`
 owner: me
 projects:
-  - { name: acme, description: API 网关, host: mac, path: ~/Project/acme, repo: owner/acme }
+  - { name: acme, description: API 网关, host: mac, path: ~/Project/acme, repo: owner/acme, delivery: true }
 judge: { project: acme, mode: herdr }
 `)
 let running: Running | undefined
@@ -167,6 +167,21 @@ describe('常驻进程的接口', () => {
     expect(errors).toEqual([])
   })
 
+  it('项目没有启用自动交付时，ready 附 PR 链接仍结束工单，不建立跟踪或广播交付', async () => {
+    const { call, listen } = await serve()
+    await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'API 网关', path: '~/Project/acme', repo: 'owner/acme' }] })
+    const mac = await listen('worker=mac-1&host=mac')
+    const { body: asked } = await call('POST', '/requests', { id: 'plain-pr', text: '给 acme 加个 /ping' })
+    const id = asked.ticket.id
+    await mac.next()
+    await call('POST', '/jobs/claim', { worker: 'mac-1', host: 'mac' })
+    await call('POST', `/tickets/${id}/started`, { execution: { host: 'mac', session: 'codex:plain', agent: 'codex', directory: '/w' } })
+    const result = await call('POST', `/tickets/${id}/report`, { state: 'ready', summary: '好了 https://github.com/owner/acme/pull/20' })
+    expect(result.body.ticket).toMatchObject({ pr: null, ended: { outcome: 'completed' } })
+    expect((await call('GET', `/tickets/${id}/delivery`)).body.pr).toBeNull()
+    mac.stop()
+  })
+
   it('只认项目自己仓库的 PR，而且只在报 ready 时认；别的仓库的链接照常结束工单', async () => {
     const { call } = await serve()
     const { body: asked } = await call('POST', '/requests', { id: 'p2', text: '给 acme 加个 /ping' })
@@ -253,7 +268,7 @@ describe('常驻进程的接口', () => {
   })
   it('执行方要盯的仓库只列登记了 GitHub 仓库的项目；不属于工单的通知经 Alma 主对话发，同一个 key 只排一次', async () => {
     const { call } = await serve()
-    expect((await call('GET', '/projects?host=mac')).body.projects).toEqual([{ name: 'acme', repo: 'owner/acme', path: expect.stringContaining('Project/acme'), reviewer: { effort: 'xhigh' } }])
+    expect((await call('GET', '/projects?host=mac')).body.projects).toEqual([{ name: 'acme', repo: 'owner/acme', path: expect.stringContaining('Project/acme'), delivery: true, reviewer: { effort: 'xhigh' } }])
     expect((await call('GET', '/projects?host=studio')).body.projects).toEqual([])
     expect((await call('POST', '/notices', { key: 'owner/acme#3|live', text: '**已上线**（加个开关）' })).body).toEqual({ queued: true })
     expect((await call('POST', '/notices', { key: 'owner/acme#3|live', text: '**已上线**（加个开关）' })).body).toEqual({ queued: false })

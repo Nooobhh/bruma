@@ -588,11 +588,15 @@ describe('交付', () => {
     expect(mixed.shells.some(item => item.command.startsWith('./scripts/deploy.sh'))).toBe(true)
   })
 
-  it('没有交付配置：只审查和合并，合并即完成；PR 没合并就关了：算关掉', async () => {
-    const { github, shells, delivery } = setup()
+  it('默认分支只有项目登记、无交付配置时拒绝自动交付；PR 已关闭仍照常识别', async () => {
+    const { github, shells, codex, delivery } = setup()
     github.state.files.clear()
-    expect(await delivery('high').run()).toEqual({ kind: 'live', merge: 'merge-of-head1' })
+    github.state.files.set('.bruma/project.yml', 'description: app\nstages: {test: [npm test]}\n')
+    expect(await delivery('high').run()).toEqual({ kind: 'closed' })
     expect(shells).toEqual([])
+    expect(codex.jobs).toEqual([])
+    expect(github.state.pr.merged).toBe(false)
+    expect(github.calls.some(args => args[0] === 'pr' && args[1] === 'merge')).toBe(false)
 
     const closed = setup()
     closed.github.state.pr.state = 'closed'
@@ -716,9 +720,9 @@ describe('交付', () => {
 describe('project.yml 里的交付配置', () => {
   const PROJECT = 'description: 练手项目\nstages:\n  test:\n    - npm test\ndelivery:\n  check: test\n  publish: ./scripts/deploy.sh\n'
 
-  it('取 delivery 那一段；check 的阶段要在 stages 里有；不写 delivery 就只审查和合并', () => {
+  it('取 delivery 那一段；check 的阶段要在 stages 里有；未启用 delivery 不应解析成默认交付', () => {
     expect(deliveryFrom('.bruma/project.yml', PROJECT)).toEqual({ check: ['test'], merge: 'squash', wait: 120, publish: './scripts/deploy.sh' })
-    expect(deliveryFrom('.bruma/project.yml', 'description: 练手项目\n')).toEqual({ check: [], merge: 'squash', wait: 120 })
+    expect(() => deliveryFrom('.bruma/project.yml', 'description: 练手项目\n')).toThrow('没有启用自动交付')
     expect(() => deliveryFrom('.bruma/project.yml', 'description: x\ndelivery:\n  check: build\n')).toThrow('stages 里没有这个阶段')
     expect(() => deliveryFrom('.bruma/project.yml', 'description: x\ndelivery:\n  deploy: x\n')).toThrow('delivery 里不认识 deploy')
     expect(() => deliveryFrom('.bruma/project.yml', 'delivery:\n  merge: squash\n')).toThrow('要写 description')
@@ -731,10 +735,12 @@ describe('project.yml 里的交付配置', () => {
     expect(() => deliveryFrom('.bruma/project.yml', missingStage)).toThrow('stages 里没有这个阶段')
   })
 
-  it('两份都在时认 project.yml；只有旧的 delivery.yml 照旧认；都没有是 undefined', async () => {
+  it('只认非空的 project.yml delivery；只有旧 delivery.yml 时继续兼容，project.yml 存在但未启用时不回退旧文件', async () => {
     const files = new Map([['.bruma/project.yml', PROJECT], ['.bruma/delivery.yml', 'merge: rebase\n']])
     const read = async (path: string) => files.get(path)
     expect(await findDelivery(read)).toMatchObject({ path: '.bruma/project.yml', config: { publish: './scripts/deploy.sh' } })
+    files.set('.bruma/project.yml', 'description: app\n')
+    expect(await findDelivery(read)).toBeUndefined()
     files.delete('.bruma/project.yml')
     expect(await findDelivery(read)).toMatchObject({ path: '.bruma/delivery.yml', config: { merge: 'rebase' } })
     files.clear()

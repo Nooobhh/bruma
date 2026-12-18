@@ -70,7 +70,7 @@ describe('bruma init', () => {
     expect(readFileSync(join(root, 'README.zh-CN.md'), 'utf8')).toContain('<a href="README.md">English</a>')
     expect(existsSync(join(root, 'CHANGELOG.md'))).toBe(false)
     expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe('CLAUDE.md\nROADMAP.md\ndocs/specs\n')
-    expect(parseProjectFile(readFileSync(join(root, '.bruma', 'project.yml'), 'utf8'))).toMatchObject({ description: '新项目', stages: [], local: [], delivery: {} })
+    expect(parseProjectFile(readFileSync(join(root, '.bruma', 'project.yml'), 'utf8'))).toMatchObject({ description: '新项目', stages: [], local: [] })
     // 末尾带着关键路径该列哪几类的说明（全是注释，不影响解析）；不上线的项目提示“没有就不用写”。
     const written = readFileSync(join(root, '.bruma', 'project.yml'), 'utf8')
     expect(written).toContain('# lanes:')

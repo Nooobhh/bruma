@@ -1,9 +1,8 @@
 /**
- * `bruma init`：把项目根（默认 ~/Project）下的一个项目接进来。没有 git 就建，没有 origin 就在 GitHub 上建私有仓库（gh 登录的账号下），
- * 再写好 .bruma/project.yml；旧的 .boxci.yml、.bruma/delivery.yml 合进去后删掉。
+ * `bruma init`：把项目根（默认 ~/Project）下的一个项目登记到中台。没有 git 就建，没有 origin 就在 GitHub 上建私有仓库（gh 登录的账号下），
+ * 再写好 .bruma/project.yml；旧的 .boxci.yml、.bruma/delivery.yml 合进去后删掉。delivery 仅在项目明确配置时启用自动交付；stages 独立用于 boxci。
  * 新项目（本机还没有提交、GitHub 上一个分支都没有）再铺好文档：README 两份和 .gitignore 跟 project.yml 一起作为 main 上的第一个提交推上去，
- * CLAUDE.md、ROADMAP 只留本机（写进 .gitignore）。不然第一个推上去的功能分支会成了 GitHub 的默认分支，ship、拦截、交付认的规则都跟着乱。
- * 老项目只动本地文件，提交和开 PR 留给你。git、gh 由 `run` 来跑，测试里换成假的。
+ * CLAUDE.md、ROADMAP 只留本机（写进 .gitignore）。老项目只动本地文件，提交和开 PR 留给你。git、gh 由 `run` 来跑，测试里换成假的。
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
@@ -16,7 +15,9 @@ export class InitError extends Error {}
 /** 写在新配置末尾的说明：关键路径该列哪几类。全是注释，不影响解析；列的时候把 lanes 那几行的 # 去掉。 */
 export const LANES_HINT = `# 改动走哪条路（写法见 bruma 的 docs/hub.md）。不写就用默认规则：只改文档的直接合入；
 # 30 行、3 个文件以内的小改动检查通过后直接合入；其余走 PR。
-# 下面这几类路径列进 critical，碰了就走完整流程（PR、审查），改一行也是。接入时读一遍仓库照着列，没有就不写：
+# delivery 留空或不写时只登记项目、不启用自动交付；stages 和 local 仍可单独用于 boxci。
+# 等项目开发、测试流程稳定后，再在 delivery 下写配置接入自动交付。
+# 下面这些关键路径只有启用自动交付时才需要列进 critical；未启用时 lanes 不影响项目登记和 boxci。
 #   涉及钱和额度的（计费、定价、充值、会员档位）；登录和权限；数据库结构变更（迁移脚本、schema）；
 #   发布和部署（脚本、Dockerfile、compose、发版配置）；会影响已安装用户的更新配置
 # lanes:
@@ -116,7 +117,7 @@ export async function initProject(options: InitOptions): Promise<{ root: string;
     }
   }
   if (!fresh) {
-    if (!had) done.push('接下来：开分支提交、开 PR。接入交付的这一次由用户合并；合并后执行方会把项目报给中台')
+    if (!had) done.push('接下来：开分支提交、开 PR；只有 delivery 非空时才由用户合并接入配置，合并后执行方会把项目报给中台')
     return { root, done }
   }
 

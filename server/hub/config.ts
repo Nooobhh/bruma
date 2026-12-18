@@ -57,7 +57,7 @@ export function parseHubConfig(source: string): HubConfig {
     if (!item || typeof item !== 'object') throw new ConfigError(`配置有误：${where} 要是键值对`)
     return { name: text(item.name, `${where}的 name`), description: text(item.description, `${where}的 description`), host: text(item.host, `${where}的 host`),
       path: home(text(item.path, `${where}的 path`)), ...(item.repo === undefined ? {} : { repo: text(item.repo, `${where}的 repo`) }),
-      ...(item.agent === undefined ? {} : { agent: rules(() => parseAgent(item.agent, `${where}的 agent `)) }) }
+      ...(item.agent === undefined ? {} : { agent: rules(() => parseAgent(item.agent, `${where}的 agent `)) }), ...(item.delivery === true ? { delivery: true } : {}) }
   })
   const names = projects.map(project => project.name)
   const repeated = names.find((name, index) => names.indexOf(name) !== index)

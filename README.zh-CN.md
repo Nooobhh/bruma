@@ -23,7 +23,7 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**2 · 配置。** 写 `~/.config/bruma/hub.yml`（格式见 [docs/hub.md](docs/hub.md)）。每个项目写清楚怎么编译、测试、交付：
+**2 · 配置。** 项目开发和测试流程稳定后，再逐个接入 Bruma 交付，并在配置里写清楚怎么编译、测试、交付：
 
 ```bash
 bruma init --description "一句话说这个项目"   # 生成 .bruma/project.yml
@@ -109,7 +109,7 @@ boxci status
 
  中台 ◀── SSH 通道 ── 执行方（Mac 菜单栏应用 Bruma.app）
                        ├─ herdr 会话 / codex exec ──▶ worktree ──▶ 提交 ──▶ bruma ship
-                       └─ 交付：boxci 检查 → Codex 审查 → 批评 → 合并 → 发版 → 核对
+                       └─ 已接入项目的交付：boxci 检查 → Codex 审查 → 批评 → 合并 → 发版 → 核对
 ```
 
 中台只听本机。Mac 经 SSH 通道连它，别的都不直接跟它说话。

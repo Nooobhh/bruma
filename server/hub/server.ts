@@ -273,7 +273,7 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
         const repo = optional(item, 'repo')
         let agent
         try { agent = item.agent === undefined ? undefined : parseAgent(item.agent, `${str(item, 'name')} 的 agent `) } catch (error) { throw new RequestError(400, String(error instanceof Error ? error.message : error)) }
-        return { name: str(item, 'name'), description: str(item, 'description'), host, path: str(item, 'path'), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) }
+        return { name: str(item, 'name'), description: str(item, 'description'), host, path: str(item, 'path'), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}), ...(item.delivery === true ? { delivery: true } : {}) }
       })
       const names = projects.map(item => item.name)
       const repeated = names.find((name, index) => names.indexOf(name) !== index)
@@ -285,13 +285,14 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
     if (method === 'GET' && head === 'projects') {
       const rules = options.agents ?? DEFAULT_RULES
       return { projects: hub.projects.filter(item => item.repo && (!query.get('host') || item.host === query.get('host')))
-        .map(item => ({ name: item.name, repo: item.repo, path: item.path, reviewer: rules.review[item.agent ?? rules.herdr] })) }
+        .map(item => ({ name: item.name, repo: item.repo, path: item.path, ...(item.delivery ? { delivery: true } : {}), reviewer: rules.review[item.agent ?? rules.herdr] })) }
     }
     // 交付要知道的：跟着的 PR，按写代码的 agent 定的审查器。
     if (method === 'GET' && head === 'tickets' && id && action === 'delivery') {
       const target = ticket(id)
+      const project = hub.projects.find(item => item.name === target.project)
       const agent = (() => { try { return parseAgent(target.execution?.agent, '') } catch { return 'claude' as const } })()
-      return { pr: openPr(target) ?? null, reviewer: (options.agents ?? DEFAULT_RULES).review[agent] }
+      return { pr: project?.delivery ? openPr(target) ?? null : null, reviewer: (options.agents ?? DEFAULT_RULES).review[agent] }
     }
 
     // 执行方那头
@@ -320,7 +321,7 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
       const said = hub.repo.triggers.get(claimed.origin.triggerId)?.text ?? ''
       const chosen = chooseAgent(options.agents ?? DEFAULT_RULES, { mode: claimed.mode, projectAgent: project?.agent, text: said })
       return { job: { ...job, title: claimed.title, scope: claimed.mandate.scope, project: claimed.project ?? null, mode: claimed.mode ?? null,
-        path: project?.path ?? null, repo: project?.repo ?? null, execution: claimed.execution ?? null, agent: chosen.agent } }
+        path: project?.path ?? null, repo: project?.repo ?? null, delivery: project?.delivery === true, execution: claimed.execution ?? null, agent: chosen.agent } }
     }
     if (method === 'POST' && head === 'tickets' && id && action) {
       const target = ticket(id)
@@ -351,8 +352,8 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
         if (direct && question) throw new RequestError(400, '这是你自己接手直接做的事：要他拍板就在对话里直接问他，不经中台转')
         // 做完时摘要里附了项目仓库的 PR：先跟上这个 PR 再报就绪，就绪就不会结束工单，等交付走完。
         // Alma 直接做的事不跟：它报做完就结束，PR 照“你自己开的 PR”交付，结果另行通知。
-        const repo = hub.projects.find(item => item.name === target.project)?.repo
-        const pr = state === 'ready' && repo && !direct ? findPr(str(body, 'summary'), repo) : undefined
+        const project = hub.projects.find(item => item.name === target.project)
+        const pr = state === 'ready' && project?.delivery && project.repo && !direct ? findPr(str(body, 'summary'), project.repo) : undefined
         if (pr) hub.engine.bindThread(target.id, prThread(pr), true)
         hub.engine.report(target.id, { state: state as WorkerReport['state'], summary: str(body, 'summary'),
           ...(question === undefined ? {} : { question }), ...(options ? { options: options as string[] } : {}), ...(fallback === undefined ? {} : { fallback }) })

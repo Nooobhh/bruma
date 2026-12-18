@@ -73,6 +73,9 @@ describe('读规则和改动', () => {
   })
   it('project.yml 里的 local 要是 stages 里有的阶段', () => {
     const file = parseProjectFile('description: x\nstages: { test: [npm test], build: [make] }\nlocal: [test]\nlanes: { critical: [src/pay] }\n')
+    expect(file.delivery).toBeUndefined()
+    expect(parseProjectFile('description: x\ndelivery: {}\n').delivery).toBeUndefined()
+    expect(parseProjectFile('description: x\ndelivery: { merge: squash }\n').delivery).toEqual({ merge: 'squash' })
     expect(file.local).toEqual(['test'])
     expect(file.lanes.critical).toEqual(['src/pay'])
     expect(file.lanes.small).toEqual({ lines: 30, files: 3 })

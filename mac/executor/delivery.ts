@@ -17,7 +17,7 @@ import type { Approval, ApprovalRequest } from '../../shared/approval.ts'
 import { describeFailure, logPath } from './failure.ts'
 import { repoName, tag } from '../../shared/notice.ts'
 import { DOCS, FREE_DOCS, FULL_LABEL, LANE_STATUS, isDoc, matches, laneFromStatus, laneOf, parseLanes, parseNumstat, type Lane, type LaneRules } from './lanes.ts'
-import { DELIVERY_FILES, LEGACY_DELIVERY_FILE, PROJECT_FILE, ProjectError, parseProjectFile } from './project.ts'
+import { LEGACY_DELIVERY_FILE, PROJECT_FILE, ProjectError, parseProjectFile } from './project.ts'
 import { cutRelease, released } from './version.ts'
 
 export const REVIEW_STATUS = 'bruma/review'
@@ -199,15 +199,20 @@ export async function bypasses(gh: DeliveryIO['gh'], repo: string, base: string,
 }
 
 /**
- * 一个分支上的交付配置：先找 project.yml 的 delivery 那一段，再找旧的 delivery.yml；都没有是 undefined。
- * `file` 读一个文件，没有就返回 undefined。
+ * 一个分支上的交付配置：project.yml 存在时以它为准，只有不存在时才兼容旧 delivery.yml；都没有或明确关闭时是 undefined。
+ * `file` 读一个文件，没有返回 undefined。
  */
 export async function findDelivery(file: (path: string) => Promise<string | undefined>): Promise<{ path: string; config: DeliveryConfig } | undefined> {
-  for (const path of DELIVERY_FILES) {
-    const source = await file(path)
-    if (source !== undefined) return { path, config: deliveryFrom(path, source) }
+  const project = await file(PROJECT_FILE)
+  if (project !== undefined) {
+    try { return { path: PROJECT_FILE, config: deliveryFrom(PROJECT_FILE, project) } }
+    catch (error) {
+      if (error instanceof DeliveryError && error.message.includes('没有启用自动交付')) return undefined
+      throw error
+    }
   }
-  return undefined
+  const legacy = await file(LEGACY_DELIVERY_FILE)
+  return legacy === undefined ? undefined : { path: LEGACY_DELIVERY_FILE, config: deliveryFrom(LEGACY_DELIVERY_FILE, legacy) }
 }
 
 /**
@@ -226,6 +231,7 @@ export function deliveryFrom(path: string, source: string): DeliveryConfig {
   if (path !== PROJECT_FILE) return parseDeliveryConfig(source)
   let project
   try { project = parseProjectFile(source) } catch (error) { throw error instanceof ProjectError ? new DeliveryError(error.message) : error }
+  if (!project.delivery) throw new DeliveryError(`${PROJECT_FILE} 没有启用自动交付：不应调用交付流程`)
   const config = deliveryOf(project.delivery, `${PROJECT_FILE} 的 delivery`)
   const missing = config.check.filter(stage => !project.stages.includes(stage))
   if (missing.length) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.check 写了 ${missing.join('、')}，stages 里没有这个阶段`)
@@ -400,6 +406,7 @@ export class Delivery {
     const lane = laneOf(rules, parseNumstat(numstat))
     return lane.lane === 'direct' ? lane : undefined
   }
+  async hasDelivery(base: string): Promise<boolean> { return !!await findDelivery(path => this.file(path, base)) }
   /** 这个项目合入后要不要发布（`base` 上的交付配置写了 publish）。 */
   async publishes(base: string): Promise<boolean> { return !!(await findDelivery(path => this.file(path, base)))?.config.publish }
   /**
@@ -495,7 +502,9 @@ export class Delivery {
       return { kind: 'closed' }
     }
     const base: string = pr.base.ref
-    const config = (await findDelivery(path => this.file(path, base)))?.config ?? parseDeliveryConfig(undefined)
+    const located = await findDelivery(path => this.file(path, base))
+    if (!located) return { kind: 'closed' }
+    const config = located.config
     let merge: string | undefined = pr.merged ? pr.merge_commit_sha : undefined
     const rules = await lanesAt(path => this.file(path, base))
     const unshipped = await this.unshipped(rules)

@@ -9,8 +9,7 @@ description: >-
 
 # boxci
 
-`boxci` 是一条命令：把当前项目**已提交**的代码送到 InstaBox 的机器上，按项目 `.bruma/project.yml` 的 `stages` 里写好的步骤执行（没接入交付的项目、工作侧特批的项目读根目录的 `.boxci.yml`），
-再把结果和产物拿回本机。步骤是固定的，你只负责调用它和读结果，不要自己用 `instabox` 手动拼同样的流程。
+`boxci` 是一条命令：把当前项目**已提交**的代码送到 InstaBox 的机器上，按项目 `.bruma/project.yml` 的 `stages` 里写好的步骤执行；没有这份配置的项目、工作侧特批的项目读根目录 `.boxci.yml`。是否启用 Bruma 自动交付与 boxci 配置彼此独立，`project.yml` 可以只登记项目和测试阶段。
 
 ## 跑之前先评估：本机还是 InstaBox
 

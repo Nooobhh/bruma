@@ -16,7 +16,7 @@ import { systemProxy } from './proxy.ts'
 import { LSOF, parseProcs, sweep, toTrash } from './cleanup.ts'
 import { Delivery, MAX_PUBLISHES, MAX_ROUNDS, bypasses, ownBranch, returnedLabel, type Delivered, type Reviewer, type Shell } from './delivery.ts'
 import { resume } from './resume.ts'
-import { DELIVERY_FILES, PROJECT_FILE } from './project.ts'
+import { PROJECT_FILE } from './project.ts'
 import { discover } from './discover.ts'
 import type { Critic } from './critic.ts'
 import type { Judge } from './judge.ts'
@@ -180,19 +180,21 @@ const versionNote = (result: { release?: string; unversioned?: string }) =>
 const todoNote = (result: { todo?: string }) => result.todo ? `；还有一步要你做：${result.todo}` : ''
 const liveHead = (result: { todo?: string }) => result.todo ? '已上线，还有一步要你做' : '已上线'
 /** 这台机器上登记了 GitHub 仓库的项目；`reviewer` 是没有工单时用的审查器。 */
-interface Project { name: string; repo: string; path: string; reviewer: Reviewer }
+interface Project { name: string; repo: string; path: string; reviewer: Reviewer; delivery?: boolean }
 /** 一次交付：有工单的带上工单；`local` 是本机这个仓库的一个检出。 */
 interface Target { ticket?: any; pr: PullRequest; reviewer: Reviewer; local: string }
 /** 交给 agent 的一张单需要知道的。 */
 interface Work { ticketId: string; title: string; scope: string; agent: string; directory: string; branch?: string | undefined
   /** 项目目录：会话归到它的工作区。没有项目的活就是工作目录自己。 */
   folder: string
-  /** 项目的 GitHub 仓库；有它才走 PR 和交付。 */
+  /** 项目的 GitHub 仓库；用于开发时开 PR。 */
   repo?: string | undefined
   /** 无头：中途没人回答。 */
   headless?: boolean | undefined
   /** 工单的项目，通知第一行标它。 */
-  project?: string | undefined }
+  project?: string | undefined
+  /** 是否为项目启用了自动交付。 */
+  delivery?: boolean }
 
 /** 执行方起的命令（git、gh、codex、boxci、发布脚本）看到的环境：补上 PATH，系统代理开着就带上代理变量（每次现读，跟着你的开关走）。 */
 export const childEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...systemProxy(), PATH })
@@ -251,7 +253,9 @@ export function brief(work: Omit<Work, 'folder'>, hub = DEFAULT_HUB): string {
       '不要用 bruma request 把这件事或其中一部分再交给中台，自己做完。',
     ].join('\n'),
     work.repo && work.branch
-      ? '你只管开发到开出 PR。审查、检查、合并、发布由交付流程负责；没过时意见会发回给你，修好推送后再报一次做完（附 PR 链接）。'
+      ? work.delivery
+        ? '你只管开发到开出 PR。审查、检查、合并、发布由交付流程负责；没过时意见会发回给你，修好推送后再报一次做完（附 PR 链接）。'
+        : '你只管开发到开出 PR，附链接报 ready 后工单结束。这个项目没有启用自动交付，后续由用户按项目自己的流程处理；不要自行合并或发布。'
       : '',
   ].filter(Boolean).join('\n\n')
 }
@@ -467,7 +471,7 @@ export class Executor {
     const { directory, branch } = await this.prepare(job.ticketId, job.path)
     const headless = job.mode === 'headless'
     const work: Work = { ticketId: job.ticketId, title: job.title, scope: job.scope, agent: headless ? 'codex' : job.agent, directory, branch, folder: job.path ?? directory,
-      repo: job.repo ?? undefined, headless, project: job.project ?? undefined }
+      repo: job.repo ?? undefined, headless, project: job.project ?? undefined, delivery: job.delivery === true }
     if (headless) {
       const previous: string | undefined = job.execution?.host === this.options.host && job.execution?.session?.startsWith(CODEX) ? job.execution.session : undefined
       // 重试、退回：接着原来的会话做。
@@ -632,13 +636,14 @@ export class Executor {
   async scan(): Promise<void> {
     await this.discover().catch(error => { this.log(`报项目给中台出错：${error instanceof Error ? error.message : error}`) })
     const { projects } = await this.hub('GET', `/projects?host=${encodeURIComponent(this.options.host)}`) as { projects: Project[] }
-    // 先用掉你在飞书上的放行：审查标成通过的 PR 这一轮就接着交付。
-    await this.approvals(projects).catch(error => { this.log(`取飞书上的放行出错：${error instanceof Error ? error.message : error}`) })
+    const deliveryProjects = projects.filter(project => project.delivery)
+    // 审批属于自动交付，不读取普通登记项目的 PR 决定。
+    await this.approvals(deliveryProjects).catch(error => { this.log(`取飞书上的放行出错：${error instanceof Error ? error.message : error}`) })
     const considered: Promise<void>[] = []
     /** 这一轮开头还开着的 PR：它们这一轮刚交付过，合并后没发成的下一轮再接着发。 */
     const fresh = new Set<string>()
     // 只细查有动静的项目：每个项目细查一遍要问 GitHub 十来次，十几个项目每 90 秒都问，一小时就超过账号的 5000 次额度。
-    const watched = await this.active(projects)
+    const watched = await this.active(deliveryProjects)
     for (const project of watched) {
       try {
         const pulls = JSON.parse(await this.run('gh', ['api', `repos/${project.repo}/pulls?state=open&per_page=50`])) as any[]
@@ -649,14 +654,7 @@ export class Executor {
         for (const pull of pulls.filter(item => !item.draft || returnedLabel(item))) {
           if (!ownBranch(project.repo, pull)) { this.stranger(`${project.repo}#${pull.number}`); continue }
           const base = pull.base.ref as string
-          if (!configured.has(base)) {
-            let found = false
-            for (const path of DELIVERY_FILES) {
-              found = await this.run('gh', ['api', `repos/${project.repo}/contents/${path}?ref=${encodeURIComponent(base)}`, '--silent']).then(() => true, () => false)
-              if (found) break
-            }
-            configured.set(base, found)
-          }
+          if (!configured.has(base)) configured.set(base, await this.delivery(pullOf(project, pull), project.reviewer, project.path).hasDelivery(base))
           if (configured.get(base)) considered.push(this.consider(project, pull).catch(error => { this.log(`看 ${project.repo}#${pull.number} 出错：${error instanceof Error ? error.message : error}`) }))
         }
       } catch (error) { this.log(`查 ${project.repo} 的 PR 出错：${error instanceof Error ? error.message : error}`) }
@@ -671,7 +669,7 @@ export class Executor {
     }
     await Promise.all(again)
     // 每小时把各项目本机上已经合并的分支和 worktree 清一遍：你在 GitHub 上手动合并的、交付那一下没清成的、结束了的工单的，都靠这里。
-    for (const project of projects) {
+    for (const project of deliveryProjects) {
       if (this.now() - (this.swept.get(project.repo) ?? 0) < SWEEP_MS) continue
       this.swept.set(project.repo, this.now())
       await this.cleanup(project.repo, project.path)
@@ -931,7 +929,7 @@ export class Executor {
       { repo: pr.repo, number: pr.number, local, workRoot: this.options.workRoot, reviewer, ...(goal ? { goal } : {}), description: pr.project ?? '', paths: [] })
   }
   /** 交付一个 PR。同一个 PR 只走一份，同一个仓库排队（交付的检出目录只有一份）。出错不找人，下次查 GitHub 时自动重试，只告诉你一声。 */
-  private async deliverPr(target: Target, beforeRun?: (delivery: Delivery) => Promise<void>): Promise<Exclude<Delivered, { kind: 'foreign' }> | undefined> {
+  private async deliverPr(target: Target, beforeRun?: (delivery: Delivery) => Promise<void>): Promise<Delivered | undefined> {
     const { ticket, pr } = target
     const name = `${pr.repo}#${pr.number}`
     if (this.delivering.has(name)) return
@@ -957,6 +955,7 @@ export class Executor {
         if (result.kind === 'live') await this.cleanup(pr.repo, target.local)
         // 发布没成：这个项目接着盯，到点重试。
         if (result.kind === 'broken') this.watchUntil.set(pr.repo, this.now() + WATCH_AFTER_BROKEN_MS)
+        if (result.kind === 'closed') return
       })
       this.lanes.set(pr.repo, lane.catch(() => {}))
       await lane
@@ -1001,6 +1000,7 @@ export class Executor {
    * 推了新提交（头提交变了）这次放行不算，告诉你一声；PR 已经不开着了就丢掉。用掉的报给中台删掉。
    */
   private async approvals(projects: Project[]): Promise<void> {
+    if (!projects.length) return
     const { approvals } = await this.hub('GET', '/approvals') as { approvals: Approval[] }
     const handledEvaluatorDisputes = new Set<string>()
     for (const item of approvals) {
@@ -1012,6 +1012,8 @@ export class Executor {
         const pull = JSON.parse(await this.run('gh', ['api', `repos/${repo}/pulls/${number}`])) as any
         let settledByDelivery = false
         const pr = pullOf(project, pull)
+        const delivery = this.delivery(pr, project.reviewer, project.path)
+        if (!(await delivery.hasDelivery(String(pull.base.ref)))) continue
         if (pull.state === 'open' && (pull.head?.sha === head || reason === 'evaluator-dispute')) {
           if (reason === 'evaluator-dispute') {
             const groupKey = `${name}|${head}|${item.evalRef ?? ''}`
@@ -1021,22 +1023,22 @@ export class Executor {
             if (!currentRef) { this.log(`${name} 无法读取 PR 分支 head，争议决定保留待处理`); continue }
             const ticket = await this.ticketOf(pull.head?.ref)
             const decisions = approvals.filter(candidate => candidate.pr === name && candidate.head === head && candidate.reason === 'evaluator-dispute' && candidate.evalRef === item.evalRef)
-            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, async delivery => {
-              for (const decision of decisions) await delivery.applyApproval(decision)
+            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, async current => {
+              for (const decision of decisions) await current.applyApproval(decision)
             })
-            if (!result || result.kind === 'unavailable') continue
+            if (!result || result.kind === 'unavailable' || result.kind === 'closed') continue
             for (const decision of decisions) {
               await this.hub('POST', '/approvals/done', { pr: name, head: decision.head, reason: decision.reason, ...(decision.testId ? { testId: decision.testId } : {}) })
             }
             settledByDelivery = true
           }
           else if (reason === 'review-limit' && decision === 'approve') {
-            await this.delivery(pr, project.reviewer, project.path).approve(head)
+            await delivery.approve(head)
             this.log(`${name} 你在飞书放行了，头提交 ${head.slice(0, 7)} 的审查标成通过`)
           } else if (reason === 'high-risk' && decision === 'confirm') {
             const ticket = await this.ticketOf(pull.head?.ref)
-            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, delivery => delivery.applyApproval(item))
-            if (!result || result.kind === 'unavailable') continue
+            const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path }, current => current.applyApproval(item))
+            if (!result || result.kind === 'unavailable' || result.kind === 'closed') continue
           } else {
             this.log(`${name} 收到不匹配的审批决定 ${reason}/${decision}，保留待处理`)
             continue
@@ -1046,7 +1048,7 @@ export class Executor {
         } else {
           const ticket = await this.ticketOf(pull.head?.ref)
           const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path })
-          if (!result) continue
+          if (!result || result.kind === 'closed') continue
         }
         if (!settledByDelivery) await this.hub('POST', '/approvals/done', { pr: name, head, reason, ...(item.testId ? { testId: item.testId } : {}) })
       } catch (error) { this.log(`放行 ${name} 出错，下一轮再试：${error instanceof Error ? error.message : error}`) }
@@ -1095,12 +1097,12 @@ export class Executor {
    * 交付走完一趟之后。有工单的：上线了结束工单，没过的发回原会话，要拍板的报 blocked。
    * 没工单的（你自己开的 PR）：没有会话可发回，结果和没过的意见都经 Alma 告诉你。
    */
-  private async settle(target: Target, result: Exclude<Delivered, { kind: 'foreign' }>): Promise<void> {
+  private async settle(target: Target, result: Delivered): Promise<void> {
     const { ticket, pr } = target
     const name = `${pr.repo}#${pr.number}`
     const outcome = this.outcomeOf(result)
     if (outcome && pr.branch) await this.dispatch.result(`${pr.repo}#${pr.branch}`, outcome).catch(error => { this.log(`派活的结果没记上：${error instanceof Error ? error.message : error}`) })
-    if (result.kind === 'closed') { if (ticket) await this.hub('POST', `/tickets/${ticket.id}/pr-closed`, { outcome: 'closed' }); return }
+    if (result.kind === 'closed' || result.kind === 'foreign') return
     if (result.kind === 'unavailable') {
       // 检查机器在冷却或没名额：不算没过，下次查 GitHub 时再试。
       this.log(`检查机器暂时不可用，${name} 稍后重试：${result.detail.slice(0, 200)}`)
@@ -1176,13 +1178,11 @@ export class Executor {
       return ''
     }
   }
-  /** 定时看还没交出去的打回：等 hook 的那个会话不在跑了就改在 herdr 里续上，还在跑却 10 分钟没交出去就提醒你；上回没交成的再试。 */
-  /** 交付结果里，派活方要知道的：上线了，或最终没成（审查轮数用完、发布试满、PR 被关）。打回、中途的发布失败不算。 */
+  /** 交付结果里，派活方要知道的：上线了，或最终没成（审查轮数用完、发布试满）。打回、中途失败、正常退出都不算。 */
   private outcomeOf(result: Delivered | { kind: 'live'; version?: string; deferred?: boolean; todo?: string } | { kind: 'broken'; stage: string; attempt?: number }): Outcome | undefined {
     if (result.kind === 'live') return { kind: 'live', detail: 'deferred' in result && result.deferred ? '已合并，只改了文档或项目配置，跟下一次发布一起上线'
       : `${'version' in result && result.version ? `已上线，线上版本 ${result.version.slice(0, 7)}` : '已上线'}${todoNote(result)}` }
     if (result.kind === 'stuck') return { kind: 'failed', detail: `审查 ${MAX_ROUNDS} 轮还没通过，不再自动审查` }
-    if (result.kind === 'closed') return { kind: 'failed', detail: 'PR 被关了，没合并' }
     if (result.kind === 'broken' && (result.attempt ?? 1) >= MAX_PUBLISHES) return { kind: 'failed', detail: `合并了，但${result.stage === 'publish' ? '发布' : '核对线上版本'}试了 ${MAX_PUBLISHES} 次都没成` }
     return undefined
   }

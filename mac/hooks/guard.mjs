@@ -25,9 +25,25 @@ export const FREE_DOCS = ['README.md', 'README.zh-CN.md']
  * 还没迁移的仓库里的、迁移时删掉它们的提交照文档算；CHANGELOG.md 只有把它当产品内容的项目留着。
  */
 export const DOCS = [...FREE_DOCS, 'CLAUDE.md', 'ROADMAP.md', 'CHANGELOG.md']
-/** 项目配置和旧的交付配置，放了任一份就算接入交付。和 mac/executor/project.ts 的同名常量是同一份，改要一起改。 */
 export const PROJECT_FILE = '.bruma/project.yml'
-export const DELIVERY_FILES = [PROJECT_FILE, '.bruma/delivery.yml']
+/** 旧写法：只有交付配置。默认分支上没有 project.yml 时还认它。 */
+export const LEGACY_DELIVERY_FILE = '.bruma/delivery.yml'
+/** 找交付配置的顺序。 */
+export const DELIVERY_FILES = [PROJECT_FILE, LEGACY_DELIVERY_FILE]
+
+/** project.yml 顶层是否明确开启交付：只认非空的顶层 delivery 映射，不解析嵌套项或注释。 */
+function deliveryEnabled(text) {
+  const lines = text.split('\n')
+  const at = lines.findIndex(line => /^delivery\s*:\s*(?:#.*)?$/.test(line) || /^delivery\s*:\s*\{.*\}\s*(?:#.*)?$/.test(line))
+  if (at === -1) return false
+  const inline = /^delivery\s*:\s*\{(.*)\}\s*(?:#.*)?$/.exec(lines[at])
+  if (inline) return inline[1].trim().length > 0
+  for (const line of lines.slice(at + 1)) {
+    if (/^\S/.test(line) && line.trim() && !line.trimStart().startsWith('#')) break
+    if (/^ {2}\S/.test(line) && !line.trimStart().startsWith('#')) return true
+  }
+  return false
+}
 /** 中台派的工单的分支：bruma/<工单前8位>。 */
 const TICKET_BRANCH = /^bruma\/[0-9a-f]{8}$/
 
@@ -447,7 +463,7 @@ export function pushesIn(command, cwd, look) {
     const create = name === 'gh' && words[1] === 'pr' && words[2] === 'create'
     const git = name === 'git' ? gitCommand(words.slice(1)) : null
     const push = git?.kind === 'push' ? git : null
-    // bruma ship 自己推当前分支、开 PR：会话里看不到 git push，在这里记，打回时才找得到这个会话。
+    // 改动要不要自动交付，由默认分支上的 delivery 配置决定；只有已启用的项目才记打回关联。
     const at0 = words.findIndex(word => /^bruma(\.mjs)?$/.test(basename(word)))
     const ship = at0 !== -1 && words[at0 + 1] === 'ship' && !words.includes('--dry')
     if (!create && !push && !ship) continue
@@ -669,7 +685,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
       + `在 ${home} 里运行 \`git worktree add .worktrees/${basename(target)} ...\`。做完、PR 合并后用 \`git worktree remove\` 清掉。`
   }
   if (found.kind === 'merge') {
-    // 点名了别的仓库就去 GitHub 上看它接没接交付；点名的就是当前目录的仓库，看本地的就够了。
+    // 点名了别的仓库就去 GitHub 上看它是否启用了交付；当前仓库认默认分支配置。
     const shipped = found.repo && found.repo.toLowerCase() !== project?.origin()?.toLowerCase() ? remote(found.repo) : shippedProject(project, remote)
     if (!shipped) return null
     return `bruma 拦下了：\`${found.what}\`。接入交付的项目由交付流程审查、检查后合并，agent 不自己合并；PR 转成正式就算开发完成，没过时意见会发回来。不是交付项目、确实要合并的，请用户自己合。`
@@ -717,10 +733,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   return null
 }
 
-/**
- * 这个项目接没接交付：认 GitHub 上的默认分支，和 ship、交付一致。本机 origin 的分支上有配置就是接了；
- * 只有工作区里有时说不准——可能是正在接入的分支（默认分支上还没有，接入的 PR 得能开出来），也可能是本机的 origin 引用旧了——去 GitHub 上看。
- */
+/** 这个项目是否启用交付：默认分支只认有效的顶层 delivery；本机 ref 缺失或旧时才问 GitHub。 */
 function shippedProject(project, remote) {
   const local = project?.delivery()
   if (local !== null) return !!local
@@ -784,17 +797,25 @@ export function stagesOf(text) {
 
 const tool = name => [...(process.env.PATH ?? '').split(':'), '/opt/homebrew/bin', '/usr/local/bin'].map(dir => join(dir, name)).find(path => path.startsWith('/') && existsSync(path)) ?? name
 
-/** GitHub 上这个仓库的默认分支有没有交付配置。gh 不在、没登录、连不上都当没有：宁可漏拦，执行方事后还会查。 */
+/** GitHub 上默认分支的 project.yml；gh 出错或没有文件都返回 null。 */
+function remoteProject(repo) {
+  if (!repo) return undefined
+  try { return execFileSync(tool('gh'), ['api', `repos/${repo}/contents/${PROJECT_FILE}`, '-H', 'Accept: application/vnd.github.raw'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }) }
+  catch (error) { return /404|Not Found/i.test(String(error?.stderr ?? '')) ? undefined : null }
+}
+
+/** GitHub 上默认分支的旧交付文件是否存在。 */
+function remoteLegacyDelivery(repo) {
+  try { execFileSync(tool('gh'), ['api', `repos/${repo}/contents/${LEGACY_DELIVERY_FILE}`, '--silent'], { stdio: 'ignore', timeout: 5000 }); return true } catch { return false }
+}
+
+/** 交付是否明确开启：默认分支有 project.yml 时只认它，只有旧文件时兼容旧配置。 */
 export function remoteDelivery(repo) {
-  try {
-    for (const file of DELIVERY_FILES) {
-      try {
-        execFileSync(tool('gh'), ['api', `repos/${repo}/contents/${file}`, '--silent'], { stdio: 'ignore', timeout: 5000 })
-        return true
-      } catch {}
-    }
-    return false
-  } catch { return false }
+  if (!repo) return false
+  const source = remoteProject(repo)
+  if (source === null) return false
+  if (source === undefined) return remoteLegacyDelivery(repo)
+  return deliveryEnabled(source)
 }
 
 /** 真的去看一个目录所在的项目：往上找 .git；git 只在要判断推送或合并时才调。 */
@@ -860,9 +881,23 @@ export function lookAt(dir) {
       const out = git(root, ['diff', '--name-only', `origin/${base}...${head}`])
       return out === null ? null : out.split('\n').filter(Boolean)
     },
-    /** origin 的分支上有交付配置是 true；只有工作区里有是 null（说不准，由 GitHub 上的默认分支定）；都没有是 false。 */
-    delivery: () => DELIVERY_FILES.some(file => ['origin/HEAD', 'origin/main', 'origin/master'].some(ref => git(root, ['cat-file', '-e', `${ref}:${file}`]) !== null))
-      || (DELIVERY_FILES.some(file => existsSync(join(root, file))) ? null : false),
+    /** 默认分支上的 project.yml 优先；ref 缺失时交给 shippedProject 的远端回调判断。 */
+    delivery: () => {
+      const refName = git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+      const candidates = refName ? [refName.replace(/^origin\//, '')] : ['main', 'master']
+      const base = candidates.find(name => git(root, ['rev-parse', '--verify', `refs/remotes/origin/${name}`]) !== null)
+      if (base) {
+        const ref = `origin/${base}`
+        if (git(root, ['cat-file', '-e', `${ref}:${PROJECT_FILE}`]) !== null) {
+          if (deliveryEnabled(git(root, ['show', `${ref}:${PROJECT_FILE}`]) ?? '')) return true
+          const local = existsSync(join(root, PROJECT_FILE)) ? readFileSync(join(root, PROJECT_FILE), 'utf8') : ''
+          return project.branch() !== base && deliveryEnabled(local) ? null : false
+        }
+        if (git(root, ['cat-file', '-e', `${ref}:${LEGACY_DELIVERY_FILE}`]) !== null) return true
+        return project.origin() || existsSync(join(root, PROJECT_FILE)) || existsSync(join(root, LEGACY_DELIVERY_FILE)) ? null : false
+      }
+      return project.origin() || existsSync(join(root, PROJECT_FILE)) || existsSync(join(root, LEGACY_DELIVERY_FILE)) ? null : false
+    },
   }
   return project
 }

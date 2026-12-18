@@ -32,9 +32,15 @@ function workspace(repos: Record<string, string | undefined>) {
 }
 
 describe('扫本机的项目', () => {
+  it('没有非空 delivery 时仍登记项目，显式 delivery 才随上报状态启用', async () => {
+    const root = workspace({ app: 'description: 应用\nstages: { test: [npm test] }\n', enabled: 'description: 启用\ndelivery: { merge: squash }\n', empty: 'description: 空配置\ndelivery: {}\n' })
+    const { projects } = await discover(root, async dir => `https://github.com/myname/${dir.split('/').at(-1)}.git`, undefined, { owners: ['myname'], exclude: [] })
+    expect(Object.fromEntries(projects.map(item => [item.name, item.delivery]))).toEqual({ app: undefined, enabled: true, empty: undefined })
+  })
+
   it('两层以内、origin 指向 myname、放了 project.yml 的才报；工作侧、别人的仓库、没放配置的不报；写错的说出来', async () => {
     const root = workspace({
-      acme: 'description: 网关\nagent: codex\n',
+      acme: 'description: 网关\nagent: codex\ndelivery: { merge: squash }\n',
       'group/shop-bot': 'description: 店铺机器人\n',
       'side-work/app': 'description: 工作侧\n',
       fork: 'description: 别人的仓库\n',
@@ -49,7 +55,7 @@ describe('扫本机的项目', () => {
     const origins: Record<string, string> = { fork: 'https://github.com/someone/fork.git', 'acme-fix': 'git@github.com:myname/acme.git' }
     const { projects, problems } = await discover(root, async dir => origins[dir.slice(root.length + 1)] ?? `git@github.com:myname/${dir.split('/').at(-1)}.git`, undefined, { owners: ['myname'], exclude: ['side-work'] })
     expect(projects.map(item => item.name).sort()).toEqual(['acme', 'group/shop-bot', 'my-blog'])
-    expect(projects.find(item => item.name === 'acme')).toEqual({ name: 'acme', description: '网关', path: join(root, 'acme'), repo: 'myname/acme', agent: 'codex' })
+    expect(projects.find(item => item.name === 'acme')).toEqual({ name: 'acme', description: '网关', path: join(root, 'acme'), repo: 'myname/acme', agent: 'codex', delivery: true })
     expect(problems).toHaveLength(1)
     expect(problems[0]).toContain('broken 的 .bruma/project.yml')
   })

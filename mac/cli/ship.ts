@@ -8,8 +8,8 @@
  */
 import { readFileSync } from 'node:fs'
 import { FULL_LABEL, LANE_NAME, LANE_STATUS, codeSize, laneOf, parseNumstat, type Lane } from '../executor/lanes.ts'
-import { CHECK_STATUS, DeliveryError, deliveryFrom } from '../executor/delivery.ts'
-import { PROJECT_FILE, ProjectError, parseProjectFile } from '../executor/project.ts'
+import { CHECK_STATUS, DeliveryError, deliveryFrom, type DeliveryConfig } from '../executor/delivery.ts'
+import { PROJECT_FILE, ProjectError, parseProjectFile, type ProjectFile } from '../executor/project.ts'
 import { parseWorktrees } from '../executor/cleanup.ts'
 import { TITLE_HINT, titleProblem } from '../hooks/guard.mjs'
 import { MARKER, findWords, readWords, wordsFile } from '../hooks/private-words.mjs'
@@ -112,9 +112,16 @@ export async function ship(io: ShipIO, options: ShipOptions = {}): Promise<Shipp
     await io.git(['fetch', '-q', 'origin', base])
     const source = await quiet(io.git(['show', `origin/${base}:${PROJECT_FILE}`]))
     if (!source) throw new ShipError(`${base} 上还没有 ${PROJECT_FILE}：这个项目没接入交付，不用 bruma ship：照没接交付的规矩自己合并（小改直接合并，大改先问用户）；接不接交付由用户定`)
-    let project, delivery
-    try { project = parseProjectFile(source); delivery = deliveryFrom(PROJECT_FILE, source) }
-    catch (error) { if (error instanceof ProjectError || error instanceof DeliveryError) throw new ShipError(`${base} 上的项目配置有误：${error.message}`); throw error }
+    let project: ProjectFile, delivery: DeliveryConfig
+    try {
+      project = parseProjectFile(source)
+      if (!project.delivery) throw new ShipError(`${base} 上的 ${PROJECT_FILE} 没有启用自动交付：可以手动合并 PR；boxci 仍可按 stages 配置独立运行`)
+      delivery = deliveryFrom(PROJECT_FILE, source)
+    } catch (error) {
+      if (error instanceof ShipError) throw error
+      if (error instanceof ProjectError || error instanceof DeliveryError) throw new ShipError(`${base} 上的项目配置有误：${error.message}`)
+      throw error
+    }
     if (!Number(await io.git(['rev-list', '--count', `origin/${base}..HEAD`]))) throw new ShipError(`没有要提交的改动：${branch} 上没有 ${base} 还没有的提交`)
     // 三个点：只算这条分支自己的改动，不算 base 后来多出来的。
     // -z：路径原样给出（不带的话中文路径会被转义，和规则对不上）；--no-renames：重命名算删旧加新两条，两头的路径都在。

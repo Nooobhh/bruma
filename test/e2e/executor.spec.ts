@@ -119,7 +119,7 @@ async function setup(judge = '{ project: acme, mode: herdr }', extra = '', proje
   const config = parseHubConfig(`
 owner: me
 projects:
-  - { name: acme, description: API 网关, host: mac, path: ${override.path ?? '/repos/acme'}, repo: owner/app${projectAgent ? `, agent: ${projectAgent}` : ''} }
+  - { name: acme, description: API 网关, host: mac, path: ${override.path ?? '/repos/acme'}, repo: owner/app, delivery: true${projectAgent ? `, agent: ${projectAgent}` : ''} }
 judge: ${judge}
 ${extra}
 `)
@@ -363,12 +363,13 @@ describe('Mac 执行方', () => {
     expect(codex.jobs).toEqual([])
 
     github.state.pr.draft = false
-    const config = github.state.files.get('.bruma/delivery.yml')!
-    github.state.files.delete('.bruma/delivery.yml')
+    github.state.files.set('.bruma/project.yml', 'description: app\n')
     await executor.scan()
     expect(codex.jobs).toEqual([])
+    expect(shells).toEqual([])
+    expect(github.state.pr.merged).toBe(false)
 
-    github.state.files.set('.bruma/delivery.yml', config)
+    github.state.files.set('.bruma/project.yml', 'description: app\nstages:\n  test:\n    - npm test\ndelivery:\n  review: .bruma/review.md\n  check: test\n  publish: ./scripts/deploy.sh\n  health: ssh hub-host curl -fsS http://127.0.0.1:4600/health\n  wait: 10\n')
     await executor.scan()
     // 没有工单：按项目默认的 agent（claude）定审查深度，在项目自己的仓库里检出。
     expect(codex.jobs[0]).toMatchObject({ review: { effort: 'xhigh' } })
@@ -416,7 +417,7 @@ describe('Mac 执行方', () => {
 
   it('发布命令说还有一步要人做：上线通知的标题和正文都说出来，不报发布失败；要你动手，飞书上红色、@你', async () => {
     const { executor, call, github, outage } = await setup()
-    await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'd', path: '/repos/acme', repo: 'owner/app' }] })
+    await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'd', path: '/repos/acme', repo: 'owner/app', delivery: true }] })
     outage.manual = '这次合并改了数据库的写法：先备份数据库，再到线上机器手动重启服务'
     await executor.scan()
     expect(github.state.pr).toMatchObject({ merged: true })
@@ -428,7 +429,7 @@ describe('Mac 执行方', () => {
 
   it('这次交付出了版本：上线通知带上版本号', async () => {
     const { executor, call, github, workRoot, versions } = await setup()
-    await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'd', path: '/repos/acme', repo: 'owner/app' }] })
+    await call('POST', '/projects', { host: 'mac', projects: [{ name: 'acme', description: 'd', path: '/repos/acme', repo: 'owner/app', delivery: true }] })
     mkdirSync(join(workRoot, 'deliver', 'app'), { recursive: true })
     writeFileSync(join(workRoot, 'deliver', 'app', 'package.json'), '{\n  "name": "app",\n  "version": "0.3.5"\n}\n')
     Object.assign(versions, { tags: 'tag0\trefs/tags/v0.3.5\n', log: 'feat: add /ping (#7)\0' })

@@ -23,10 +23,10 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**2 · Configure.** Write `~/.config/bruma/hub.yml` (format in [docs/hub.md](docs/hub.md)). In each project, describe how it is built, tested and delivered:
+**2 · Configure.** Register each project with Bruma. Keep its existing development and merge workflow at first; when it is ready for automatic delivery, opt in by adding a non-empty `delivery` section to `.bruma/project.yml`.
 
 ```bash
-bruma init --description "One sentence about the project"   # writes .bruma/project.yml
+bruma init --description "One sentence about the project"   # registers it in the hub
 ```
 
 **3 · Run.**

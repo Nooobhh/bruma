@@ -3,10 +3,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DELIVERY_FILES, DOCS, FREE_DOCS, almaWorkspace, busyTerminals, classify, dispatchRecords, dispatchesIn, leadRegistry, leadThreads, localOf, lookAt, mainOf, noteDispatches, paneParent, paneTicket, pushesIn, respond, split, stagesOf, suspicious, terminalOf, upstreamOf, verdict } from '../../mac/hooks/guard.mjs'
+import { DELIVERY_FILES, DOCS, FREE_DOCS, almaWorkspace, busyTerminals, classify, dispatchRecords, dispatchesIn, leadRegistry, leadThreads, localOf, lookAt, mainOf, noteDispatches, paneParent, paneTicket, pushesIn, remoteDelivery, respond, split, stagesOf, suspicious, terminalOf, upstreamOf, verdict } from '../../mac/hooks/guard.mjs'
 import { dispatchOf, listDispatches, noteDispatch } from '../../mac/hooks/handoff.mjs'
 
 const GUARD = new URL('../../mac/hooks/guard.mjs', import.meta.url).pathname
@@ -548,7 +548,7 @@ test('读真的仓库：接入交付认默认分支——正在接入的分支�
   git('config', 'remote.origin.pushurl', origin)
   // 接入：bruma init 写的配置提交在分支上，默认分支上还没有。
   git('switch', '-qc', 'feat/onboard')
-  mkdirSync(join(work, '.bruma')); writeFileSync(join(work, '.bruma', 'project.yml'), 'description: 练手\n')
+  mkdirSync(join(work, '.bruma')); writeFileSync(join(work, '.bruma', 'project.yml'), 'description: 练手\ndelivery:\n  merge: squash\n')
   writeFileSync(join(work, 'app.js'), '2\n'); git('add', '-A'); git('commit', '-qm', 'onboard')
   assert.equal(lookAt(work).delivery(), null)
   const asked = []
@@ -580,9 +580,9 @@ test('~/Project 下没有 origin 的仓库，提交前先建 GitHub 私有仓库
 
 test('能直推 main 的文档名单：拦截规则和交付用的是同一份', async () => {
   const delivery = await import('../../mac/executor/delivery.ts')
+  const project = await import('../../mac/executor/project.ts')
   assert.deepEqual(FREE_DOCS, delivery.FREE_DOCS)
   assert.deepEqual(DOCS, delivery.DOCS)
-  const project = await import('../../mac/executor/project.ts')
   assert.deepEqual(DELIVERY_FILES, project.DELIVERY_FILES)
 })
 
@@ -597,6 +597,7 @@ test('读真的仓库：project.yml 写了 stages 就算接了 boxci（优先于
   assert.deepEqual(lookAt(root).stages, ['old'])
   writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\ndelivery:\n  check: test\n')
   assert.deepEqual(lookAt(root).stages, ['test'])
+  assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
   assert.equal(lookAt(root).remote(), '', '没有 origin')
   execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'git@github.com:myname/demo.git'])
   assert.equal(lookAt(root).remote(), 'git@github.com:myname/demo.git')
@@ -652,7 +653,7 @@ test('.boxci.yml 的阶段名', () => {
 
 test('读真的仓库：接了 boxci、接了交付（origin 上有配置；只有工作区里有是说不准）、当前分支', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-'))
-  const git = (...args) => execFileSync('git', ['-C', root, ...args], { stdio: 'ignore' })
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   git('init', '-q', '-b', 'main')
   writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
   mkdirSync(join(root, 'web'))
@@ -666,6 +667,41 @@ test('读真的仓库：接了 boxci、接了交付（origin 上有配置；只�
   assert.equal(lookAt(root).delivery(), null)
   assert.equal(lookAt(tmpdir()), null)
 })
+
+test('远端交付只读取默认分支的 project.yml 原文；404 才回退旧文件，其他错误放行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bruma-guard-gh-'))
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  const log = join(dir, 'calls')
+  const gh = join(bin, 'gh')
+  writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in\n  *project.yml*)\n    if [ -f "${join(dir, 'network')}" ]; then echo 'network unavailable' >&2; exit 1; fi\n    if [ -f "${join(dir, 'project')}" ]; then cat "${join(dir, 'project')}"; else echo 'Not Found (HTTP 404)' >&2; exit 1; fi\n    ;;\n  *delivery.yml*)\n    if [ -f "${join(dir, 'legacy')}" ]; then exit 0; else echo 'Not Found (HTTP 404)' >&2; exit 1; fi\n    ;;\n  *) echo 'network unavailable' >&2; exit 1 ;;\nesac\n`)
+  execFileSync('/bin/chmod', ['+x', gh])
+  const beforePath = process.env.PATH
+  process.env.PATH = `${bin}:${beforePath}`
+  try {
+    writeFileSync(join(dir, 'project'), 'description: app\ndelivery: { evaluate: { stage: eval, dir: tests, junit: result.xml } }\n')
+    assert.equal(remoteDelivery('owner/app'), true)
+    writeFileSync(join(dir, 'project'), 'description: app\ndelivery: {}\n')
+    assert.equal(remoteDelivery('owner/app'), false)
+    writeFileSync(join(dir, 'legacy'), 'merge: squash\n')
+    execFileSync('/bin/rm', ['-f', join(dir, 'project')])
+    assert.equal(remoteDelivery('owner/app'), true)
+    execFileSync('/bin/rm', ['-f', join(dir, 'legacy')])
+    assert.equal(remoteDelivery('owner/app'), false)
+    writeFileSync(join(dir, 'project'), 'delivery: {}\n')
+    writeFileSync(join(dir, 'legacy'), 'merge: squash\n')
+    assert.equal(remoteDelivery('owner/app'), false, 'project.yml 禁用交付时不回退旧文件')
+    execFileSync('/bin/rm', ['-f', join(dir, 'project')])
+    writeFileSync(join(dir, 'network'), '')
+    assert.equal(remoteDelivery('owner/app'), false, '读取远端失败时放行且不读旧文件')
+    const calls = readFileSync(log, 'utf8')
+    assert.match(calls, /Accept: application\/vnd\.github\.raw/)
+    assert.match(calls, /delivery\.yml --silent/)
+    assert.equal(calls.split('delivery.yml').length - 1, 2, '仅 project.yml 404 时查询旧配置')
+    assert.match(calls.trim().split('\n').at(-1), /project\.yml/, '读取 project.yml 失败时不回退旧配置')
+  } finally { process.env.PATH = beforePath }
+})
+
 
 test('作为 hook 运行：拦下退出码 2；输入坏了、出错一律放行；你设了 BRUMA_GUARD=off 整体放行', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-run-'))

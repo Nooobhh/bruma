@@ -23,7 +23,7 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**2 · 配置。** 项目开发和测试流程稳定后，再逐个接入 Bruma 交付，并在配置里写清楚怎么编译、测试、交付：
+**2 · 配置。** 用一句项目说明把项目登记到 Bruma。项目登记与 CI/CD 流程独立；自动化能力可以之后再分别规划接入：
 
 ```bash
 bruma init --description "一句话说这个项目"   # 生成 .bruma/project.yml

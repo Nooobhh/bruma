@@ -23,7 +23,7 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**2 · Configure.** Register each project with Bruma. Keep its existing development and merge workflow at first; when it is ready for automatic delivery, opt in by adding a non-empty `delivery` section to `.bruma/project.yml`.
+**2 · Configure.** Register each project with Bruma using a short description. Project registration is independent of CI/CD; automated capabilities can be planned and enabled separately.
 
 ```bash
 bruma init --description "One sentence about the project"   # registers it in the hub

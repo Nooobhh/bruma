@@ -370,6 +370,8 @@ describe('点按钮', () => {
     for (const action of [actions[0], actions[5]]) await click({ operator: { open_id: 'ou_owner' }, action: { value: action!.value } })
     expect(h.approvals.list().map(item => [item.testId, item.decision, item.evalRef, item.evidence])).toEqual([
       ['case-1', 'invalid', 'refs/bruma/eval/7', 'PR run and main run attached'], ['case-2', 'uphold', 'refs/bruma/eval/7', 'PR run and main run attached']])
+    const firstResponse = await click({ operator: { open_id: 'ou_owner' }, action: { value: actions[0]!.value } })
+    expect(firstResponse.card?.data.elements).toHaveLength(1)
   })
   it('单已经结束了：告诉你这条结束了', async () => {
     const { hub } = await blocked()

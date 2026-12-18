@@ -362,7 +362,14 @@ export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string
       }
       const disposition = pickedDecision === 'invalid' ? '已判定 evaluator 测试无效' : pickedDecision === 'counterexample' ? '已记录为 evaluator 反例'
         : pickedDecision === 'uphold' ? '已维持 evaluator 测试，交作者修复' : pickedDecision === 'confirm' ? '已确认高风险变更' : `已放行头提交 ${head.slice(0, 7)}，交付下一轮照常合并、发布`
-      const resolved = prCard(typeof title === 'string' ? title : approve, disposition, 'success')
+      const decided = hub.approvals.list().filter(item => item.pr === approve && item.head === head && item.reason === pickedReason && item.evalRef === value.evalRef && item.decision).map(item => item.testId)
+      const remaining = pickedReason === 'evaluator-dispute' && Array.isArray(value.tests)
+        ? (value.tests as Record<string, unknown>[]).filter(test => !decided.includes(String(test.testId)))
+        : []
+      const remainingTests = remaining.flatMap(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')
+        ? [{ testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string }] : [])
+      const resolved = remainingTests.length ? prCard(typeof title === 'string' ? title : approve, `${disposition}。其余测试仍待裁决。`, 'failure', { pr: approve, head, reason: 'evaluator-dispute', evalRef: typeof value.evalRef === 'string' ? value.evalRef : undefined, tests: remainingTests, evidence: typeof value.evidence === 'string' ? value.evidence : undefined })
+        : prCard(typeof title === 'string' ? title : approve, disposition, 'success')
       return { toast: { type: 'success', content: '已记下处理决定' }, card: { type: 'raw', data: resolved } }
     }
     if (typeof attention !== 'string' || typeof option !== 'string') return { toast: { type: 'error', content: '认不出这张卡片' } }

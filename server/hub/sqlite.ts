@@ -134,7 +134,10 @@ export class SqliteStore implements HubStore {
     save: approval => { this.put('approval', approvalKey(approval), approval) },
     consume: (pr, head, reason, testId) => {
       const approval = this.all<Approval>('approval').find(item => item.pr === pr && item.head === head && (item.reason ?? 'review-limit') === reason && (item.testId ?? '') === (testId ?? ''))
-      if (approval) this.put('approval', approvalKey(approval), { ...approval, consumedAt: new Date().toISOString() })
+      if (approval) {
+        this.put('approval', approvalKey(approval), { ...approval, consumedAt: new Date().toISOString() })
+        if ((approval.reason ?? 'review-limit') === 'review-limit' && !approval.decision) this.db.prepare('DELETE FROM approval WHERE id = ? AND id <> ?').run(pr, approvalKey(approval))
+      }
     },
     remove: pr => { this.db.prepare('DELETE FROM approval WHERE id = ?').run(pr); this.db.prepare('DELETE FROM approval WHERE id LIKE ?').run(`${pr}|%`) },
     counterexamples: () => this.all<Approval>('approval').filter(item => item.reason === 'evaluator-dispute' && item.decision === 'counterexample'),

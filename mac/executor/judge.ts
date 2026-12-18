@@ -1,6 +1,6 @@
 /** Independent model caller for evaluation. No tools are exposed to the model. */
 import { JEV_ENV_FILE, envFile } from '../../shared/jev-config.ts'
-import { EVALUATOR_SYSTEM, evaluatorMessage, type EvaluationInput } from './evaluator.ts'
+import { EVALUATOR_SYSTEM, evaluatorMessage, parseEvaluatorReply, type EvaluationInput } from './evaluator.ts'
 
 export type Judge = (input: EvaluationInput) => Promise<string>
 const TIMEOUT_MS = 5 * 60_000
@@ -34,6 +34,10 @@ export function modelJudge(config: ReturnType<typeof evaluationModels>, send: ty
         if (!response.ok) throw new Error('HTTP ' + response.status)
         const content = (await response.json() as any).choices?.[0]?.message?.content
         if (typeof content !== 'string') throw new Error('No text response')
+        let evaluation
+        try { evaluation = parseEvaluatorReply(content, input.dir, input.pr) }
+        catch { throw new Error('Unusable evaluator response') }
+        if (!evaluation.files.length || !evaluation.cases.length) throw new Error('No usable evaluator tests')
         return content
       } catch (error) { errors.push(model.model + ': ' + (error instanceof Error ? error.message : error)) }
     }

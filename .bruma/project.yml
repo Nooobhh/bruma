@@ -1,1 +1,0 @@
-description: bruma 个人 Agent 中台本身：server/ 是中台和收件服务，mac/ 是 Mac 执行方、执行点拦截和开发进度同步 hook、boxci，shared/ 两边共用；还有全局开发规范技能

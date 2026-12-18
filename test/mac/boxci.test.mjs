@@ -138,7 +138,7 @@ test('真跑一遍：声明了 local 的阶段在本机临时目录里跑已提�
   mkdirSync(join(root, '.bruma'))
   writeFileSync(join(root, '.bruma', 'project.yml'), [
     'description: 试本机跑', 'name: demo', 'env: { GREETING: hi }', 'local: [test, broken]', 'stages:',
-    '  test:', '    - test "$(cat marker.txt)" = committed', '    - echo "$GREETING $COMMIT" > "$OUT/said.txt"',
+    '  test:', '    - test "$(cat marker.txt)" = committed', '    - mkdir -p "$OUT/reports" && echo "$GREETING $COMMIT" > "$OUT/reports/eval.xml"', '    - echo "$GREETING $COMMIT" > "$OUT/said.txt"',
     '  broken: [echo before, exit 3, echo never]', '  heavy: [echo heavy]', ''].join('\n'))
   writeFileSync(join(root, 'marker.txt'), 'committed\n')
   git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'init')
@@ -155,7 +155,8 @@ test('真跑一遍：声明了 local 的阶段在本机临时目录里跑已提�
   assert.equal(result.box, 'local')
   assert.equal(result.ok, true)
   assert.equal(readFileSync(join(home, 'cache', 'demo', commit, 'said.txt'), 'utf8'), `hi ${commit}\n`, '跑的是已提交的代码，产物拿回来了')
-  assert.deepEqual(result.artifacts.map(item => item.name), ['said.txt'])
+  assert.equal(readFileSync(join(home, 'cache', 'demo', commit, 'reports', 'eval.xml'), 'utf8'), `hi ${commit}\n`, '子目录产物也要从本机执行目录复制回来')
+  assert.deepEqual(result.artifacts.map(item => item.name), ['reports/eval.xml', 'said.txt'])
 
   const failed = run('broken')
   assert.equal(failed.status, 1)

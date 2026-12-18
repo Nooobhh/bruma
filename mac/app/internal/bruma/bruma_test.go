@@ -27,9 +27,9 @@ func write(t *testing.T, body string) string {
 }
 
 func TestLoad(t *testing.T) {
-	full := `{"repo":"/r","hub":"http://127.0.0.1:4517","worker":"mac-1","host":"mac","log":"/l","node":"/n","workRoot":"/w","tunnel":{"host":"hub-host","local":4517,"remote":4517}}`
+	full := `{"repo":"/r","hub":"http://127.0.0.1:4517","worker":"mac-1","host":"mac","log":"/l","node":"/n","workRoot":"/w","tunnel":{"host":"hub-host","local":4517,"remote":4517},"evaluationBox":"4c8g","confirmPaths":["db/**"],"evaluate":[{"env":"JEV","model":"judge-v1","reasoning":true}]}`
 	settings, err := Load(write(t, full))
-	if err != nil || settings.Worker != "mac-1" || settings.Tunnel == nil || settings.Tunnel.Host != "hub-host" {
+	if err != nil || settings.Worker != "mac-1" || settings.Tunnel == nil || settings.Tunnel.Host != "hub-host" || settings.EvaluationBox != "4c8g" || len(settings.ConfirmPaths) != 1 || len(settings.Evaluate) != 1 || settings.Evaluate[0].Model != "judge-v1" || !settings.Evaluate[0].Reasoning {
 		t.Fatalf("完整的设置读错了：%+v %v", settings, err)
 	}
 	if settings, err := Load(write(t, `{"repo":"/r","hub":"h","worker":"w","host":"h","log":"/l","node":"/n"}`)); err != nil || settings.Tunnel != nil {

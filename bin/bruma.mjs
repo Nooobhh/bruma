@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // bruma：中台的命令行。serve 启动常驻进程；其余命令都是把话传给正在运行的那个进程。
 import { parseArgs } from 'node:util'
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve as absolute } from 'node:path'
@@ -41,6 +42,8 @@ const USAGE = `用法:
 
   项目:
   bruma ship [--body-file <PR 说明>] [--title <PR 标题>] [--full] [--dry] [--message <合入说明>] [--big <为什么拆不开>]
+  bruma dispute <owner/repo#PR> --head <提交> --eval-ref <引用> --test-id <测试 ID> --kind <类型> --scenario <场景> --expect <预期> --failure <失败输出> --evidence-file <证据文件>
+                                               对评估失败的指定测试提出争议并附证据，提交后由 haze 在 PR 卡片上裁定
                                                改动都提交好之后跑（用户说“提交”时）：按项目规则算这次走哪条路。只改文档、或没碰关键路径的小改动，
                                                检查通过后直接合入默认分支，不开 PR；其余的当场开 PR 交给交付（说明用 --body-file 给）。--dry 只算不做，--full 点名走完整流程
                                                退出码 3：要走完整流程但没给 PR 说明（分支已推上去，写好说明带 --body-file 再跑一次）
@@ -90,6 +93,7 @@ const { values: flags, positionals } = (() => {
         question: { type: 'string' }, option: { type: 'string', multiple: true }, default: { type: 'string' }, reason: { type: 'string' }, agent: { type: 'string' }, 'work-root': { type: 'string' }, 'projects-root': { type: 'string' }, tunnel: { type: 'string' },
         project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' },
         full: { type: 'boolean' }, dry: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
+        head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' },
       },
     })
   } catch (error) {
@@ -259,6 +263,7 @@ function executorSettings(before) {
   const tunnel = flags.tunnel ? { host: flags.tunnel, local: DEFAULT_PORT, remote: DEFAULT_PORT } : before.tunnel
   return { repo: REPO, hub: flags.tunnel ? `http://127.0.0.1:${DEFAULT_PORT}` : before.hub ?? baseUrl(), worker: flags.worker ?? before.worker ?? 'mac-1', host: flags.host ?? before.host ?? 'mac',
     ...(tunnel ? { tunnel } : {}),
+    ...(before.evaluationBox ? { evaluationBox: before.evaluationBox } : {}), ...(before.confirmPaths ? { confirmPaths: before.confirmPaths } : {}), ...(before.evaluate ? { evaluate: before.evaluate } : {}),
     workRoot: flags['work-root'] ?? before.workRoot ?? join(homedir(), 'bruma-work'), projectsRoot: flags['projects-root'] ?? before.projectsRoot ?? join(homedir(), 'Project'),
     log: join(homedir(), '.local', 'share', 'bruma', 'executor.log') }
 }
@@ -425,6 +430,40 @@ async function hooks() {
 
 const commands = {
   serve,
+  async dispute() {
+    const [pr] = need(1, 'owner/repo#PR')
+    if (!/^[\w.-]+\/[\w.-]+#\d+$/.test(pr)) throw new UsageError('PR 格式应为 owner/repo#编号')
+    const required = ['head', 'eval-ref', 'test-id', 'kind', 'scenario', 'expect', 'failure']
+    const missing = required.filter(name => !flags[name]?.trim())
+    if (missing.length) throw new UsageError(`bruma dispute 缺少：${missing.map(name => '--' + name).join('、')}`)
+    if (!flags['evidence-file'] && !flags.evidence) throw new UsageError('bruma dispute 需要 --evidence-file <文件>')
+    let evidence = flags.evidence?.trim()
+    if (flags['evidence-file']) {
+      try { evidence = readFileSync(absolute(flags['evidence-file']), 'utf8').trim() }
+      catch (error) { throw new UsageError(`读争议证据文件失败：${error instanceof Error ? error.message : error}`) }
+    }
+    if (!evidence) throw new UsageError('争议证据文件是空的')
+    const test = { testId: flags['test-id'], kind: flags.kind, scenario: flags.scenario, expect: flags.expect, failure: flags.failure }
+    const dispute = { pr, head: flags.head, evalRef: flags['eval-ref'], test, evidence }
+    const [ownerRepo, number] = pr.split('#')
+    const comment = '<!-- bruma:dispute -->\n' + JSON.stringify(dispute)
+    try {
+      execFileSync('gh', ['api', `repos/${ownerRepo}/issues/${number}/comments`, '-f', 'body=' + comment], { stdio: 'ignore' })
+    } catch (error) { throw new UsageError(`提交 PR 争议评论失败：${error instanceof Error ? error.message : error}`) }
+    await call('POST', '/notices', { key: `${pr}|evaluator-dispute|${flags.head}|${test.testId}`, text: `评估测试争议申请：${pr} 的 ${test.testId}。\n\n作者证据：${evidence}`,
+      pr, tone: 'failure', approve: flags.head, approval: { reason: 'evaluator-dispute', evalRef: flags['eval-ref'], evidence, evidenceFiles: { '争议证据.md': evidence }, tests: [test] } })
+    console.log(`已提交 ${pr} 的 ${test.testId} 争议及证据，当前会话暂停等待 haze 裁决。`)
+    const key = `${pr}|${flags.head}|${test.testId}`
+    while (true) {
+      const { approvals } = await call('GET', '/approvals/all')
+      const decision = approvals.find(item => `${item.pr}|${item.head}|${item.testId}` === key && item.reason === 'evaluator-dispute')
+      if (decision) {
+        show({ ok: true, pr, testId: test.testId, decision: decision.decision }, `争议已裁定：${decision.decision}。${decision.rationale ?? ''}`)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 30_000))
+    }
+  },
   async ship() {
     const { BIG_LINES, ShipError, handedNotice, ship } = await import('../mac/cli/ship.ts')
     const { execFile, spawn } = await import('node:child_process')

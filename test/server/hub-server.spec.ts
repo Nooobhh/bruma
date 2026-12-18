@@ -268,8 +268,26 @@ describe('常驻进程的接口', () => {
     expect((await call('GET', '/outbox')).body.messages.map((item: any) => item.approve)).toEqual([head, undefined, undefined])
     hub.approvals.save({ pr: 'owner/acme#3', head, at: '2026-12-12T10:00:00.000Z' })
     expect((await call('GET', '/approvals')).body.approvals).toEqual([{ pr: 'owner/acme#3', head, at: '2026-12-12T10:00:00.000Z' }])
-    await call('POST', '/approvals/done', { pr: 'owner/acme#3' })
+    await call('POST', '/approvals/done', { pr: 'owner/acme#3', head, reason: 'review-limit' })
     expect((await call('GET', '/approvals')).body.approvals).toEqual([])
+    expect((await call('GET', '/approvals/all')).body.approvals).toMatchObject([{ pr: 'owner/acme#3', consumedAt: expect.any(String) }])
+  })
+  it('争议裁决按 decision 明确写入，反例可独立读取，普通放行不产生反例', async () => {
+    const { call } = await serve()
+    const record = { pr: 'owner/acme#3', head: 'c'.repeat(40), reason: 'evaluator-dispute', decision: 'counterexample', testId: 'case-8', test: 'expect(a).toBe(b)', rationale: '前置条件不成立' }
+    await call('POST', '/approvals/decide', record)
+    expect((await call('GET', '/approvals')).body.approvals).toMatchObject([record])
+    expect((await call('GET', '/counterexamples')).body.counterexamples).toMatchObject([record])
+    expect((await call('POST', '/approvals/decide', { ...record, decision: 'approve' })).status).toBe(400)
+  })
+  it('单次争议请求展开为按 testId 独立消费的审批记录', async () => {
+    const { call, hub } = await serve()
+    await call('POST', '/approvals/decide', { pr: 'owner/acme#3', head: 'e'.repeat(40), reason: 'evaluator-dispute', decision: 'uphold', evalRef: 'refs/bruma/eval/3', evidence: 'rerun logs', evidenceFiles: { 'evidence.md': 'steps and output' }, tests: [
+      { testId: 'case-a', kind: 'acceptance', scenario: 'x', expect: 'y', failure: 'z' }, { testId: 'case-b', kind: 'suspicion', scenario: 'p', expect: 'q', failure: 'r' }] })
+    expect(hub.approvals.list().map(item => item.testId)).toEqual(['case-a', 'case-b'])
+    expect(hub.approvals.list()[0]).toMatchObject({ evidenceFiles: { 'evidence.md': 'steps and output' } })
+    await call('POST', '/approvals/done', { pr: 'owner/acme#3', head: 'e'.repeat(40), reason: 'evaluator-dispute', testId: 'case-a' })
+    expect(hub.approvals.list().map(item => item.testId)).toEqual(['case-b'])
   })
   it('归到 PR 的通知带着 PR 和颜色排进发件箱（飞书挂进话题）；认不出的 PR、颜色就当没带', async () => {
     const { call } = await serve()

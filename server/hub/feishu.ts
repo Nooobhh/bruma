@@ -11,6 +11,7 @@ import { UserError, type Ticket } from '../core/index.ts'
 import { appriseNotice } from './apprise-channel.ts'
 import { ownPr } from './github.ts'
 import type { Hub } from './hub.ts'
+import type { ApprovalDecision, ApprovalReason, ApprovalRequest, ApprovalTest } from './store.ts'
 import { envFile } from '../../shared/jev-config.ts'
 import { tag, type PrState, type Tone } from '../../shared/notice.ts'
 import type { Channel } from './sender.ts'
@@ -143,15 +144,22 @@ export function doneCard(ticket: Ticket, option: string, how: string): Card {
 
 const COLORS: Record<Tone, string> = { success: 'green', warning: 'orange', failure: 'red', muted: 'grey', info: 'blue' }
 /** 卡片上的“放行合并”按钮：点了放行的是哪个 PR 的哪个头提交。 */
-export interface Approve { pr: string; head: string }
+export interface Approve { pr: string; head: string; reason?: ApprovalReason; evalRef?: string; tests?: ApprovalTest[]; testId?: string; test?: string; evidence?: string; evidenceFiles?: Record<string, string>; decision?: ApprovalDecision }
 /** PR 通知的卡片（回进话题的）：标题、正文取通知原文（和 apprise 那边同一份整理），颜色按 `tone`；等你放行的带一个“放行合并”按钮。 */
 export function prCard(title: string, body: string, tone: Tone = 'info', approve?: Approve): Card {
   return {
     config: { wide_screen_mode: true, update_multi: true },
     header: { template: COLORS[tone], title: { tag: 'plain_text', content: title } },
     elements: [{ tag: 'div', text: { tag: 'lark_md', content: body } },
-      ...(approve ? [{ tag: 'action', actions: [{ tag: 'button', type: 'primary', text: { tag: 'plain_text', content: '放行合并' }, value: { approve: approve.pr, head: approve.head, title } }] }] : [])],
+      ...(approve ? [{ tag: 'action', actions: approvalButtons(title, approve) }] : [])],
   }
+}
+function approvalButtons(title: string, approval: Approve): Record<string, unknown>[] {
+  const decisions: ApprovalDecision[] = approval.reason === 'evaluator-dispute' ? ['invalid', 'counterexample', 'uphold'] : approval.reason === 'high-risk' ? ['confirm'] : ['approve']
+  const labels: Record<ApprovalDecision, string> = { approve: '放行合并', invalid: '判定测试无效', counterexample: '记录为反例', uphold: '维持测试，退回作者', confirm: '确认高风险合并' }
+  const tests = approval.reason === 'evaluator-dispute' ? approval.tests ?? [{ testId: approval.testId ?? '', kind: '', scenario: '', expect: '', failure: approval.test ?? '' }] : [undefined]
+  return tests.flatMap(test => decisions.map(decision => ({ tag: 'button', type: decision === 'uphold' ? 'default' : 'primary', text: { tag: 'plain_text', content: test ? `${test.testId}: ${labels[decision]}` : labels[decision] },
+    value: { approve: approval.pr, head: approval.head, reason: approval.reason ?? 'review-limit', decision, ...(approval.evalRef ? { evalRef: approval.evalRef } : {}), ...(test ? { testId: test.testId, kind: test.kind, scenario: test.scenario, expect: test.expect, failure: test.failure } : {}), ...(approval.test ? { test: approval.test } : {}), ...(approval.evidence ? { evidence: approval.evidence } : {}), ...(approval.evidenceFiles ? { evidenceFiles: approval.evidenceFiles } : {}), ...(approval.tests ? { tests: approval.tests } : {}), title } })))
 }
 /** 点了放行之后换上的卡片：按钮去掉，说清放行了哪个头提交、接下来怎么走。 */
 export function approvedCard(title: string, approve: Approve): Card {
@@ -243,10 +251,10 @@ export function prBoard(options: { hub: Hub; api: FeishuApi; room: () => Promise
 }
 
 /** PR 的通知回进这个 PR 主卡的话题；要你动手的（failure）正文开头 @你（主群群主）。 */
-async function intoThread(options: FeishuChannelOptions, pr: string, text: string, tone: Tone = 'info', head?: string): Promise<void> {
+async function intoThread(options: FeishuChannelOptions, pr: string, text: string, tone: Tone = 'info', approval?: { head: string; request: ApprovalRequest }): Promise<void> {
   const notice = appriseNotice(text)
   const body = tone === 'failure' ? `<at id=${(await options.room()).owner}></at> ${notice.body}` : notice.body
-  await options.board.reply(pr, prCard(notice.title, body, tone, head ? { pr, head } : undefined))
+  await options.board.reply(pr, prCard(notice.title, body, tone, approval ? { pr, head: approval.head, ...approval.request } : undefined))
 }
 
 export interface FeishuChannelOptions { hub: Hub; api: FeishuApi; room: () => Promise<Room>; board: PrBoard; alertChat?: string; fallback: Channel; log: (line: string) => void }
@@ -270,7 +278,7 @@ export function feishuChannel(options: FeishuChannelOptions): Channel {
         } catch (error) { options.log(`待决定的卡片没发出去，改发文字版：${error instanceof Error ? error.message : String(error)}`) }
       } else if (message?.pr) {
         try {
-          await intoThread(options, message.pr, text, message.tone, message.approve)
+          await intoThread(options, message.pr, text, message.tone, message.approve ? { head: message.approve, request: message.approval ?? { reason: 'review-limit' } } : undefined)
           return key
         } catch (error) { options.log(`${message.pr} 的通知没发进话题，改发 apprise：${error instanceof Error ? error.message : String(error)}`) }
       }
@@ -311,11 +319,11 @@ const CLICK_MS = 2_500
  */
 export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string) => void, limitMs = CLICK_MS): (click: Click) => Promise<ClickReply> {
   return async click => {
-    const value = (click.action?.value ?? {}) as { attention?: unknown; option?: unknown; approve?: unknown; head?: unknown; title?: unknown }
-    const { attention, option, approve, head, title } = value
-    const approving = typeof approve === 'string' && typeof head === 'string'
-    if (!approving && (typeof attention !== 'string' || typeof option !== 'string')) return { toast: { type: 'error', content: '认不出这张卡片' } }
-    const what = approving ? `放行 ${approve}` : `待决定 ${String(attention).slice(0, 8)}`
+    const value = (click.action?.value ?? {}) as { attention?: unknown; option?: unknown; approve?: unknown; head?: unknown; title?: unknown; reason?: unknown; decision?: unknown; evalRef?: unknown; tests?: unknown; testId?: unknown; kind?: unknown; scenario?: unknown; expect?: unknown; failure?: unknown; test?: unknown; evidence?: unknown; evidenceFiles?: unknown; rationale?: unknown }
+    const { attention, option, approve, head, title, reason, decision } = value
+    const deciding = typeof approve === 'string' && typeof head === 'string'
+    if (!deciding && (typeof attention !== 'string' || typeof option !== 'string')) return { toast: { type: 'error', content: '认不出这张卡片' } }
+    const what = deciding ? (reason === 'evaluator-dispute' ? `处理争议 ${approve}` : `放行 ${approve}`) : `待决定 ${String(attention).slice(0, 8)}`
     let owner: string
     const started = Date.now()
     try { owner = (await where()).owner }
@@ -333,9 +341,36 @@ export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string
       log(`有不是群主的人点了${what} 的按钮：${click.operator?.open_id ?? '（没有 open_id）'}`)
       return { toast: { type: 'warning', content: '只认群主的回答' } }
     }
-    if (approving) {
-      hub.approvals.save({ pr: approve, head, at: new Date().toISOString() })
-      return { toast: { type: 'success', content: '已放行：交付下一轮合并、发布' }, card: { type: 'raw', data: approvedCard(typeof title === 'string' ? title : approve, { pr: approve, head }) } }
+    if (deciding) {
+      const pickedReason = typeof reason === 'string' ? reason : 'review-limit'
+      const pickedDecision = typeof decision === 'string' ? decision : 'approve'
+      const allowed: Record<ApprovalReason, ApprovalDecision[]> = { 'review-limit': ['approve'], 'evaluator-dispute': ['invalid', 'counterexample', 'uphold'], 'high-risk': ['confirm'] }
+      if (!allowed[pickedReason as ApprovalReason]?.includes(pickedDecision as ApprovalDecision)) return { toast: { type: 'error', content: '认不出这项处理' } }
+      const approval = { pr: approve, head, reason: pickedReason as ApprovalReason, decision: pickedDecision as ApprovalDecision, at: new Date().toISOString(),
+        ...(typeof value.evalRef === 'string' ? { evalRef: value.evalRef } : {}), ...(typeof value.testId === 'string' ? { testId: value.testId } : {}), ...(typeof value.kind === 'string' ? { kind: value.kind } : {}),
+        ...(typeof value.scenario === 'string' ? { scenario: value.scenario } : {}), ...(typeof value.expect === 'string' ? { expect: value.expect } : {}), ...(typeof value.failure === 'string' ? { failure: value.failure } : {}), ...(typeof value.test === 'string' ? { test: value.test } : {}),
+        ...(typeof value.evidence === 'string' ? { evidence: value.evidence } : {}), ...(value.evidenceFiles && typeof value.evidenceFiles === 'object' ? { evidenceFiles: value.evidenceFiles as Record<string, string> } : {}), ...(typeof value.rationale === 'string' ? { rationale: value.rationale } : {}) }
+      if (pickedReason === 'evaluator-dispute' && !approval.testId && Array.isArray(value.tests)) {
+        const tests = value.tests.filter(test => !!test && typeof test === 'object').map(test => test as Record<string, unknown>)
+        for (const test of tests) {
+          if (typeof test.testId !== 'string') continue
+          hub.approvals.save({ ...approval, testId: test.testId, ...(typeof test.kind === 'string' ? { kind: test.kind } : {}), ...(typeof test.scenario === 'string' ? { scenario: test.scenario } : {}), ...(typeof test.expect === 'string' ? { expect: test.expect } : {}), ...(typeof test.failure === 'string' ? { failure: test.failure } : {}) })
+        }
+      } else hub.approvals.save(approval)
+      if (pickedReason === 'review-limit' && pickedDecision === 'approve') {
+        return { toast: { type: 'success', content: '已放行：交付下一轮合并、发布' }, card: { type: 'raw', data: approvedCard(typeof title === 'string' ? title : approve, { pr: approve, head }) } }
+      }
+      const disposition = pickedDecision === 'invalid' ? '已判定 evaluator 测试无效' : pickedDecision === 'counterexample' ? '已记录为 evaluator 反例'
+        : pickedDecision === 'uphold' ? '已维持 evaluator 测试，交作者修复' : pickedDecision === 'confirm' ? '已确认高风险变更' : `已放行头提交 ${head.slice(0, 7)}，交付下一轮照常合并、发布`
+      const decided = hub.approvals.list().filter(item => item.pr === approve && item.head === head && item.reason === pickedReason && item.evalRef === value.evalRef && item.decision).map(item => item.testId)
+      const remaining = pickedReason === 'evaluator-dispute' && Array.isArray(value.tests)
+        ? (value.tests as Record<string, unknown>[]).filter(test => !decided.includes(String(test.testId)))
+        : []
+      const remainingTests = remaining.flatMap(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')
+        ? [{ testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string }] : [])
+      const resolved = remainingTests.length ? prCard(typeof title === 'string' ? title : approve, `${disposition}。其余测试仍待裁决。`, 'failure', { pr: approve, head, reason: 'evaluator-dispute', evalRef: typeof value.evalRef === 'string' ? value.evalRef : undefined, tests: remainingTests, evidence: typeof value.evidence === 'string' ? value.evidence : undefined, evidenceFiles: value.evidenceFiles && typeof value.evidenceFiles === 'object' ? value.evidenceFiles as Record<string, string> : undefined })
+        : prCard(typeof title === 'string' ? title : approve, disposition, 'success')
+      return { toast: { type: 'success', content: '已记下处理决定' }, card: { type: 'raw', data: resolved } }
     }
     if (typeof attention !== 'string' || typeof option !== 'string') return { toast: { type: 'error', content: '认不出这张卡片' } }
     try {

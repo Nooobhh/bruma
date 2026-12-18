@@ -15,6 +15,7 @@ import { awaitsDelivery, findPr, openPr, prThread } from './github.ts'
 import { ALMA } from './alma.ts'
 import type { Line } from './lines.ts'
 import type { HubMessage } from './notice.ts'
+import type { Approval, ApprovalDecision, ApprovalReason, ApprovalRequest } from './store.ts'
 import { TONES, type PrState, type Tone } from '../../shared/notice.ts'
 
 /** 调用方的请求本身有问题：缺字段、格式不对、找不到东西。 */
@@ -47,6 +48,34 @@ const prState = (value: unknown): PrState | undefined => {
   return { project, title, url, status, ...(branch ? { branch } : {}), ...(summary ? { summary } : {}) }
 }
 const toneOf = (value: string | undefined): Tone | undefined => TONES.find(tone => tone === value)
+const APPROVAL_REASONS: ApprovalReason[] = ['review-limit', 'evaluator-dispute', 'high-risk']
+const APPROVAL_DECISIONS: ApprovalDecision[] = ['approve', 'invalid', 'counterexample', 'uphold', 'confirm']
+const approvalReason = (value: unknown): ApprovalReason | undefined => APPROVAL_REASONS.find(reason => reason === value)
+function approvalRequest(value: unknown): ApprovalRequest | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const item = value as Body, reason = approvalReason(item.reason)
+  if (!reason) return undefined
+  const text = (key: string) => typeof item[key] === 'string' && (item[key] as string).trim() ? item[key] as string : undefined
+  const tests = Array.isArray(item.tests) ? item.tests.filter(test => test && typeof test === 'object').map(test => test as Body)
+    .filter(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string'))
+    .map(test => ({ testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string })) : undefined
+  const evidenceFiles = item.evidenceFiles && typeof item.evidenceFiles === 'object' && !Array.isArray(item.evidenceFiles) ? item.evidenceFiles as Record<string, string> : undefined
+  return { reason, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(tests?.length ? { tests } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(text('evidence') ? { evidence: text('evidence') } : {}), ...(evidenceFiles ? { evidenceFiles } : {}) }
+}
+function decisionBody(body: Body): Approval[] {
+  const reason = approvalReason(body.reason), decision = APPROVAL_DECISIONS.find(item => item === body.decision)
+  if (!reason || !decision) throw new RequestError(400, 'reason 或 decision 不认识')
+  if (reason === 'review-limit' && decision !== 'approve' || reason === 'evaluator-dispute' && !['invalid', 'counterexample', 'uphold'].includes(decision) || reason === 'high-risk' && decision !== 'confirm') {
+    throw new RequestError(400, 'decision 和 reason 不匹配')
+  }
+  const common = { pr: str(body, 'pr'), head: str(body, 'head'), reason, decision, at: optional(body, 'at') ?? new Date().toISOString() }
+  const text = (field: string) => typeof body[field] === 'string' && (body[field] as string).trim() ? body[field] as string : undefined
+  const rationale = text('rationale'), evidence = text('evidence')
+  const evidenceFiles = body.evidenceFiles && typeof body.evidenceFiles === 'object' && !Array.isArray(body.evidenceFiles) ? body.evidenceFiles as Record<string, string> : undefined
+  const tests = Array.isArray(body.tests) ? body.tests.filter(test => test && typeof test === 'object').map(test => test as Body) : []
+  if (reason === 'evaluator-dispute' && tests.length) return tests.filter(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')).map(test => ({ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string, ...(evidence ? { evidence } : {}), ...(evidenceFiles ? { evidenceFiles } : {}), ...(rationale ? { rationale } : {}) }))
+  return [{ ...common, ...(text('evalRef') ? { evalRef: text('evalRef') } : {}), ...(text('testId') ? { testId: text('testId') } : {}), ...(text('test') ? { test: text('test') } : {}), ...(evidence ? { evidence } : {}), ...(evidenceFiles ? { evidenceFiles } : {}), ...(rationale ? { rationale } : {}) }]
+}
 
 /** 工单给人看的概况。 */
 export function summary(ticket: Ticket) {
@@ -181,8 +210,9 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
       const fresh = !hub.outbox.status(id)
       const given = optional(body, 'pr'), tone = toneOf(optional(body, 'tone')), approve = optional(body, 'approve')
       const pr = given && PR_ID.test(given) ? given : undefined, state = pr && prState(body.state)
+      const approval = approvalRequest(body.approval)
       const message: HubMessage = { id, channel: { source: ALMA, thread: 'main', address: {} }, kind: 'reply', text: str(body, 'text'),
-        ...(pr ? { pr, ...(approve && /^\w+$/.test(approve) ? { approve } : {}) } : {}), ...(tone ? { tone } : {}) }
+        ...(pr ? { pr, ...(approve && /^\w+$/.test(approve) ? { approve } : {}), ...(approval ? { approval } : {}) } : {}), ...(tone ? { tone } : {}) }
       if (pr && state) hub.trackPr(pr, state, tone ?? 'info')
       hub.outbox.send(message)
       callNotifier()
@@ -197,9 +227,21 @@ export function startServer(hub: Hub, options: { port: number; host?: string; ti
       hub.trackPr(pr, state, toneOf(optional(body, 'tone')) ?? 'info')
       return { ok: true }
     }
-    // 你在飞书上放行的 PR：执行方取走，在头提交上把审查标成通过之后报一声用掉了。
-    if (method === 'GET' && head === 'approvals') return { approvals: hub.approvals.list() }
-    if (method === 'POST' && head === 'approvals' && id === 'done') { hub.approvals.remove(str(body, 'pr')); return { ok: true } }
+    // 需要执行方处理的 PR 决定：已消费的记录保留，重启后不会重复执行，反例仍可供评估提示读取。
+    if (method === 'GET' && head === 'approvals' && id === 'all') return { approvals: hub.approvals.list({ includeConsumed: true }) }
+    if (method === 'GET' && head === 'approvals' && !id) return { approvals: hub.approvals.list() }
+    if (method === 'GET' && head === 'counterexamples' && !id) return { counterexamples: hub.approvals.counterexamples() }
+    if (method === 'POST' && head === 'approvals' && id === 'done') {
+      const pr = str(body, 'pr'), headSha = str(body, 'head'), reason = approvalReason(optional(body, 'reason')), testId = optional(body, 'testId')
+      if (!reason) throw new RequestError(400, 'reason 不认识')
+      hub.approvals.consume(pr, headSha, reason, testId)
+      return { ok: true }
+    }
+    if (method === 'POST' && head === 'approvals' && id === 'decide') {
+      const approvals = decisionBody(body)
+      for (const approval of approvals) hub.approvals.save(approval)
+      return { ok: true }
+    }
 
     // 查看
     if (method === 'GET' && head === 'alerts') return { items: hub.alerts() }

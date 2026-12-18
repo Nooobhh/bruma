@@ -52,7 +52,12 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
   "projectsRoot": "~/Project",
   "owners": ["your-github-name"],
   "exclude": ["work"],
-  "production": ["prod-1"]
+  "production": ["prod-1"],
+  "evaluate": [
+    { "env": "EVAL_MODEL_KEY", "model": "independent-review-model" }
+  ],
+  "evaluationBox": "worker",
+  "confirmPaths": []
 }
 ```
 
@@ -60,6 +65,9 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 - `owners`：你的 GitHub 账号，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
 - `exclude`：项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
+- `evaluate`：评估交付配置的模型顺序；每项的 `env` 是 `jev.env` 或进程环境中的密钥变量名，`model` 是网关模型名。还需设置 `JEV_BASE_URL`，未配置可用模型凭据时不会启用评估器。
+- `evaluationBox`：评估检查使用的执行目标，默认 `worker`。
+- `confirmPaths`：评估结果需要人工确认的路径模式，默认空列表。
 
 hook 每次现读，改了马上生效；执行方起来时读，改了要重起 Bruma.app 才认。
 

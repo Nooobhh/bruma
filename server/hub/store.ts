@@ -5,6 +5,8 @@ import { MemoryOutbox } from './outbox.ts'
 import { MemoryLineStore, type LineStore } from './lines.ts'
 import type { PrState, Tone } from '../../shared/notice.ts'
 import type { Project } from './projects.ts'
+import type { Approval, ApprovalReason } from '../../shared/approval.ts'
+export type { Approval, ApprovalDecision, ApprovalReason, ApprovalRequest, ApprovalTest } from '../../shared/approval.ts'
 
 /** 发件箱除了核心域用的排队、撤回，还要让发送方取走待发的消息、记下已发。 */
 export interface HubOutbox extends Outbox {
@@ -28,14 +30,17 @@ export interface PrCardStore {
   get(pr: string): PrCard | undefined
   save(pr: string, card: PrCard): void
 }
-/** 你在飞书上放行的 PR（审查轮数用完的）：放行的是哪个头提交、什么时候点的。执行方取走用掉就删。 */
-export interface Approval { pr: string; head: string; at: string }
+/** 一条需要人工处理或已处理的 PR 决定。旧账本记录没有 reason/decision 时按 review-limit/approve 解释。 */
 export interface ApprovalStore {
-  list(): Approval[]
-  /** 同一个 PR 再放行，换成新的。 */
+  list(options?: { includeConsumed?: boolean }): Approval[]
+  /** 同一 PR、头提交和原因的重试会覆盖原记录。 */
   save(approval: Approval): void
+  consume(pr: string, head: string, reason: ApprovalReason, testId?: string): void
   remove(pr: string): void
+  counterexamples(): Approval[]
 }
+
+export const approvalKey = (item: Pick<Approval, 'pr' | 'head' | 'reason'> & Partial<Pick<Approval, 'testId'>>): string => `${item.pr}|${item.head}|${item.reason ?? 'review-limit'}|${item.testId ?? ''}`
 export interface HubStore { repo: Repositories; outbox: HubOutbox; lines: LineStore; projects: ProjectStore; prCards: PrCardStore; approvals: ApprovalStore; close?(): void }
 
 export class MemoryProjectStore implements ProjectStore {
@@ -52,5 +57,8 @@ export class MemoryStore implements HubStore {
   private readonly cards = new Map<string, PrCard>()
   readonly prCards: PrCardStore = { get: pr => this.cards.get(pr), save: (pr, card) => { this.cards.set(pr, card) } }
   private readonly approved = new Map<string, Approval>()
-  readonly approvals: ApprovalStore = { list: () => [...this.approved.values()], save: approval => { this.approved.set(approval.pr, approval) }, remove: pr => { this.approved.delete(pr) } }
+  readonly approvals: ApprovalStore = { list: options => [...this.approved.values()].filter(item => options?.includeConsumed || !item.consumedAt), save: approval => { this.approved.set(approvalKey(approval), approval) },
+    consume: (pr, head, reason, testId) => { const key = approvalKey({ pr, head, reason, testId }); const item = this.approved.get(key); if (item) this.approved.set(key, { ...item, consumedAt: new Date().toISOString() }) },
+    remove: pr => { for (const [key, item] of this.approved) if (item.pr === pr) this.approved.delete(key) },
+    counterexamples: () => [...this.approved.values()].filter(item => item.reason === 'evaluator-dispute' && item.decision === 'counterexample') }
 }

@@ -37,10 +37,17 @@ async function prepare() {
     const { baseUrl, apiKey } = loadJevConfig()
     critic = modelCritic({ baseUrl, apiKey })
   } catch (error) { log(`审查意见不经批评：${error?.message ?? error}`) }
+  let judge
+  if (Array.isArray(settings.evaluate) && settings.evaluate.length) {
+    try {
+      const { evaluationModels, modelJudge } = await load('mac/executor/judge.ts')
+      judge = modelJudge(evaluationModels(settings))
+    } catch (error) { log(`评估模型未配置：${error?.message ?? error}`) }
+  }
   // 发布目录里有 VERSION（发布脚本写的提交号），连中台时报上去。
   const version = (() => { try { return readFileSync(join(settings.repo, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } })()
   const inFlight = sharedInFlight()
-  const executor = new Executor({ ...settings, log, inFlight, ...(version ? { version } : {}), ...(critic ? { critic } : {}) })
+  const executor = new Executor({ ...settings, log, inFlight, ...(version ? { version } : {}), ...(critic ? { critic } : {}), ...(judge ? { judge } : {}) })
   return { executor, version, inFlight }
 }
 

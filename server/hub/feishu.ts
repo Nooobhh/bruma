@@ -368,7 +368,7 @@ export function onClick(hub: Hub, where: () => Promise<Room>, log: (line: string
         : []
       const remainingTests = remaining.flatMap(test => ['testId', 'kind', 'scenario', 'expect', 'failure'].every(key => typeof test[key] === 'string')
         ? [{ testId: test.testId as string, kind: test.kind as string, scenario: test.scenario as string, expect: test.expect as string, failure: test.failure as string }] : [])
-      const resolved = remainingTests.length ? prCard(typeof title === 'string' ? title : approve, `${disposition}。其余测试仍待裁决。`, 'failure', { pr: approve, head, reason: 'evaluator-dispute', evalRef: typeof value.evalRef === 'string' ? value.evalRef : undefined, tests: remainingTests, evidence: typeof value.evidence === 'string' ? value.evidence : undefined })
+      const resolved = remainingTests.length ? prCard(typeof title === 'string' ? title : approve, `${disposition}。其余测试仍待裁决。`, 'failure', { pr: approve, head, reason: 'evaluator-dispute', evalRef: typeof value.evalRef === 'string' ? value.evalRef : undefined, tests: remainingTests, evidence: typeof value.evidence === 'string' ? value.evidence : undefined, evidenceFiles: value.evidenceFiles && typeof value.evidenceFiles === 'object' ? value.evidenceFiles as Record<string, string> : undefined })
         : prCard(typeof title === 'string' ? title : approve, disposition, 'success')
       return { toast: { type: 'success', content: '已记下处理决定' }, card: { type: 'raw', data: resolved } }
     }

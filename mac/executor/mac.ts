@@ -728,7 +728,8 @@ export class Executor {
     const pendingEvaluatorDispute = pendingApprovals.approvals.some(item => item.pr === pr.repo + '#' + pr.number && item.reason === 'evaluator-dispute' && !item.consumedAt)
       || await this.delivery(pr, project.reviewer, project.path).hasOpenDispute(pendingApprovals.approvals)
     if (pendingEvaluatorDispute) {
-      await this.deliverPr({ pr, reviewer: project.reviewer, local: project.path })
+      const ticket = await this.ticketOf(pull.head?.ref)
+      await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path })
       return
     }
     const failed = await this.delivery(pr, project.reviewer, project.path).failedAt(pull.head.sha)
@@ -1040,7 +1041,9 @@ export class Executor {
         } else if (pull.state === 'open') {
           await this.prNotice(`${name}|approve|${head}`, pr, '放行没用上：放行之后又推了新提交', `这次放行不算；新提交审查轮数也用完了，会另发一张带放行按钮的卡片：${pr.url}`, 'warning')
         } else {
-          await this.delivery(pr, project.reviewer, project.path).run()
+          const ticket = await this.ticketOf(pull.head?.ref)
+          const result = await this.deliverPr({ ...(ticket ? { ticket } : {}), pr, reviewer: project.reviewer, local: ticket?.execution?.directory ?? project.path })
+          if (!result) continue
         }
         if (!settledByDelivery) await this.hub('POST', '/approvals/done', { pr: name, head, reason, ...(item.testId ? { testId: item.testId } : {}) })
       } catch (error) { this.log(`放行 ${name} 出错，下一轮再试：${error instanceof Error ? error.message : error}`) }
@@ -1409,7 +1412,10 @@ export class Executor {
       if (!Number.isInteger(number) || number < 1 || open.some(pull => pull.number === number)) continue
       const pullPath = 'repos/' + repo + '/pulls/' + number
       const pull = await this.run('gh', ['api', pullPath]).then(JSON.parse, () => undefined)
-      if (pull && (pull.state === 'closed' || pull.merged)) await this.run('git', ['-C', local, 'update-ref', '-d', ref]).catch(() => {})
+      if (pull && (pull.state === 'closed' || pull.merged)) {
+        await this.run('git', ['-C', local, 'update-ref', '-d', ref]).catch(() => {})
+        await this.run('gh', ['api', '-X', 'DELETE', 'repos/' + repo + '/git/refs/bruma/eval/' + number]).catch(() => {})
+      }
     }
     for (const record of listReturns(this.handoff)) {
       if (record.repo.toLowerCase() !== repo.toLowerCase() || open.some(pull => pull.number === record.number)) continue

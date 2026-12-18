@@ -522,9 +522,7 @@ export class Delivery {
           return await this.shelve({ kind: 'returned', stage: 'merge', detail: `评估时发现 PR 与 ${base} 有合并冲突，请解决后推送：${String(error.message).slice(0, 400)}` })
         }
         if (reviewed) return await this.shelve(reviewed)
-        if (config.evaluate && (await this.json('pulls/' + this.job.number) as { head: { sha: string } }).head.sha !== head) {
-          return await this.shelve({ kind: 'returned', stage: 'evaluation', detail: 'PR head 在评估期间发生变化，本轮结果不适用于新提交，请重新触发交付。' })
-        }
+        if (config.evaluate) head = (await this.json('pulls/' + this.job.number) as { head: { sha: string } }).head.sha
       }
       const confirmed = await this.confirm(head)
       if (confirmed) return confirmed
@@ -551,11 +549,10 @@ export class Delivery {
 
   private async evaluate(head: string, base: string, config: DeliveryConfig, goal: string, branch: string, canRetain: boolean): Promise<Delivered | undefined> {
     const settings = config.evaluate!
-    if (await this.status(head, REVIEW_STATUS) === 'success') return undefined
     const marker = '<!-- bruma:evaluation -->'
     const evalRef = 'refs/bruma/eval/' + this.job.number
     const saved = await this.loadEvaluationRef(evalRef, head, settings.dir)
-    if (saved) return await this.evaluateSaved(head, base, goal, branch, canRetain, evalRef, saved)
+    if (saved) return await this.evaluateSaved(head, base, goal, branch, canRetain, evalRef, saved.evaluation, saved.baseCommit)
     if (!this.io.judge) {
       throw new DeliveryError('Evaluator is enabled but no evaluation model is available')
     }
@@ -570,20 +567,19 @@ export class Delivery {
     return await this.evaluateResults(head, base, branch, canRetain, evalRef, evaluation, settings)
   }
 
-  private async evaluateSaved(head: string, base: string, goal: string, branch: string, canRetain: boolean, evalRef: string, evaluation: Evaluation): Promise<Delivered | undefined> {
+  private async evaluateSaved(head: string, base: string, goal: string, branch: string, canRetain: boolean, evalRef: string, evaluation: Evaluation, savedBaseCommit?: string): Promise<Delivered | undefined> {
     const config = (await findDelivery(path => this.file(path, base)))?.config
     if (!config?.evaluate) throw new DeliveryError('Saved evaluator ref exists but evaluator config is missing')
-    return await this.evaluateResults(head, base, branch, canRetain, evalRef, evaluation, config.evaluate, false)
+    return await this.evaluateResults(head, base, branch, canRetain, evalRef, evaluation, config.evaluate, false, savedBaseCommit)
   }
 
-  private async evaluateResults(head: string, base: string, branch: string, canRetain: boolean, evalRef: string, evaluation: Evaluation, settings: NonNullable<DeliveryConfig['evaluate']>, fresh = true): Promise<Delivered | undefined> {
+  private async evaluateResults(head: string, base: string, branch: string, canRetain: boolean, evalRef: string, evaluation: Evaluation, settings: NonNullable<DeliveryConfig['evaluate']>, fresh = true, savedBaseCommit?: string): Promise<Delivered | undefined> {
     await this.io.progress('交付中：独立评估')
     await this.recordCounterexamples()
     await this.io.git(['-C', this.job.local, 'fetch', '-q', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base])
     const baseCommit = (await this.io.git(['-C', this.job.local, 'rev-parse', 'refs/remotes/origin/' + base])).trim()
     let baseline = (await this.runEvaluation(baseCommit, baseCommit, settings, evaluation)).map(item => ({ ...item, id: 'baseline:' + item.id }))
-    if (fresh) await this.saveEvaluationRef(evalRef, head, base, evaluation)
-    if (await this.status(head, REVIEW_STATUS) === 'success') return undefined
+    if (fresh) await this.saveEvaluationRef(evalRef, head, base, evaluation, baseCommit)
     const approvals = await this.io.approvals?.() ?? []
     const baseStillCurrent = async () => {
       const remote = (await this.io.git(['-C', this.job.local, 'ls-remote', 'origin', 'refs/heads/' + base])).trim().split(/\s+/)[0]
@@ -606,23 +602,29 @@ export class Delivery {
     }
     const invalidTests = new Map<string, Approval>()
     for (const decision of orderedDecisions) {
-      if (decision.decision === 'invalid' || decision.decision === 'counterexample') invalidTests.set(decision.testId ?? '', decision)
+      if (decision.head === head && (decision.decision === 'invalid' || decision.decision === 'counterexample')) invalidTests.set(decision.testId ?? '', decision)
     }
     if (fresh && orderedDecisions.some(item => item.decision)) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation-dispute -->\n' + JSON.stringify({ head, evalRef, tests: orderedDecisions }))
-    const previousResults = await this.previousEvaluationResults(head, evaluation.cases, !fresh)
+    const previousResults = savedBaseCommit === baseCommit ? await this.previousEvaluationResults(head, evaluation.cases, !fresh) : new Map<string, string>()
     const historicalFailures = await this.failedEvaluationCases(evaluation.cases)
     const hasPreviousEvaluation = previousResults.size > 0
     const toRun = evaluation.cases.filter(item => previousResults.get(this.evaluatorStatus(item)) !== 'success' && !invalidTests.has(item.file + '::' + item.name))
     let ranResults = hasPreviousEvaluation && toRun.length === 0 ? [] : await this.runMergedEvaluation(baseCommit, head, settings, evaluation, hasPreviousEvaluation ? toRun : undefined)
-    if (fresh) {
+    {
       const invalid = [...baseline, ...ranResults].filter(item => item.state === 'invalid')
       if (invalid.length && this.io.judge) {
+        let repaired: Evaluation | undefined
         try {
           const repairFiles = new Set(invalid.map(item => item.file))
           const pull = await this.json('pulls/' + this.job.number) as { body?: string }
           const repairInput: EvaluationInput = { goal: this.job.goal ?? pull.body ?? '', diff: '', description: this.job.description ?? '', paths: [], dir: settings.dir, examples: [], pr: this.job.number,
             repair: invalid.map(item => `${item.file} :: ${item.name} (${item.kind})\nScenario: ${item.scenario}\nExpected: ${item.expect}\nExecution error: ${item.detail}\nOriginal test:\n${evaluation.files.find(file => file.path === item.file)?.content ?? ''}`).join('\n\n') }
-          const repaired = parseEvaluatorReply(await this.io.judge(repairInput), settings.dir, this.job.number)
+          repaired = parseEvaluatorReply(await this.io.judge(repairInput), settings.dir, this.job.number)
+        } catch (error) {
+          this.io.log('评估测试修复模型调用失败：' + String(error))
+        }
+        if (repaired) {
+          const repairFiles = new Set(invalid.map(item => item.file))
           const replacement = repaired.files.filter(file => repairFiles.has(file.path))
           const originalCases = evaluation.cases.filter(item => repairFiles.has(item.file))
           const repairedCases = repaired.cases.filter(item => repairFiles.has(item.file))
@@ -632,14 +634,16 @@ export class Delivery {
           if (complete) {
             const repairedFiles = new Map(replacement.map(file => [file.path, file.content]))
             evaluation = { ...evaluation, files: evaluation.files.map(file => repairedFiles.has(file.path) ? { ...file, content: repairedFiles.get(file.path)! } : file) }
-            baseline = (await this.runEvaluation(baseCommit, baseCommit, settings, evaluation)).map(item => ({ ...item, id: 'baseline:' + item.id }))
-            ranResults = await this.runMergedEvaluation(baseCommit, head, settings, evaluation)
+            const repairedBaseline = (await this.runEvaluation(baseCommit, baseCommit, settings, evaluation)).map(item => ({ ...item, id: 'baseline:' + item.id }))
+            const repairedResults = await this.runMergedEvaluation(baseCommit, head, settings, evaluation)
+            if (repairedBaseline.every(item => item.state !== 'invalid') && repairedResults.every(item => item.state !== 'invalid')) {
+              baseline = repairedBaseline
+              ranResults = repairedResults
+            } else this.io.log('评估测试修复后仍不可运行，保留原结果并阻断交付')
           }
-        } catch (error) {
-          this.io.log('评估测试修复调用失败，按不可运行测试丢弃并提示：' + String(error))
         }
       }
-      await this.saveEvaluationRef(evalRef, head, base, evaluation)
+      if (fresh || invalid.length) await this.saveEvaluationRef(evalRef, head, base, evaluation, baseCommit)
     }
     const ranIds = new Set(ranResults.map(item => item.id))
     const unresolved = evaluation.cases.filter(item => !ranIds.has(item.file + '::' + item.name) && !previousResults.has(this.evaluatorStatus(item)) && !invalidTests.has(item.file + '::' + item.name))
@@ -651,7 +655,7 @@ export class Delivery {
       return ran ?? { ...item, id, state: previous === 'success' ? 'passed' : 'failed', detail: previous === 'success' ? '上次评估已通过，本轮只重跑失败项' : '上次评估失败，本轮只重跑失败项' }
     })) : ranResults
     const active = prResults.map(result => {
-      const decision = orderedDecisions.find(item => item.head === head && item.testId === result.id && (item.decision === 'invalid' || item.decision === 'counterexample'))
+      const decision = orderedDecisions.find(item => item.testId === result.id && (item.decision === 'invalid' || item.decision === 'counterexample'))
       return decision
         ? { ...result, state: 'invalid', detail: decision.rationale ?? 'haze 已判定测试无效' }
         : result
@@ -666,6 +670,7 @@ export class Delivery {
     if (!(await baseStillCurrent())) throw new DeliveryError('Base branch changed while evaluator tests were running')
     const info = active.filter(result => result.state === 'failed' && !blockers.includes(result))
     const invalid = active.filter(result => result.state === 'invalid')
+    if (active.length > 0 && active.every(result => result.state === 'invalid') && !invalid.some(result => orderedDecisions.some(decision => decision.testId === result.id && decision.decision === 'counterexample'))) throw new DeliveryError('No evaluator case produced a valid JUnit result ' + active.map(result => result.id + ':' + result.detail).join('; '))
     const upheld = active.filter(result => result.state === 'failed' && orderedDecisions.some(decision => decision.testId === result.id && decision.decision === 'uphold' && decision.head === head))
     const report = [...blockers.map(item => '阻断 ' + item.kind + ' ' + item.id + ': ' + item.detail),
       ...upheld.map(item => '你已裁定维持该测试，仍需修复 ' + item.id + ': ' + item.detail),
@@ -674,21 +679,22 @@ export class Delivery {
     if (fresh) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation -->\n' + JSON.stringify({ ref: evalRef, head }))
     if (report.length) await this.api('issues/' + this.job.number + '/comments', '-X', 'POST', '-f', 'body=<!-- bruma:evaluation-report -->\n' + JSON.stringify({ ref: evalRef, head, report }))
     if (pendingDisputes.length) {
-      const tests = pendingDisputes.flatMap(dispute => {
+      const disputeHead = pendingDisputes[0]!.head
+      const headDisputes = pendingDisputes.filter(item => item.head === disputeHead)
+      const tests = headDisputes.flatMap(dispute => {
         const item = evaluation.cases.find(test => test.file + '::' + test.name === dispute.testId)
         const result = active.find(test => test.id === dispute.testId)
         return item && result ? [{ testId: dispute.testId, kind: item.kind, scenario: item.scenario, expect: item.expect, failure: result.detail }] : []
       })
       if (!this.io.requestApproval) throw new DeliveryError('Evaluator dispute transport is not configured')
-      const disputeHead = pendingDisputes[0]!.head
-      await this.io.requestApproval({ reason: 'evaluator-dispute', head: disputeHead, evalRef, tests, evidence: pendingDisputes.map(item => `${item.testId}\n${item.evidence}`).join('\n\n') }, '作者对评估失败提出争议，附证据如下。请逐项裁定测试无效、记录为反例或维持失败。')
+      await this.io.requestApproval({ reason: 'evaluator-dispute', head: disputeHead, evalRef, tests, evidence: headDisputes.map(item => `${item.testId}\n${item.evidence}`).join('\n\n') }, '作者对评估失败提出争议，附证据如下。请逐项裁定测试无效、记录为反例或维持失败。')
       return { kind: 'unavailable', detail: '作者已提交争议证据，等待 haze 逐项裁定。' }
     }
     const casesByFile = new Map<string, typeof evaluation.cases>()
     for (const item of evaluation.cases) casesByFile.set(item.file, [...casesByFile.get(item.file) ?? [], item])
     const retain = [...casesByFile].filter(([path, cases]) => canRetain && cases.some(item => fixedAfterFailure.has(item.file + '::' + item.name) && active.find(result => result.id === item.file + '::' + item.name)?.state === 'passed' && !(item.kind === 'acceptance' && baseline.find(result => result.id === 'baseline:' + item.file + '::' + item.name)?.state === 'passed')))
       .map(([path]) => evaluation.files.find(item => item.path === path)).filter((file): file is NonNullable<typeof file> => !!file)
-    if (pendingDisputes.length === 0 && retain.length) await this.retainEvaluatorTests(retain, head, branch)
+    if (pendingDisputes.length === 0 && retain.length) head = await this.retainEvaluatorTests(retain, head, branch)
     if (blockers.length || upheld.length) {
       for (const result of active) if (result.state === 'passed' && ranIds.has(result.id)) await this.setStatus(head, this.evaluatorStatus(result), 'success', result.detail || '评估测试通过')
       await this.setStatus(head, REVIEW_STATUS, 'failure', '独立评估有失败')
@@ -697,8 +703,6 @@ export class Delivery {
       if (orderedDecisions.some(item => item.decision)) return { kind: 'returned', stage: 'evaluation', detail: '争议裁决维持以下测试失败，修复代码后推送新提交：\n' + [...new Set([...blockers, ...upheld])].map(item => item.id + ': ' + item.detail).join('\n') }
       return { kind: 'returned', stage: 'evaluation', detail: '独立评估失败。修复代码后推送新提交，或用 bruma dispute 提交逐项争议及证据：\n' + blockers.map(item => item.id + ': ' + item.detail).join('\n') }
     }
-    const changedResults = active.filter(result => !previousResults.has(this.evaluatorStatus(result)) || ranIds.has(result.id))
-    if (!changedResults.length && !orderedDecisions.some(item => item.decision === 'invalid' || item.decision === 'counterexample')) throw new DeliveryError('No evaluator case has a verified result')
     for (const result of active) if (ranIds.has(result.id) || result.state === 'passed') {
       const blocks = blockers.some(item => item.id === result.id)
       await this.setStatus(head, this.evaluatorStatus(result), blocks ? 'failure' : 'success', result.detail || '评估测试通过')
@@ -711,11 +715,11 @@ export class Delivery {
     return undefined
   }
 
-  private async saveEvaluationRef(ref: string, head: string, base: string, evaluation: Evaluation): Promise<void> {
+  private async saveEvaluationRef(ref: string, head: string, base: string, evaluation: Evaluation, baseCommit: string): Promise<void> {
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     const metadata = join(directory, '.bruma-evaluation.json')
     mkdirSync(join(metadata, '..'), { recursive: true })
-    writeFileSync(metadata, JSON.stringify({ head, base, evaluation }))
+    writeFileSync(metadata, JSON.stringify({ head, base, baseCommit, evaluation }))
     for (const file of evaluation.files) {
       const target = join(directory, file.path)
       mkdirSync(join(target, '..'), { recursive: true })
@@ -728,7 +732,7 @@ export class Delivery {
     await this.io.git(['-C', directory, 'push', '--force', 'origin', 'HEAD:' + ref])
   }
 
-  private async loadEvaluationRef(ref: string, head: string, dir: string): Promise<Evaluation | undefined> {
+  private async loadEvaluationRef(ref: string, head: string, dir: string): Promise<{ evaluation: Evaluation; baseCommit?: string } | undefined> {
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     try { await this.io.git(['-C', directory, 'fetch', 'origin', ref]) } catch (error) {
       if (/couldn.t find remote ref|not our ref|404/i.test(String(error))) return
@@ -739,16 +743,17 @@ export class Delivery {
       throw error
     })
     if (!result) return undefined
-    const saved = JSON.parse(result) as { head: string; base: string; evaluation: Evaluation }
+    const saved = JSON.parse(result) as { head: string; base: string; baseCommit?: string; evaluation: Evaluation }
     const parent = (await this.io.git(['-C', directory, 'rev-parse', 'FETCH_HEAD^'])).trim()
     const ancestry = await this.io.git(['-C', directory, 'merge-base', '--is-ancestor', saved.head, parent]).then(() => true, () => false)
     const ancestor = await this.io.git(['-C', directory, 'merge-base', '--is-ancestor', saved.head, head]).then(() => true, () => false)
     if (saved.head !== parent || !ancestry || !ancestor) return undefined
     if (!Array.isArray(saved.evaluation?.files) || !Array.isArray(saved.evaluation?.cases) || !Array.isArray(saved.evaluation?.gaps)) throw new DeliveryError('Saved evaluator ref has invalid evaluation data')
     for (const item of saved.evaluation.files) {
-      if (typeof item.path !== 'string' || typeof item.content !== 'string' || item.path.startsWith('/') || item.path.includes('\\') || item.path.split('/').some(part => !part || part === '.' || part === '..') || !item.path.startsWith(dir + '/')) throw new DeliveryError('Saved evaluator ref contains an invalid test file path')
+      const normalized = typeof item.path === 'string' ? item.path.replace(/\\/g, '/').replace(/^\.\//, '') : ''
+      if (typeof item.path !== 'string' || typeof item.content !== 'string' || normalized.startsWith('/') || normalized.split('/').some(part => !part || part === '..') || !normalized.startsWith(dir.replace(/^\.\//, '') + '/')) throw new DeliveryError('Saved evaluator ref contains an invalid test file path')
     }
-    return saved.evaluation
+    return { ...saved, evaluation: { ...saved.evaluation, files: saved.evaluation.files.map(file => ({ ...file, path: file.path.replace(/\\/g, '/').replace(/^\.\//, '') })), cases: saved.evaluation.cases.map(item => ({ ...item, file: item.file.replace(/\\/g, '/').replace(/^\.\//, '') })) } }
   }
 
   private async deleteEvaluationRef(): Promise<void> {
@@ -813,7 +818,7 @@ export class Delivery {
     return statuses
   }
 
-  private async retainEvaluatorTests(files: Evaluation['files'], head: string, branch: string): Promise<void> {
+  private async retainEvaluatorTests(files: Evaluation['files'], head: string, branch: string): Promise<string> {
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     await this.io.git(['-C', directory, 'checkout', '--detach', '--force', head])
     for (const file of files) {
@@ -823,9 +828,10 @@ export class Delivery {
     }
     await this.io.git(['-C', directory, 'add', '--', ...files.map(file => file.path)])
     const changed = await this.io.git(['-C', directory, 'diff', '--cached', '--quiet']).then(() => false, () => true)
-    if (!changed) return
+    if (!changed) return head
     await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit', '-q', '-m', 'test: retain verified evaluator regression'])
     await this.io.git(['-C', directory, 'push', 'origin', 'HEAD:refs/heads/' + branch])
+    return (await this.io.git(['-C', directory, 'rev-parse', 'HEAD'])).trim() || head
   }
 
   async applyApproval(approval: Approval): Promise<void> {
@@ -913,16 +919,22 @@ export class Delivery {
       const fileName = item.file.split('/').at(-1)!.replace(/\.spec\.[^.]+$/, '').replace(/\.[^.]+$/, '')
       const fileMatches = nameMatches.filter(result => {
         if (result.name === item.name) return true
-        const classname = result.name.slice(0, -('::' + item.name).length).replace(/\.[^.]+$/, '')
-        return classname === fileName || classname.endsWith('/' + fileName) || classname.endsWith('.' + fileName)
+        const classname = result.name.slice(0, -('::' + item.name).length).replace(/\\/g, '/')
+        const filePath = item.file.replace(/\\/g, '/')
+        const fileStem = filePath.replace(/\.[^.]+$/, '')
+        const testStem = fileStem.replace(/\.spec$/, '')
+        const dotted = classname.replace(/\./g, '/')
+        return [classname, dotted].some(candidate => candidate === filePath || candidate === fileStem || candidate === testStem || candidate.endsWith('/' + fileName) || candidate.endsWith('.' + fileName))
       })
-      const found = fileMatches.length === 1 ? fileMatches[0] : undefined
+      const found = fileMatches.length === 1 ? fileMatches[0] : nameMatches.length === 1 ? nameMatches[0] : undefined
       const detail = found?.detail ?? (fileMatches.length > 1 ? 'JUnit 中有多个同名测试' : 'JUnit 中找不到此测试')
       return { ...item, id: item.file + '::' + item.name, state: found?.state ?? 'invalid', detail }
     })
   }
 
   private async runMergedEvaluation(base: string, head: string, settings: NonNullable<DeliveryConfig['evaluate']>, evaluation: Evaluation, subset?: Evaluation['cases']): Promise<(Evaluation['cases'][number] & { id: string; state: string; detail: string })[]> {
+    const current = await this.json('pulls/' + this.job.number) as { head: { sha: string } }
+    if (current.head.sha !== head) throw new DeliveryError('PR head changed before evaluator merge')
     await this.io.git(['-C', this.job.local, 'fetch', '-q', 'origin', 'refs/pull/' + this.job.number + '/head:refs/bruma/pr/' + this.job.number])
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     const prCommit = (await this.io.git(['-C', directory, 'rev-parse', 'refs/bruma/pr/' + this.job.number])).trim()

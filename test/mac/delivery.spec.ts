@@ -37,7 +37,8 @@ function setup() {
         evaluationRuns++
         mkdirSync(options.cwd, { recursive: true })
         const artifact = join(options.cwd, 'eval.xml')
-        writeFileSync(artifact, answers.junit.includes('unexpected allow') && evaluationRuns === 1 ? '<testsuite><testcase classname="test_pr7_login" name="login"/></testsuite>' : answers.junit)
+        const repairedJUnit = answers.junit.includes('import failed') && evaluationRuns > 2 ? '<testsuite><testcase classname="tests.eval" name="ping"/></testsuite>' : answers.junit
+        writeFileSync(artifact, answers.junit.includes('unexpected allow') && evaluationRuns === 1 ? '<testsuite><testcase classname="test_pr7_login" name="login"/></testsuite>' : repairedJUnit)
         return { code: 0, output: '产物 ' + artifact }
       }
       return answers.check
@@ -785,6 +786,7 @@ describe('评估结果恢复', () => {
     t.github.state.refs.set('refs/bruma/eval/7', JSON.stringify({ head: 'head1', base: 'main', evaluation: { files: [{ path: 'tests/eval/test_pr7_ping.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_ping.spec.ts', name: 'ping', kind: 'acceptance', scenario: 'GET /ping', expect: '200' }], gaps: [] } }))
     const saved = { files: [{ path: 'tests/eval/test_pr7_ping.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_ping.spec.ts', name: 'ping', kind: 'acceptance', scenario: 'GET /ping', expect: '200' }], gaps: [] }
     t.github.state.refs.set('refs/bruma/eval/7', JSON.stringify({ head: 'head1', base: 'main', evaluation: saved }))
+    t.answers.junit = '<testsuite><testcase classname="tests.eval.test_pr7_ping" name="ping"/></testsuite>'
     const result = await t.delivery('xhigh', { eval: true, judge: async () => JSON.stringify(saved) }).run()
     expect(result).toMatchObject({ kind: 'live' })
     expect(t.git.some(args => args.some(arg => arg.includes('refs/bruma/eval/7')))).toBe(true)
@@ -801,6 +803,7 @@ describe('评估结果恢复', () => {
     t.answers.numstat = '1\t0\tsrc/auth/login.ts\0'
     const requests: any[] = []
     const saved = { files: [{ path: 'tests/eval/test_pr7_login.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr7_login.spec.ts', name: 'login', kind: 'suspect', scenario: 'expired login', expect: 'denied' }], gaps: [] }
+    t.answers.junit = '<testsuite><testcase classname="tests.eval.test_pr7_login" name="login"/></testsuite>'
     t.github.state.refs.set('refs/bruma/eval/7', JSON.stringify({ head: 'head1', base: 'main', evaluation: saved }))
     const result = await t.delivery('xhigh', { eval: true, judge: async () => JSON.stringify(saved), confirmPaths: ['src/auth/**'], requestApproval: async request => { requests.push(request) } }).run()
     expect(result).toMatchObject({ kind: 'unavailable', detail: expect.stringContaining('高风险') })

@@ -53,6 +53,23 @@ describe('independent evaluator', () => {
     expect(result).toContain('login')
   })
 
+  it('merges usable tests from every configured model', async () => {
+    const config = { baseUrl: 'https://model.invalid', models: [{ model: 'one', apiKey: 'a' }, { model: 'two', apiKey: 'b' }] }
+    const requested: string[] = []
+    const judge = modelJudge(config, async (_url, init) => {
+      const model = JSON.parse(String(init?.body)).model
+      requested.push(model)
+      const name = model === 'one' ? 'login' : 'logout'
+      const path = 'tests/eval/test_pr19_' + name + '.spec.ts'
+      const content = JSON.stringify({ files: [{ path, content: 'test(1)' }], cases: [{ file: path, name, kind: 'acceptance', scenario: name, expect: 'ok' }], gaps: [] })
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
+    })
+    const result = await judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 })
+    expect(requested).toEqual(['one', 'two'])
+    expect(result).toContain('login')
+    expect(result).toContain('logout')
+  })
+
   it('passes models through the production executor settings parser', () => {
     const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }] })
     expect(evaluationModels(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent').models)

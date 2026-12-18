@@ -222,10 +222,21 @@ async function runLocal({ root, config, name, steps, commit, version, options })
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
     const artifacts = []
     {
-      for (const entry of readdirSync(join(work, 'out'), { withFileTypes: true }).filter(item => item.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
-        const path = join(runDir, entry.name)
-        copyFileSync(join(work, 'out', entry.name), path)
-        artifacts.push({ name: entry.name, sha256: await sha256(path), bytes: statSync(path).size, path })
+      const artifactFiles = []
+      const walk = dir => {
+        for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const path = join(dir, entry.name)
+          if (entry.isDirectory()) walk(path)
+          else if (entry.isFile()) artifactFiles.push(path)
+        }
+      }
+      walk(join(work, 'out'))
+      for (const source of artifactFiles) {
+        const name = source.slice(join(work, 'out').length + 1)
+        const path = join(runDir, name)
+        mkdirSync(join(path, '..'), { recursive: true })
+        copyFileSync(source, path)
+        artifacts.push({ name, sha256: await sha256(path), bytes: statSync(path).size, path })
       }
     }
     return finish({ project: name, box: LOCAL, commit, version, stages: [...new Set(options.stages)], ...summary, artifacts, log, startedAt, finishedAt: new Date().toISOString() }, runDir, options.verbose)

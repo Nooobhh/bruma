@@ -23,6 +23,7 @@ export function evaluationModels(settings: unknown, env: Record<string, string |
 export function modelJudge(config: ReturnType<typeof evaluationModels>, send: typeof fetch = fetch): Judge {
   return async input => {
     const errors: string[] = []
+    const outputs: string[] = []
     for (const model of config.models) {
       try {
         const response = await send(config.baseUrl + '/v1/chat/completions', {
@@ -38,10 +39,14 @@ export function modelJudge(config: ReturnType<typeof evaluationModels>, send: ty
         try { evaluation = parseEvaluatorReply(content, input.dir, input.pr) }
         catch { throw new Error('Unusable evaluator response') }
         if (!evaluation.files.length || !evaluation.cases.length) throw new Error('No usable evaluator tests')
-        return content
+        outputs.push(content)
       } catch (error) { errors.push(model.model + ': ' + (error instanceof Error ? error.message : error)) }
     }
-    throw new Error('All evaluation models failed: ' + errors.join('; '))
+    if (!outputs.length) throw new Error('All evaluation models failed: ' + errors.join('; '))
+    const merged = outputs.map(content => parseEvaluatorReply(content, input.dir, input.pr))
+    const files = new Map(merged.flatMap(item => item.files.map(file => [file.path, file] as const)))
+    const cases = new Map(merged.flatMap(item => item.cases.map(test => [test.file + '::' + test.name, test] as const)))
+    return JSON.stringify({ files: [...files.values()], cases: [...cases.values()], gaps: [...new Set(merged.flatMap(item => item.gaps))] })
   }
 }
 

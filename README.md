@@ -1,3 +1,4 @@
+<p align="center"><img src="mac/app/frontend/bruma.svg" width="96" alt=""></p>
 <h1 align="center">bruma</h1>
 <p align="center"><b>A personal agent hub: it takes requests and alerts, sends the work to coding agents, ships what they finish, and only asks you when a decision is yours.</b></p>
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="docs/hub.md">Docs</a> · <a href="https://github.com/Nooobhh/bruma/releases">Releases</a> · English · <a href="README.zh-CN.md">简体中文</a></p>
@@ -15,7 +16,7 @@ It is built for one person and one Mac plus a small server. It is not a hosted s
 
 ## Quick start
 
-**1 · Install.** Node 22.18 or later.
+**1 · Install.** Use Node 22.18 or later. Building Bruma.app also requires Go 1.26 or later and the Xcode Command Line Tools.
 
 ```bash
 npm install
@@ -44,6 +45,15 @@ bruma hooks install    # guard, progress sync and doc review hooks for Claude Co
 `bruma --help` lists every command.
 
 ## Mac menu bar and dashboard
+
+To install or update Bruma.app from a specific checkout, run these commands at its root. This selects the code in that directory even if the `bruma` command on your PATH points to an older release.
+
+```bash
+node bin/bruma.mjs app install
+node bin/bruma.mjs health
+```
+
+The installer puts the app in `~/Applications/Bruma.app` and starts it at login. Keep the checkout in place because the worker loads its code from there. A first install defaults to standalone mode. Upgrades keep the existing mode and SSH tunnel settings. To switch modes, let active tasks finish and follow the [Mac setup guide](docs/operations.md).
 
 Click Bruma’s flock icon in the menu bar to see worker status, project and task counts, and up to four tasks that put items needing attention first. Choose **打开 Bruma** to open the dashboard. Closing the window keeps the worker running. Right-click the icon to open logs or quit.
 

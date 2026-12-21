@@ -1,3 +1,4 @@
+<p align="center"><img src="mac/app/frontend/bruma.svg" width="96" alt=""></p>
 <h1 align="center">bruma</h1>
 <p align="center"><b>个人 Agent 中台：接需求和告警，把活派给 coding agent，把做完的交付上线，只在需要你拍板时找你。</b></p>
 <p align="center"><a href="#快速开始">快速开始</a> · <a href="docs/hub.md">文档</a> · <a href="https://github.com/Nooobhh/bruma/releases">版本</a> · <a href="README.md">English</a> · 简体中文</p>
@@ -15,7 +16,7 @@
 
 ## 快速开始
 
-**1 · 安装。** 需要 Node 22.18 以上。
+**1 · 安装。** 需要 Node 22.18 或更高版本。构建 Bruma.app 还需要 Go 1.26 或更高版本和 Xcode 命令行工具。
 
 ```bash
 npm install
@@ -44,6 +45,15 @@ bruma hooks install    # 给 Claude Code、Codex、Alma 挂上拦截、进度同
 全部命令见 `bruma --help`。
 
 ## Mac 菜单栏和主窗口
+
+在仓库根目录运行下面两条命令，即可用当前目录的源码安装或升级 Bruma.app，并检查运行状态。即使系统里的 `bruma` 命令指向旧版，这样也能装上当前版本。
+
+```bash
+node bin/bruma.mjs app install
+node bin/bruma.mjs health
+```
+
+应用装到 `~/Applications/Bruma.app`，登录时自动启动。执行方从这份仓库加载代码，请保留该目录。首次安装默认独立运行，升级沿用原有模式和 SSH 通道设置。切换模式前，等手上的任务完成，再按 [Mac 安装说明](docs/operations.md) 操作。
 
 点菜单栏的 Bruma 雁群图标，查看执行方状态、项目数和任务数。面板优先展示待处理的任务，最多列出四条。点「打开 Bruma」进入主窗口，关窗后执行方继续运行。右键点图标可以打开日志或退出。
 

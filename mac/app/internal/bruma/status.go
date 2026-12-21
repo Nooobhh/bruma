@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -69,4 +71,69 @@ func Judge(health *Health, err error, worker, host string) Status {
 		}
 	}
 	return Status{Level: Waiting, Text: "执行方没连上中台", Hub: health.Version}
+}
+
+// Probe 独立模式只认自己守护的那个进程，不问中台。扫描暂停时亮黄灯。
+func Probe(path string, settings Settings, children []*Child) (Status, string) {
+	short := func(version string) string {
+		if len(version) > 7 {
+			return version[:7]
+		}
+		return version
+	}
+	if settings.Mode == "standalone" {
+		var h struct {
+			PID, Parent                                       int
+			Instance, Generation, Repo, Worker, Host, Version string
+			Heartbeat                                         int64
+			Scan                                              struct {
+				Status, Error string
+				Registered    int
+			}
+			CICD struct {
+				Reason   string
+				Runnable bool
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "worker-health.json"))
+		if err != nil || json.Unmarshal(raw, &h) != nil || h.Scan.Status == "" || h.CICD.Reason == "" || h.PID <= 0 || len(children) != 1 || children[0].PID() != h.PID || h.Parent != os.Getpid() ||
+			h.Instance == "" || h.Generation == "" || h.Worker != settings.Worker || h.Host != settings.Host || h.Repo != settings.Repo {
+			return Status{Level: Down, Text: "本机执行方失联"}, "没有当前进程的心跳"
+		}
+		if age := time.Since(time.UnixMilli(h.Heartbeat)); age < 0 || age > 15*time.Second {
+			return Status{Level: Down, Text: "本机执行方失联"}, "心跳过期"
+		}
+		line := fmt.Sprintf("PID %d · 版本 %s", h.PID, short(h.Version))
+		summary := "正在发现项目"
+		if h.Scan.Status == "ready" {
+			summary = fmt.Sprintf("已登记 %d 个项目", h.Scan.Registered)
+		} else if h.Scan.Status == "error" {
+			summary = "项目发现异常"
+			line += " · " + h.Scan.Error
+		}
+		level := Waiting
+		if h.CICD.Runnable && h.Scan.Status == "ready" {
+			level = Up
+		}
+		return Status{Level: level, Text: "本机执行方在线，" + summary, Executor: h.Version}, line + " · " + h.CICD.Reason
+	}
+	health, err := Fetch(context.Background(), settings.Hub)
+	status := Judge(health, err, settings.Worker, settings.Host)
+	line := ""
+	switch status.Level {
+	case Up:
+		line = fmt.Sprintf("%s@%s · 版本 %s", settings.Worker, settings.Host, short(status.Executor))
+	case Waiting:
+		line = fmt.Sprintf("中台 %s 在线，%s@%s 还没连上", short(status.Hub), settings.Worker, settings.Host)
+	case Down:
+		for _, child := range children {
+			if child.Name == "通道" && !child.Running() {
+				line = "通道断了，正在重连"
+			}
+		}
+		if line == "" {
+			line = fmt.Sprintf("%s 没回话", settings.Hub)
+		}
+	}
+	return status, line
 }

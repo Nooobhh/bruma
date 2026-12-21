@@ -43,6 +43,15 @@ export function infoPlist() {
   <key>LSUIElement</key><true/>`)
 }
 
+/** 只有中台模式的两版构建（6daaa85、9134841）还不会写启动记录。必须核对这个 PID 映射的就是装在这里的程序。 */
+export function legacyHub(pid, bundle, installed, spawnSync) {
+  if (!['907aa93dc893a00893818a73e76f5ae26c932e56f10212f1bcba331982032c18',
+    'aa8974cc6624f6f2321364d3e357feaecdebd4f9802d5f5a92b02e3f470d4138'].includes(installed)) return false
+  const exe = join(bundle, 'Contents', 'MacOS', 'Bruma')
+  const result = spawnSync('/usr/sbin/lsof', ['-nP', '-a', '-p', pid, '-d', 'txt', '-Fp', exe], { encoding: 'utf8', timeout: 3000 })
+  return result.status === 0 && result.stdout.split('\n').includes(`p${pid}`)
+}
+
 /** mac/app 源码连同构建参数、Info.plist 的指纹，记在装好的 Bruma.app 里：没变就不重新构建，Bruma.app 也不重起。 */
 export function stamp(dir) {
   const hash = createHash('sha256').update(JSON.stringify([BUILD_ARGS, BUILD_ENV, infoPlist()]))

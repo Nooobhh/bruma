@@ -86,7 +86,11 @@ esac`)
   const calls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []
   const reset = () => { rmSync(log, { force: true }); rmSync(hup, { force: true }); state.requests.length = 0 }
   const running = []
-  const run = () => { const menubar = fakeApp(hup); running.push(menubar); writeFileSync(pidFile, String(menubar.pid)); return menubar }
+  const run = () => {
+    const menubar = fakeApp(hup); running.push(menubar); writeFileSync(pidFile, String(menubar.pid))
+    writeFileSync(join(share, 'app-mode.json'), JSON.stringify({ pid: menubar.pid, mode: 'hub' }))
+    return menubar
+  }
   try {
     // 头一次（app remove 过、设置还在）：设置沿用上次装的，代码换成这份；构建、自检、写 LaunchAgent、交给 launchd 起
     writeFileSync(join(share, 'executor.json'), JSON.stringify({ repo: '/old', hub: server.url, worker: 'mac-1', host: 'mac', workRoot: '/w', log: '/l' }))

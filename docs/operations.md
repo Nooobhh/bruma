@@ -24,6 +24,68 @@
 
 ## Mac 上的执行方：Bruma.app
 
+首次 `bruma app install` 默认 `--mode standalone`。只守护本机执行方，不启通道、不接工单、不调用 Alma。菜单绿灯表示在线且 CI/CD 调度可用，黄灯表示总闸关闭、扫描中或发现异常，红灯表示失联。`bruma health` 读 `executor.json` 旁的 `worker-health.json`：进程 PID、实例、加载批次、版本、心跳、最近一次本机发现的时间、登记数和错误。每 5 秒写一次，超过 15 秒或进程已退出就不算在线。
+
+旧安装（只有 `hub`、没有 `mode`）仍用中台。安装时按 launchd 的 PID 核对应用启动时写下的 `app-mode.json`，不靠磁盘设置猜运行模式。没有记录的旧版仅在设置不变、构建指纹属于已知的纯中台版本，且 `lsof` 确认该 PID 运行的正是这份程序时，才原地升级并按中台模式验收。核实不了就不发重载信号，也不向中台探活。要切换模式或无法核实时，先确认没有在途任务，运行 `bruma app remove`，再 `bruma app install --mode standalone` 或 `bruma app install --mode hub`，不要热改设置。
+
+独立安装只更新已经存在的 hook 脚本，不替你挂新 hook。已加载旧脚本的后台进程不受文件替换影响；从旧版切换前要等它们退出。新版补发每批发送前都核对模式；已发出的请求不能撤回，成功确认的批次照常清理，未发的留在本机。要安装或整理挂载再运行 `bruma hooks install`；独立模式只保留本机交接和检查，不挂 Alma、不自动唤醒、不上传进度或补发旧记录。公开仓库推送保护仍会在装 hook 时查 GitHub。
+
+**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查。`bruma project list` 立即重查，`--json` 同时给出最近的进程心跳。只认 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库，不进入 `exclude` 目录。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本冲突时先排除多余的。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
+
+```sh
+bruma project register --description "一句话说明项目"  # 在仓库或其 worktree 内运行，也可以显式给目录
+bruma project unregister                              # 改名为 project.yml.disabled
+bruma project register                                # 校验后原样恢复
+bruma worker cicd status                              # on / off 改总开关，默认开
+```
+
+首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。实际登记还要通过 Git 检查：整个目录未跟踪且被忽略，不能只忽略单个文件。两份配置并存、配置损坏时先备份并人工修复。
+
+- 已有 `.boxci.yml` 或 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/boxci.yml.bak`、`.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
+- Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。根目录 `.boxci.yml` 的跟踪状态不变。
+- `ci` 写 boxci 的 `stages`、`local` 等，`cd` 写交付配置。旧的顶层阶段和 `delivery` 仍可读，同一能力不要新旧混写。`ci.check`、`ci.evaluate.stage` 必须引用已定义的阶段，也兼容原来的 `cd` 或 `delivery` 位置，不要重复声明。总开关在 `executor.json` 旁的 `worker.json`，关闭不影响本机项目管理和心跳。
+
+**独立任务发现。** 只有总开关开启且已登记的项目配置了 CI 或 CD，常驻进程才通过 `gh` 只读查询 GitHub。启动、重新开启和恢复登记都会触发补扫。核实仓库和默认分支后校正本机 `origin/HEAD`，不 fetch、不切换分支；核实失败会报错，不猜 `main`。分页查目标分支的同仓 PR 和提交状态，跳过 fork、工单和没有“打回待修”标签的草稿。
+
+`bruma worker cicd status` 显示任务和停因，`--json` 中的 `health.tasks` 包含目标提交与步骤进度。配置了发布时，只看默认分支上跳过已确认文档和版本提交后的最新候选。缺少可信发布结果的历史提交停在 `verify`（待核对），不会逐个补发。心跳不是交付凭证，重启从 GitHub 重新核对。`bruma worker cicd off` 或注销项目后，已发出的操作可以收尾，但不会启动下一项写入，也不自动回滚。重开或恢复登记后先对账。
+
+<a id="standalone-ci"></a>
+### 独立 CI
+
+在主仓库 `.bruma/project.yml` 配置。例如，使用 Node 内置测试器，普通检查只跑项目自己的测试，评估命令只跑评估目录：
+
+```yaml
+description: 示例项目
+ci:
+  stages:
+    test: 'node --test test/*.test.mjs'
+    eval: 'node --test --test-reporter=junit .bruma/tests/*.test.mjs > "$OUT/eval.xml"'
+  local: [test, eval]
+  check: test
+  evaluate:
+    stage: eval
+    dir: .bruma/tests
+    examples: [test/example.test.mjs]
+    junit: $OUT/eval.xml
+```
+
+- `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。`executor.json` 的 `evaluate` 是模型列表，例如 `[{"env":"MODEL_KEY","model":"模型名"}]`。`JEV_BASE_URL` 和 `MODEL_KEY` 由环境或 `~/.config/bruma/jev.env` 提供，不放进项目。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
+- 执行方 fetch 最新默认分支和 PR，在分离检出里合成待测提交。BoxCI 的 `--config` 指向主仓库，输入是临时 HEAD 的归档。只有可信、轻量的阶段才写进 `local`：它会在本机执行项目和模型生成的测试，临时目录不是沙箱。其他阶段用远端 BoxCI；命令和环境变量中不要放密钥。评估报告放在 `$OUT` 顶层，Mac 需要 `/usr/bin/xmllint`。
+- `bruma/check` 记普通检查，`bruma/eval/…` 记逐例结果，`bruma/review` 记结论；状态在 PR 头提交上，绑定默认分支提交和配置版本。PR 评论列出对照结果和失败复现方法。原件放在 `refs/bruma/eval/<编号>`，不推作者分支、不改草稿或标签。需要 GitHub 状态、评论和创建该引用的权限。
+- 基线或配置变化重新测。`repair` 等作者推新 head；同一基线和配置下只复跑上次失败的评估文件，普通检查仍重跑。复测仍失败或有逐项争议时停在 `manual`，不自动裁决。缺原件或无法核实本轮报告时不放行，机器暂不可用时 `retry` 等下一轮。
+
+<a id="standalone-cd"></a>
+### 独立 CD
+
+**开启前先确认权限和命令。** 在主仓库的 `.bruma/project.yml` 写 `cd: { merge: squash }` 就允许自动合并符合条件的正式 PR（也可选 `merge` 或 `rebase`）。旧 `delivery` 配置同样生效。只开 CD 不跑 Bruma CI；同时开 CI 时，必须有当前 base、head、配置和评估原件对应的检查、逐例结果与结论。只开 CI 不会合并或发布。
+
+- `executor.json` 的 `confirmPaths` 列出不可逆或高风险路径，例如 `["migrations/**", "scripts/deploy.sh"]`。命中时不能直通。路径确认、审查超限、评估争议和复测失败分别等本机裁决，GitHub 只展示依据和结论，评论不能批准。目标变化、超时或重启后，未合并的 PR 不沿用旧批准。**手动 `ship`、争议和裁决命令暂不可用，待裁决的任务会停在 `manual`。**
+- 同仓串行。合并前复核目标，`bruma/merge` 在 PR 头提交记录意图，实际合入以 GitHub PR、合入树和基线为准。配置 `cd.publish` 或 `cd.version` 才进入版本步骤，按提交决定是否切版，生成版本时推送 tag 并创建 GitHub Release。自定义 `version` 命令用 `BRUMA_VERSION` 改版本文件。需要相应的合并、推送、Release 和提交状态权限。
+- `cd.publish` 是在 Mac 目标检出里执行的发布命令，`BRUMA_COMMIT` 是实际目标 SHA。`cd.health` 应输出一行含 `version` 的 JSON，版本须能与目标提交比较。已包含目标就不发；发布前版本不明也不发。未配置 `health` 时只报告“发布命令成功，未核验”。这些命令在本机执行，临时检出不是沙箱；不要把发布放进 BoxCI。
+- 合入提交的 `bruma/version` 记目标，`bruma/publish` 依次记录意图、命令结果和核验结果。中断或结果不明只核对、不重发；明确失败间隔至少 10 分钟，最多执行 3 次。退出码 3 表示还有人工步骤，不自动重试。没有默认的自部署、探活或回滚命令。
+
+**中台模式：**
+
 执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 是只有菜单栏图标的 Mac 应用，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；它守着两个子进程，SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。菜单栏的圆点每 10 秒问一次中台：绿是执行方在线，黄是中台通、执行方没连上（正在起、正在换代码），红是连不上中台；菜单里能打开执行方和 Bruma.app 的日志、退出 Bruma.app。Bruma.app 在执行方在，退出 Bruma.app 执行方就下线（`bruma app install` 或从 Finder 打开再起）。Bruma.app 只由 launchd 起：从 Finder、终端打开的会交给 launchd 起它管的那个，自己退出，所以不会有两个 Bruma.app、两个执行方。发布时执行方收到 SIGHUP 在进程里换上新代码，手上的交付接着跑完再退出、由 Bruma.app 重起；`mac/app` 变了才重新构建 Bruma.app，新构建的先自检一次（起来、画一次菜单栏就退出）才换上，它等执行方换完代码自己退出，launchd 用新的拉起。Bruma.app 起来时读设置（`executor.json`），在跑时 `app install` 不改它：要换（`--tunnel`、`--worker` 等）得重起 Bruma.app，执行方手上的活会断，所以先挑个没活的时候 `app remove`，再带新参数装；node 沿用上次装时的。执行方以前装在 Alma 的插件里，Alma 会让闲着的插件休眠、执行方跟着停，所以搬了出来，插件已经删了。
 
 执行方挂着中台的广播，有活就领，在项目里开 worktree（`~/bruma-work/<工单前8位>`，分支 `bruma/<前8位>`）。要持续对话的活交给 herdr 开会话；一轮能做完的无头活直接起 `codex exec`（免审批、无沙箱，没人在场）。agent 自己用 `bruma report` 回报；你的回答转回原会话（无头的用 `codex exec resume` 接着做）；停了却没回报，它会报一条让你去看。新目录的信任确认由它替你选“信任”，只限它自己建的目录。
@@ -37,7 +99,7 @@ CI/CD 和 coding agent 分开：agent 只管开发到开出 PR。只有已接入
 **上线后告诉派活方。** 多步任务用 Alma 的统筹派：herdr 里的一个会话（Claude Code、Codex）用 `alma lead spawn` 开子会话，派活方从 Alma 的统筹登记里查；往别的 herdr 会话里发话派活（`alma herdr send/run`、`hc send`）时执行点拦截顺手记下谁派的，`hc run` 起的子会话 herdr 自己记了父终端。干活的会话 `bruma ship` 时认出派活的是谁，记下这次提交。交付有了结果，执行方用 `hc send` 发回派活的会话：一个会话的提交全部上线、它没在干活，发一条汇总；某次提交最终没成（审查三轮不过、发布试满、PR 被关）马上说；提交 2 小时还没上线说一次卡在哪。审查打回不发，照旧交回干活的会话。派活会话停在选择题上就下一分钟再发，它不在了转告你。派出去的会话每停下一轮，它最后说的话转给派活方（统筹的子会话由 Alma 报给统筹）。派出去的会话要派活方点头才能提交：还有要你定的事就不交付，派活方按推荐定（重要的问你），全部确定后回一句以“提交”开头的话，它照着改完才能 `bruma ship`，否则 ship 拦下。执行方自己给中台工单开的会话没起来，关掉重开，一共开 3 次，还不行告诉你。统筹做完的子会话自己收尾：统筹标了做完（`alma lead archive`）、它没在干活、没有提交在等交付，满 30 分钟执行方归档它在 Alma 侧栏的对话（归档列表里能重开、接着原来的对话；agent 已经退出的直接关掉，要接着做用 `bruma resume`），派到别的电脑的、Alma 对话当的子会话不管。Alma 派的由 Alma 自己跟，中台派的走工单，都不记；你收到的交付通知不变。记录都在本机 `~/.local/share/bruma/handoff/`，不查 GitHub（超时那一下除外）。
 
 ```bash
-bruma app install      # 构建、装进 ~/Applications、登录自启；设置在 ~/.local/share/bruma/executor.json
+bruma app install --mode hub  # 构建、装进 ~/Applications、登录自启；设置在 ~/.local/share/bruma/executor.json
 bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 ```
 
@@ -61,7 +123,7 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 }
 ```
 
-- `projectsRoot`：开发项目放哪，默认 `~/Project`；是软链也行，按链到的地方认。
+- `projectsRoot`：默认 `~/Project`。两种模式下，设置和 `--projects-root` 的相对路径都从当前用户的 `HOME` 算，不随命令所在目录变化；`code` 与 `~/code` 等价，软链按目标目录认。显式安装参数写为绝对路径；升级不改写已有相对值。若旧设置依赖某个工作目录，请改用绝对路径。
 - `owners`：你的 GitHub 账号，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
 - `exclude`：项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
@@ -216,7 +278,7 @@ boxci 需要本机已登录的 `instabox` 命令；通知需要本机在运行�
 - `npm run typecheck`：`server/`、`mac/`、`shared/` 下 TypeScript 的类型检查
 - `boxci run <阶段>...`、`boxci status`：见上
 - `bruma serve`、`bruma --help`：中台常驻进程和它的命令行，见 [docs/hub.md](hub.md)
-- `bruma app install`：装上 Bruma.app，由它跑执行方和通道
+- `bruma app install`：装上 Bruma.app，首次默认本机独立；连中台用 `--mode hub`
 - `bruma ship`：提交改动，按规则走免检、直通或完整流程（`--dry` 只算不做）
 - `bruma track`、`bruma report`：Alma 自己接手的事登记和回报，见上
 - `bruma hooks install`、`bruma hooks remove`：执行点拦截、开发进度同步和四件套自审提醒，见上

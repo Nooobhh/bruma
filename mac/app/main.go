@@ -1,11 +1,9 @@
 // Bruma.app：bruma 在 Mac 上的执行方应用，只有菜单栏图标和它的菜单。
-// 它守着两个子进程：SSH 通道（本机端口转到中台）和执行方（node bin/executor.mjs），退出了就重起；
-// 每 10 秒问一次中台的 /health，圆点绿=执行方在线、黄=中台通但执行方没连上、红=连不上中台。
+// 守着执行方和可选的中台通道；每 10 秒查本机心跳或中台 /health。
 // 由 LaunchAgent io.github.nooobhh.bruma 起：登录就起，崩了 launchd 拉起；菜单里点“退出”不拉起。安装见 `bruma app install`。
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
@@ -46,13 +44,17 @@ func main() {
 	}
 	path := filepath.Join(share, "executor.json")
 	settings, problem := bruma.Load(path)
+	if problem == nil && !check {
+		problem = settings.RecordMode(share)
+	}
 
 	var children []*bruma.Child
 	if problem == nil && !check {
 		if settings.Tunnel != nil {
 			children = append(children, &bruma.Child{Name: "通道", Path: "/usr/bin/ssh", Args: settings.Tunnel.Args(), Log: out})
 		}
-		executor := &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out}
+		executor := &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out,
+			Env: append(os.Environ(), "BRUMA_APP_MODE="+settings.Mode)}
 		// 发布换了 Bruma.app（bruma app install）：等执行方退出（换过代码、手上的活都完了）再退出，由 launchd 用新的重起，不打断手上的活。
 		exe, _ := os.Executable()
 		born, _ := os.Stat(exe)
@@ -85,7 +87,7 @@ func main() {
 
 	tray := app.SystemTray.New()
 	menu := app.NewMenu()
-	headline := menu.Add("正在连中台…").SetEnabled(false)
+	headline := menu.Add("正在启动…").SetEnabled(false)
 	detail := menu.Add("").SetEnabled(false)
 	menu.AddSeparator()
 	menu.Add("打开执行方日志").OnClick(func(*application.Context) {
@@ -127,7 +129,7 @@ func main() {
 		case problem != nil:
 			go show(bruma.Status{Level: bruma.Down, Text: "设置读不到"}, problem.Error())
 		default:
-			go watch(settings, children, show)
+			go watch(path, settings, children, show)
 		}
 	})
 	// launchd 停 Bruma.app（注销、重启它）发 SIGTERM：Wails 在 Mac 上不接，自己接住走正常退出，先让执行方停下。
@@ -153,33 +155,9 @@ func main() {
 	}
 }
 
-// watch 每 10 秒问一次中台，把状态画到菜单栏上。
-func watch(settings bruma.Settings, children []*bruma.Child, show func(bruma.Status, string)) {
-	short := func(version string) string {
-		if len(version) > 7 {
-			return version[:7]
-		}
-		return version
-	}
+func watch(path string, settings bruma.Settings, children []*bruma.Child, show func(bruma.Status, string)) {
 	for {
-		health, err := bruma.Fetch(context.Background(), settings.Hub)
-		status := bruma.Judge(health, err, settings.Worker, settings.Host)
-		line := ""
-		switch status.Level {
-		case bruma.Up:
-			line = fmt.Sprintf("%s@%s · 版本 %s", settings.Worker, settings.Host, short(status.Executor))
-		case bruma.Waiting:
-			line = fmt.Sprintf("中台 %s 在线，%s@%s 还没连上", short(status.Hub), settings.Worker, settings.Host)
-		case bruma.Down:
-			for _, child := range children {
-				if child.Name == "通道" && !child.Running() {
-					line = "通道断了，正在重连"
-				}
-			}
-			if line == "" {
-				line = fmt.Sprintf("%s 没回话", settings.Hub)
-			}
-		}
+		status, line := bruma.Probe(path, settings, children)
 		show(status, line)
 		time.Sleep(10 * time.Second)
 	}

@@ -23,6 +23,10 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
+**Standalone on Mac.** On first install, `bruma app install` starts a local worker without a hub, SSH tunnel or Alma. In a repository, run `bruma project register --description "What this project does"`, then `bruma project list`. Registration is local and enables neither CI nor CD. `bruma health` shows the process, version and heartbeat; `bruma worker cicd status` shows tasks and why they stopped.
+
+[CI](docs/operations.md#standalone-ci) checks the merged snapshot and runs model-generated tests against the base and the merge. It writes evidence to GitHub, not to the author’s branch. [CD](docs/operations.md#standalone-cd) can merge and publish automatically. CD alone runs no Bruma CI; with both enabled, CD requires matching check and evaluation evidence. Manual `ship` and local decision commands are not available yet. Upgrades keep the current mode. The steps below use hub mode.
+
 **2 · Configure.** Register each project with Bruma using a short description. Project registration is independent of CI/CD; automated capabilities can be planned and enabled separately.
 
 ```bash
@@ -33,7 +37,7 @@ bruma init --description "One sentence about the project"   # registers it in th
 
 ```bash
 bruma serve            # the hub (keep it running; state is in SQLite)
-bruma app install      # the executor and the SSH tunnel, run by Bruma.app, a menu bar app on the Mac
+bruma app install --mode hub  # run the executor in Bruma.app; add --tunnel <host> for a remote hub
 bruma hooks install    # guard, progress sync and doc review hooks for Claude Code, Codex and Alma
 ```
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // 执行方的常驻进程：Mac 菜单栏应用 Bruma.app 起它、守着它，退出了再起。
-// 读 --settings 给的设置（bruma app install 写的 executor.json），从设置里的发布目录加载执行方（mac/executor/mac.ts）并启动。
+// 读 --settings 给的设置（bruma app install 写的 executor.json），从设置里的发布目录加载执行方并启动。
 // SIGHUP（发布时发）：在这个进程里换上发布目录里现在的代码。旧执行方停下、不再领新活，手上的交付、无头会话接着跑完（新旧共用 sharedInFlight）；
 //   新代码加载、建、启动哪一步失败，都接着用原来的。换上了之后手上空了就退出，由 Bruma.app 起一个干净的进程：每换一次，旧代码的模块都留在内存里。
 // SIGTERM、SIGINT：停下退出。
+import { randomUUID } from 'node:crypto'
+import { workerMode } from '../mac/hooks/settings.mjs'
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,6 +14,10 @@ import { parseArgs } from 'node:util'
 const { values } = parseArgs({ options: { settings: { type: 'string' } } })
 if (!values.settings) { console.error('用法：executor.mjs --settings <设置文件>'); process.exit(2) }
 const settings = JSON.parse(readFileSync(values.settings, 'utf8'))
+const mode = workerMode(settings)
+if (!mode || (process.env.BRUMA_APP_MODE && process.env.BRUMA_APP_MODE !== mode)) throw new Error('执行方模式缺失或与 Bruma.app 不一致，请停下应用再切换')
+const instance = randomUUID()
+let queues
 mkdirSync(dirname(settings.log), { recursive: true })
 const log = line => { appendFileSync(settings.log, `${new Date().toISOString()} ${line}\n`) }
 const short = version => version ? `（${version.slice(0, 7)}）` : ''
@@ -28,6 +34,13 @@ async function prepare() {
   const snapshot = join(runtime, String(Date.now()))
   for (const dir of ['mac', 'shared']) cpSync(join(settings.repo, dir), join(snapshot, dir), { recursive: true })
   const load = file => import(pathToFileURL(join(snapshot, file)).href)
+  const version = (() => { try { return readFileSync(join(settings.repo, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } })()
+  if (mode === 'standalone') {
+    const { standalone } = await load('mac/executor/standalone.mjs')
+    const executor = standalone(values.settings, settings, version, instance, { shared: queues })
+    queues ??= executor.shared
+    return { executor, version, idle: () => queues.active.size === 0 }
+  }
   const { Executor, sharedInFlight } = await load('mac/executor/mac.ts')
   // 审查意见的批评经模型网关调另一个模型；接入信息读不到就不批评，照旧交付。
   let critic
@@ -44,16 +57,15 @@ async function prepare() {
       judge = modelJudge(evaluationModels(settings))
     } catch (error) { log(`评估模型未配置：${error?.message ?? error}`) }
   }
-  // 发布目录里有 VERSION（发布脚本写的提交号），连中台时报上去。
-  const version = (() => { try { return readFileSync(join(settings.repo, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } })()
   const inFlight = sharedInFlight()
   const executor = new Executor({ ...settings, log, inFlight, ...(version ? { version } : {}), ...(critic ? { critic } : {}), ...(judge ? { judge } : {}) })
-  return { executor, version, inFlight }
+  // lanes 是各仓库交付队伍的链尾，跑完也留着，不能拿它判断是否空闲。
+  return { executor, version, idle: () => !inFlight.runs.size && !inFlight.held.size && !inFlight.delivering.size }
 }
 
 let current = await prepare()
 let stop = current.executor.start()
-log(`执行方已启动：${settings.worker}@${settings.host}，中台 ${settings.hub}，代码 ${settings.repo}${short(current.version)}`)
+log(`执行方已启动：${settings.worker}@${settings.host}，${mode === 'standalone' ? '本机独立' : `中台 ${settings.hub}`}，代码 ${settings.repo}${short(current.version)}`)
 
 let swapping = false, swapped = false, leaving = false
 process.on('SIGHUP', async () => {
@@ -62,7 +74,9 @@ process.on('SIGHUP', async () => {
   // 只在新代码真跑起来之后才算换上：哪一步失败，都回到原来那份接着在线；也不为上一次“换过”退出去，Bruma.app 重起会加载这份起不来的代码。
   try {
     const next = await prepare()
+    if (leaving) return
     await halt(stop)
+    if (leaving) return
     try { stop = next.executor.start() } catch (error) { stop = current.executor.start(); throw error }
     current = next; swapped = true
     log(`换上新代码${short(next.version)}：旧执行方手上的活接着跑完，手上都空了这个进程退出、由 Bruma.app 重起`)
@@ -80,9 +94,7 @@ const leave = why => {
 }
 setInterval(() => {
   if (!swapped || swapping) return
-  // lanes 不看：那是各仓库交付队伍的链尾，跑完了也留着；排着、跑着的交付都在 delivering 里，它空了 lanes 里的也都跑完了
-  const { runs, held, delivering } = current.inFlight
-  if (!runs.size && !held.size && !delivering.size) leave('换过代码、手上的活都完了，退出由 Bruma.app 重起')
+  if (current.idle()) leave('换过代码、手上的活都完了，退出由 Bruma.app 重起')
 }, settings.idleCheckMs ?? 10_000)
 process.on('SIGTERM', () => { leave('收到 SIGTERM，停下退出') })
 process.on('SIGINT', () => { leave('收到 SIGINT，停下退出') })

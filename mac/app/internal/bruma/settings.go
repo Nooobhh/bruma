@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // Settings 是 ~/.local/share/bruma/executor.json：执行方进程（bin/executor.mjs）读同一份，Bruma.app 只用其中几项。
 type Settings struct {
+	Mode          string   `json:"mode"`
 	Repo          string   `json:"repo"`   // 发布目录，执行方从这里加载
 	Hub           string   `json:"hub"`    // 执行方连的中台地址，经通道时是本机端口
 	Worker        string   `json:"worker"` // 执行方在中台上的名字
@@ -42,15 +45,39 @@ func Load(path string) (Settings, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return s, fmt.Errorf("%s 不是合法的 JSON：%w", path, err)
 	}
-	for name, value := range map[string]string{"repo": s.Repo, "hub": s.Hub, "worker": s.Worker, "host": s.Host, "log": s.Log, "node": s.Node} {
+	for name, value := range map[string]string{"repo": s.Repo, "worker": s.Worker, "host": s.Host, "log": s.Log, "node": s.Node} {
 		if value == "" {
 			return s, fmt.Errorf("%s 缺少 %s", path, name)
 		}
+	}
+	switch s.Mode {
+	case "standalone":
+		s.Hub, s.Tunnel = "", nil
+	case "", "hub": // 没写 mode 的旧安装
+		s.Mode = "hub"
+		if strings.TrimSpace(s.Hub) == "" {
+			return s, fmt.Errorf("%s 缺少 hub", path)
+		}
+	default:
+		return s, fmt.Errorf("%s 的 mode 不支持：%s", path, s.Mode)
 	}
 	if s.Tunnel != nil && (s.Tunnel.Host == "" || s.Tunnel.Local <= 0 || s.Tunnel.Remote <= 0) {
 		return s, fmt.Errorf("%s 的 tunnel 要写 host、local、remote", path)
 	}
 	return s, nil
+}
+
+// RecordMode 只在应用启动时记录实际采用的模式；重载不重读设置，安装时按 launchd 的 PID 核对。
+func (s Settings) RecordMode(share string) error {
+	path := filepath.Join(share, "app-mode.json")
+	data, err := json.Marshal(map[string]any{"pid": os.Getpid(), "mode": s.Mode})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".new", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
 }
 
 // Args 是 ssh 的参数：把本机端口转到中台那台机器的本机端口（中台只听本机、不对外开口），

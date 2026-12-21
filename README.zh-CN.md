@@ -23,6 +23,10 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
+**Mac 本机独立运行。** 首次 `bruma app install` 默认启动本机执行方，不需要中台、SSH 通道或 Alma。在仓库里运行 `bruma project register --description "一句话说明项目"`，再用 `bruma project list` 查看。登记只留本机，不自动开启 CI 或 CD。`bruma health` 显示进程、版本和心跳；`bruma worker cicd status` 显示任务和停下的原因。
+
+[CI](docs/operations.md#standalone-ci) 检查合并快照，用模型生成的测试对照基线与合并结果，向 GitHub 写证据，不改作者分支。[CD](docs/operations.md#standalone-cd) 可以自动合并和发布。只开 CD 不跑 Bruma CI；两者都开时，检查和评估证据必须与当前目标匹配才能交付。手动 `ship` 和本机裁决命令暂不可用。升级沿用原模式。以下步骤使用中台模式。
+
 **2 · 配置。** 用一句项目说明把项目登记到 Bruma。项目登记与 CI/CD 流程独立；自动化能力可以之后再分别规划接入：
 
 ```bash
@@ -33,7 +37,7 @@ bruma init --description "一句话说这个项目"   # 生成 .bruma/project.ym
 
 ```bash
 bruma serve            # 中台（常驻；状态存在 SQLite 里）
-bruma app install      # 执行方和 SSH 通道，由 Mac 菜单栏应用 Bruma.app 跑着
+bruma app install --mode hub  # 由 Bruma.app 跑执行方；远端中台加 --tunnel <主机>
 bruma hooks install    # 给 Claude Code、Codex、Alma 挂上拦截、进度同步和文档自审的 hook
 ```
 

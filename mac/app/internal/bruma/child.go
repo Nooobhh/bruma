@@ -33,10 +33,15 @@ type Child struct {
 }
 
 // Running：子进程这会儿在不在跑。
-func (c *Child) Running() bool {
+func (c *Child) Running() bool { return c.PID() != 0 }
+
+func (c *Child) PID() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cmd != nil
+	if c.cmd == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
 }
 
 func (c *Child) logf(format string, args ...any) {

@@ -1,0 +1,97 @@
+// 独立执行方不依赖中台。菜单、安装核验、CLI 都读设置旁边这份原子替换的心跳。
+import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { cicd, discoverLocal } from './local-projects.mjs'
+import { workerShip } from './cd-plan.mjs'
+import { scheduling, taskScheduler } from './task-scheduler.mjs'
+import { serveWorker } from '../cli/worker-ipc.mjs'
+
+const fileOf = path => join(dirname(path), 'worker-health.json')
+const interval = 5_000
+
+export function localHealth(path, settings) {
+  const offline = { mode: 'standalone', online: false }
+  try {
+    const state = JSON.parse(readFileSync(fileOf(path), 'utf8'))
+    if (state.worker !== settings.worker || state.host !== settings.host || state.repo !== settings.repo ||
+        !state.instance || !state.generation || !Number.isSafeInteger(state.pid) || state.pid <= 0 ||
+        !['scanning', 'ready', 'error'].includes(state.scan?.status) || typeof state.cicd?.runnable !== 'boolean' || !Number.isSafeInteger(state.heartbeat)) return offline
+    const age = Date.now() - state.heartbeat
+    // 存活性和批次身份分开：过期不在线，但旧批次恢复心跳不能算重载成功。
+    if (!(age >= 0 && age <= 3 * interval)) return { ...offline, generation: state.generation, error: '心跳过期' }
+    process.kill(state.pid, 0)
+    return { ...state, mode: 'standalone', online: true }
+  } catch { return offline }
+}
+
+// 进程实例和在途表跨热换不变，加载批次只在成功启动时更新。
+export function standalone(path, settings, version, instance, { shared = scheduling(), ...io } = {}) {
+  const { repo, worker, host } = settings
+  const file = fileOf(path), temp = `${file}.${process.pid}`
+  const generation = randomUUID()
+  const identity = { repo, worker, host, pid: process.pid, parent: process.ppid, instance, version: version ?? null }
+  let scheduler
+  return {
+    shared,
+    ship: (project, target) => scheduler.ship(project, target),
+    decide: (project, key, id, choice) => scheduler.decide(project, key, id, choice),
+    start() {
+      let stopped = false, next, busy = false, again = false, pending
+      let scan = { status: 'scanning', lastScan: null, error: null }
+      const beat = () => {
+        if (stopped) return
+        writeFileSync(temp, JSON.stringify({ ...identity, generation, heartbeat: Date.now(), scan, cicd: cicd(path), ...scheduler.status() }), { mode: 0o600 })
+        renameSync(temp, file)
+      }
+      scheduler = taskScheduler(path, settings, { ship: workerShip(settings), ...io, shared, changed() {
+        if (!pending && !stopped) pending = setImmediate(() => { pending = undefined; beat() })
+      } })
+      const closeWorker = serveWorker(generation, async request => {
+        if (request?.action !== 'ship' || typeof request.repo !== 'string' || typeof request.key !== 'string') throw Error('Worker 请求无效')
+        const { projects } = await discoverLocal(settings)
+        const project = projects.find(item => item.repo === request.repo && item.registered)
+        if (!project) throw Error('项目未登记或已变化，请先查看 bruma project list')
+        const target = scheduler.status().tasks.find(task => task.repo === request.repo && task.key === request.key)
+        if (!target) throw Error('没有发现这个当前任务，请查看常驻任务状态')
+        return { task: await scheduler.ship(project, target).done }
+      })
+      const refresh = async () => {
+        if (stopped) return
+        if (busy) { again = true; return }
+        clearTimeout(next)
+        busy = true
+        scan.status = 'scanning'
+        try {
+          const { projects, problems } = await discoverLocal(settings)
+          if (stopped) return
+          problems.push(...await scheduler.scan(projects))
+          scan = { status: problems.length ? 'error' : 'ready', lastScan: Date.now(), registered: projects.filter(p => p.registered).length,
+            problems: problems.length, error: problems.length ? `${problems[0].path}：${problems[0].error}` : null }
+        } catch (error) { scan = { status: 'error', lastScan: Date.now(), error: error.message } }
+        if (stopped) return
+        busy = false
+        beat()
+        next = setTimeout(refresh, again ? 0 : settings.scanMs ?? 90_000)
+        again = false
+      }
+      beat()
+      // 只监听本机设置目录。登记命令只提示重扫，不把任务、路径或执行命令存进文件。
+      const watcher = watch(dirname(path), (_, name) => {
+        if (name === 'worker.json' || name === 'projects.changed') void refresh()
+      })
+      watcher.on('error', error => { scan.status = 'error'; scan.error = error.message; beat() })
+      void refresh()
+      const timer = setInterval(beat, interval)
+      return async () => {
+        stopped = true
+        scheduler.stop()
+        closeWorker()
+        watcher.close()
+        clearTimeout(next)
+        clearInterval(timer)
+        if (localHealth(path, identity).generation === generation) rmSync(file, { force: true })
+      }
+    },
+  }
+}

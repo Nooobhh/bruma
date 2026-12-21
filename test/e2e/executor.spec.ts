@@ -765,6 +765,7 @@ describe('Mac 执行方', () => {
         if (args.includes('rev-parse') && args.includes('HEAD^')) return 'head1\n'
         if (args.includes('git/ref/heads/feature/ping')) return JSON.stringify({ object: { sha: 'head1' } })
         if (args.includes('merge-base')) return ''
+        if (args.includes('ls-files') && args.includes('-u')) return '100644 abcdef 1\tsrc/app.ts\n'
         if (args.includes('rev-parse') && args.some(arg => arg.includes('refs/bruma/pr/7'))) return 'head1\n'
         if (args.includes('merge') && args.includes('--no-commit')) throw new Error('CONFLICT (content): Merge conflict in src/app.ts')
         if (args.includes('origin/HEAD')) return 'origin/main\n'

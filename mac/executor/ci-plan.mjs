@@ -1,0 +1,176 @@
+import { join } from 'node:path'
+import { shipPlan } from '../cli/ship.ts'
+import { boxRun, CheckFailure, ciGit, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
+import { caseId, checkPassed, evalRef, evidenceIO, history, reconcileCI } from './ci-evidence.mjs'
+import { parseEvaluatorReply } from './evaluator.ts'
+import { evaluationBlocks } from './evidence.ts'
+import { EvaluationMergeConflict } from './merged.ts'
+import { codeDiff, isDoc } from './lanes.ts'
+import { evaluationModels, modelJudge } from './judge.ts'
+
+const metadata = '.bruma-evaluation.json'
+const verify = reason => ({ state: 'verify', reason })
+const retry = reason => ({ state: 'retry', reason })
+export const refAt = async ({ task, project, git = ciGit, guard }) => {
+  await guard()
+  const value = (await git(project.path, ['ls-remote', '--refs', 'origin', evalRef(task)])).trim()
+  if (!value) return
+  const [sha, name] = value.split('\t')
+  if (!/^[0-9a-f]{40}$/.test(sha) || name !== evalRef(task)) throw Error('无法核对测试原件')
+  return sha
+}
+
+async function original(ctx, tree, ref) {
+  const { task, project, guard, write, remote, judge } = ctx
+  const { evaluate: { dir, examples } } = project.config.ci
+  const { run, snapshot } = tree
+  if (ref) {
+    await guard()
+    await run(['fetch', '--no-tags', '--no-write-fetch-head', 'origin', evalRef(task)])
+    const content = await run(['show', `${ref}:${metadata}`])
+    const saved = JSON.parse(content)
+    if (saved.base !== task.branch || saved.head !== (await run(['show', '-s', '--format=%P', ref])).trim()) throw Error('评估原件父提交不符')
+    await run(['merge-base', '--is-ancestor', saved.head, task.head])
+    const data = parseEvaluatorReply(JSON.stringify(saved.evaluation), dir, task.number)
+    if (!data.cases.length || data.files.length !== saved.evaluation.files.length) throw Error('评估原件无效')
+    const copy = await snapshot(saved.head, [...data.files, { path: metadata, content }])
+    await run(['diff', '--quiet', ref, copy])
+    return { ref, data, originalHead: saved.head }
+  }
+  // 已经有原件记录时不能因为引用丢失就重写测试。
+  for await (const { body } of remote.comments()) if (body?.startsWith('<!-- bruma:eval -->') || body?.startsWith('<!-- bruma:dispute -->')) throw Error('评估原件丢失')
+  const pr = await remote.pull()
+  const paths = (await run(['ls-tree', '-r', '--name-only', '-z', tree.merged])).split('\0').filter(Boolean)
+  const diff = await run(['diff', '--no-ext-diff', '--no-textconv', task.base, tree.merged, '--', '.', ':(exclude).bruma'])
+  const samples = [...examples, ...(project.config.cd?.review ? [project.config.cd.review] : [])]
+  const input = { goal: [pr.title, pr.body].filter(Boolean).join('\n'), description: project.config.description,
+    diff: codeDiff(diff, path => isDoc(project.config.lanes, path)), paths, dir, pr: task.number,
+    examples: await Promise.all(samples.map(async path => `${path}\n${(await run(['show', `${task.base}:${path}`])).slice(0, 12000)}`)) }
+  await guard()
+  const data = parseEvaluatorReply(await judge(input), dir, task.number)
+  if (!data.cases.length || data.files.length !== data.cases.length) throw Error('评估没有可用测试')
+  const record = { head: task.head, base: task.branch, baseCommit: task.base, evaluation: data }
+  const commit = await snapshot(task.head, [...data.files, { path: metadata, content: JSON.stringify(record) }])
+  const name = evalRef(task)
+  // 只能新建这个 PR 的原件。禁止隐式推 tags、镜像、其他 pushurl 或覆盖已有测试。
+  const url = (await run(['remote', 'get-url', 'origin'])).trim()
+  if ((await run(['remote', 'get-url', '--push', '--all', 'origin'])).trim() !== url) throw Error('评估原件推送地址不一致')
+  await write(() => run(['-c', 'remote.origin.mirror=false', 'push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${name}:`, 'origin', `${commit}:${name}`]), name)
+  return { ref: commit, data, originalHead: task.head }
+}
+
+async function evaluate(ctx, tree, io, saved, past) {
+  const { task, project } = ctx
+  const { stage } = project.config.ci.evaluate
+  const { ref, data, originalHead } = saved
+  const cases = past.failed ?? data.cases
+  const files = data.files.filter(file => cases.some(c => c.file === file.path))
+  const run = async parent => matchCases(cases, await boxRun(ctx, tree, parent, [stage], files))
+  const merged = await run(tree.merged), baseline = await run(task.base)
+  const results = data.cases.map(item => {
+    const index = merged.findIndex(row => row.id === caseId(item))
+    if (index < 0) return { ...item, id: caseId(item), code: '沿用', state: '上轮通过', baseline: '同基线' }
+    const row = merged[index], before = baseline[index].state
+    const blocked = evaluationBlocks(row, before)
+    const ineffective = row.kind === 'acceptance' && before === 'passed' && row.state === 'passed'
+    const code = blocked ? '失败' : ineffective ? '无区分' : row.state === 'failed' ? '基线已有' : '通过'
+    return { ...row, baseline: before, blocked, code }
+  })
+  if (results.every(row => row.code === '无区分')) throw Error('验收测试无法区分基线与合并结果')
+  const repeated = results.some(r => r.blocked && past.previousFailures?.includes(r.id))
+  const recheck = async () => {
+    if (await refAt(ctx) !== ref) throw Error('测试原件已变化')
+    const latest = await history(ctx, ref, data.cases, originalHead)
+    if (latest.pending) return latest.pending
+    if (latest.disputed.length) return io.disputed(ref, latest.disputed)
+  }
+  const outcome = await recheck() ?? await io.record(ref, results, repeated, stage, past.bodies, recheck)
+  if (ctx.gate && (repeated || past.waived.size) && ['manual', 'repair'].includes(outcome.state) && !outcome.decision) {
+    const latest = await history(ctx, ref, data.cases, originalHead)
+    return latest.pending ?? latest.done ?? outcome
+  }
+  return outcome
+}
+
+export async function confirmCI(ctx, ref, saved) {
+  const { remote, task } = ctx
+  if (!ref || !saved || await refAt(ctx) !== ref) return verify('评估原件已变化')
+  ctx.evidence.statuses = await remote.statusesOf(task.head)
+  const latest = await history(ctx, ref, saved.data.cases, saved.originalHead)
+  if (latest.pending) return latest.pending
+  if (!checkPassed(task, ctx.evidence.statuses) || latest.disputed.length || latest.done?.state !== 'success') return verify('检查或逐例证据不完整')
+}
+
+async function runCI(ctx) {
+  const { task, project, evidence } = ctx
+  const io = evidenceIO(ctx)
+  const { check, evaluate: settings } = project.config.ci
+  let checked = checkPassed(task, evidence.statuses)
+  try {
+    return await withSnapshot(ctx, async tree => {
+      // 已有原件先核实争议和人工停点。即使换头，也不启动被暂停的检查。
+      const ref = settings && await refAt(ctx)
+      let saved, past
+      if (ref) {
+        saved = await original(ctx, tree, ref)
+        past = await history(ctx, ref, saved.data.cases, saved.originalHead)
+        if (past.pending) return past.pending
+        if (past.disputed.length) return io.disputed(ref, past.disputed)
+        evidence.original = saved
+        if (past.done) return past.done
+      }
+      if (!checked) {
+        await boxRun(ctx, tree, tree.merged, check)
+        await io.check()
+        checked = true
+      }
+      if (!settings) {
+        await io.insufficient('未配置 ci.evaluate')
+        return verify('普通检查已通过，未配置 ci.evaluate，没有评估证据')
+      }
+      if (!saved) {
+        saved = await original(ctx, tree)
+        past = await history(ctx, saved.ref, saved.data.cases, saved.originalHead)
+        if (past.pending) return past.pending
+        if (past.disputed.length) return io.disputed(saved.ref, past.disputed)
+      }
+      evidence.original = saved
+      return evaluate(ctx, tree, io, saved, past)
+    })
+  } catch (error) {
+    if (error.result) throw error
+    if (error instanceof Unavailable) return retry(error.message)
+    if (error instanceof EvaluationMergeConflict || error instanceof CheckFailure) {
+      const reason = error instanceof CheckFailure ? `${error.message}，复现：boxci run ${check.join(' ')}` : error.message
+      await io.check(reason)
+      return { state: 'repair', reason }
+    }
+    if (error instanceof SnapshotFailure) return verify(error.message)
+    if (!checked) return retry('合并快照或评估原件未能核实')
+    const reason = error instanceof ModelMissing ? '未配置评估模型' : '评估原件、模型或报告无法核实'
+    await io.insufficient(reason)
+    return verify(reason)
+  }
+}
+
+class ModelMissing extends Error {}
+export function ciShip(settings, overrides = {}, delivery) {
+  const judge = async input => {
+    if (!settings.evaluate?.length) throw new ModelMissing()
+    let config
+    try { config = evaluationModels(settings) } catch { throw new ModelMissing() }
+    return modelJudge(config)(input)
+  }
+  const ship = context => {
+    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), judge, ...overrides, ...context }
+    const step = run => controls => {
+      const input = { ...ctx, ...controls }
+      input.gate = delivery?.gate(input)
+      if (run === runCI && ctx.evidence.handed) return input.gate('审查超限', undefined, 'review', ctx.evidence.handed)
+        .then(pending => pending ?? run(input))
+      return run(input)
+    }
+    return shipPlan(ctx.task.kind, ctx.project.config.ci, step(runCI), ctx.project.config.cd && delivery?.steps(ctx, step))
+  }
+  return Object.assign(ship, { reconcileCI, ...delivery })
+}

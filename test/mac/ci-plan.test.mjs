@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
+import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
+import { ciShip } from '../../mac/executor/ci-plan.mjs'
+import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
+import { evaluatorStatus } from '../../mac/executor/evidence.ts'
+import { digest, fixture, file, item } from './ci-fixture.mjs'
+
+const ref = 'refs/bruma/eval/1'
+const other = { path: '.bruma/tests/pr1-other.test.mjs', content: file.content.replace("test('value'", "test('other'").replace('value, 2', 'value, 3') }
+const second = { ...item, file: other.path, name: 'other', expect: '取值是 3' }
+function setup(t, options = {}) {
+  const f = fixture(t, options), { project, task, g } = f
+  Object.assign(project, { registered: true, ci: true })
+  const writes = [], comments = [], statuses = {}, runs = [], inputs = []
+  const state = { reads: 0, answer: { files: [file], cases: [item], gaps: [] } }
+  const request = async (route, fields) => {
+    if (route === 'graphql') return { data: { r0: { defaultBranchRef: { name: task.branch, target: { oid: task.base } },
+      pullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number: 1, headRefOid: task.head, updatedAt: String(comments.length) }] } } } }
+    if (!fields) state.reads++
+    if ((state.unavailable && route.includes('/statuses?')) || (state.commentsDown && route.includes('/comments?'))) throw Error('503')
+    const url = new URL(`https://example.invalid/${route}`), path = url.pathname.slice(`/repos/${project.repo}`.length)
+    const pr = { number: 1, state: 'open', title: '取值', body: '应为 2', head: { ref: 'author', sha: task.head, repo: { full_name: task.repo } }, base: { ref: task.branch, sha: task.base } }
+    if (fields) {
+      writes.push([path, fields])
+      if (path === '/issues/1/comments') { comments.push(fields); return {} }
+      assert.equal(path, `/statuses/${task.head}`)
+      assert.match(fields.context, /^bruma\/(check|review|eval\/[a-f0-9]{16})$/)
+      assert.ok(fields.description.length <= 140)
+      assert.ok(fields.description.includes(task.base) && fields.description.includes(project.revision))
+      ;(statuses[task.head] ??= []).unshift(fields)
+      if (state.afterWrite) state.afterWrite(fields)
+      return {}
+    }
+    if (path === '') return { full_name: project.repo, default_branch: 'trunk' }
+    if (path === '/branches/trunk') return { commit: { sha: task.base } }
+    if (path === '/pulls') return [pr]
+    if (path === '/pulls/1') return pr
+    const page = Number(url.searchParams.get('page'))
+    const rows = path === '/issues/1/comments' ? comments : path.endsWith('/statuses') ? statuses[path.split('/')[2]] ?? [] : null
+    if (rows) return rows.slice(100 * (page - 1), 100 * page)
+    throw Error(`意外请求 ${route}`)
+  }
+  const judge = async input => { inputs.push(input); return JSON.stringify(state.answer) }
+  const git = async (cwd, args) => {
+    if (args.includes('push')) {
+      assert.match(args.at(-1), /^[a-f0-9]{40}:refs\/bruma\/eval\/1$/)
+      writes.push([ref, args.at(-1)])
+    }
+    return ciGit(cwd, args)
+  }
+  const box = async (...args) => {
+    const [stage] = args[2]
+    runs.push([stage, ...JSON.parse(args[3].BRUMA_TEST_FILES).map(([path]) => path)])
+    if (state.busy) return 75
+    const code = await f.box(...args)
+    state.afterBox?.(stage)
+    return code
+  }
+  const make = () => taskScheduler(join(f.root, 'executor.json'), {}, { request, admit: async () => project,
+    ship: ciShip({ repo: f.root }, { ...(!options.noModel && { judge }), git, entry: f.entry, box, ...options.io }) })
+  const queue = make()
+  const run = async (worker = queue) => worker.ship(project, task).done
+  const nextHead = (value = 2) => {
+    f.put('extra', task.head); f.put('value.mjs', `export const value = ${value}\n`)
+    task.head = f.commit('new head'); f.publish()
+  }
+  const moveBase = () => {
+    g('switch', '-q', 'trunk'); f.put('moved', task.base); task.base = f.commit('move base'); g('switch', '-q', 'author'); f.publish()
+  }
+  return { ...f, runs, inputs, state, writes, comments, statuses, queue, make, run, nextHead, moveBase }
+}
+
+test('自动、手动同一个 CI；重启核实，base 和配置变化重测，同一原件，不碰作者分支或 CD', { timeout: 25000 }, async t => {
+  const f = setup(t), { g, task, queue, project, runs, writes, inputs, statuses } = f
+  project.config.cd = { check: ['test'] }
+  const refs = () => g('ls-remote', '--heads', 'origin')
+  const before = refs()
+  statuses[task.head] = [{ context: 'bruma/check', state: 'success', description: '旧版通过' }]
+  assert.deepEqual(await queue.scan([project]), [])
+  const first = queue.ship(project, task)
+  assert.equal(first, queue.ship(project, task))
+  const result = await first.done
+  assert.equal(result.state, 'success', JSON.stringify(result))
+  assert.equal(refs(), before); assert.equal(g('status', '--porcelain'), '')
+  const sha = g('ls-remote', 'origin', ref).split('\t')[0]
+  assert.equal(g('rev-parse', `${sha}^`), task.head)
+  assert.deepEqual(g('diff', '--name-only', task.head, sha).split('\n').sort(), ['.bruma-evaluation.json', file.path])
+  assert.deepEqual(runs, [['test'], ['eval', file.path], ['eval', file.path]])
+  assert.deepEqual(writes.map(([path, row]) => row.context ?? path), ['bruma/check', ref, evaluatorStatus(item), '/issues/1/comments', 'bruma/review'])
+  assert.equal(inputs.length, 1); assert.match(inputs[0].goal, /应为 2/); assert.match(inputs[0].diff, /value = 2/)
+  assert.doesNotMatch(JSON.stringify(inputs), /--test-reporter|private|project.yml|never/)
+  assert.equal((await f.run(f.make())).state, 'success'); assert.equal(writes.length, 5); assert.equal(runs.length, 3)
+  f.moveBase(); assert.equal((await f.run()).state, 'success'); assert.equal(runs.length, 6)
+  const source = readFileSync(join(project.path, '.bruma/project.yml'), 'utf8') + '\n'
+  f.put('.bruma/project.yml', source); project.revision = digest(source)
+  assert.equal((await f.run()).state, 'success'); assert.equal(runs.length, 9); assert.equal(inputs.length, 1)
+  statuses[task.head] = statuses[task.head].filter(row => row.context !== evaluatorStatus(item))
+  assert.equal((await f.run()).state, 'success'); assert.equal(runs.length, 11)
+})
+
+test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化不再读 REST，争议仍唤醒', { timeout: 20000 }, async t => {
+  const f = setup(t), { queue, project, task, state, comments, writes } = f
+  const toggle = enabled => setWorkerEnabled(enabled, join(f.root, 'executor.json'))
+  const scan = async () => {
+    assert.deepEqual(await queue.scan([project]), [])
+    while (!queue.idle()) await new Promise(resolve => setImmediate(resolve))
+    return queue.status().tasks[0].state
+  }
+  state.afterWrite = row => { if (row.context === 'bruma/review') toggle(false) }
+  const first = await scan(); state.afterWrite = undefined
+  await scan(); toggle(true); state.unavailable = true
+  assert.equal(await scan(), 'success'); assert.match(queue.status().tasks[0].pending, /503/)
+  state.unavailable = false
+  assert.equal(await scan(), 'success'); assert.equal(first, 'success')
+  assert.equal(queue.status().tasks[0].pending, undefined)
+  const before = state.reads
+  await scan(); assert.equal(state.reads, before); assert.equal(writes.length, 5); assert.equal(f.runs.length, 3)
+  state.commentsDown = true
+  assert.match((await f.run()).pending, /503/); state.commentsDown = false
+  assert.equal((await f.run()).state, 'success'); assert.equal(writes.length, 5); assert.equal(f.runs.length, 3)
+  comments.push({ body: '<!-- bruma:dispute -->\n' + JSON.stringify({ pr: `${project.repo}#1`, head: task.head,
+    evalRef: ref, test: { testId: `${file.path}::value` }, evidence: '证据' }) })
+  assert.equal(await scan(), 'manual'); assert.equal(writes.length, 6); assert.equal(writes.at(-1)[1].state, 'failure')
+})
+
+test('第一次失败等作者，换头只重跑失败的同一份文件，再失败转人工，重启和再换头也不放行', { timeout: 20000 }, async t => {
+  const f = setup(t)
+  f.state.answer = { files: [file, other], cases: [item, second], gaps: [] }
+  assert.equal((await f.run()).state, 'repair')
+  assert.match(f.comments[0].body, /场景：取值.*取值是 3.*断言/)
+  assert.match(f.comments[0].body, /git fetch origin refs\/bruma\/eval\/1/)
+  assert.equal((await f.run(f.make())).state, 'repair'); assert.equal(f.runs.length, 3)
+  f.nextHead(); assert.equal((await f.run(f.make())).state, 'manual')
+  assert.deepEqual(f.runs.slice(3), [['test'], ['eval', other.path], ['eval', other.path]])
+  assert.equal((await f.run()).state, 'manual'); assert.equal(f.inputs.length, 1)
+  f.nextHead(3); assert.equal((await f.run(f.make())).state, 'manual')
+  assert.equal(f.comments.length, 2); assert.equal(f.inputs.length, 1)
+})
+
+test('换头修好复测通过；另一轮出现逐项争议后即使内存成功也停下，分页恢复不自动裁决', { timeout: 18000 }, async t => {
+  const f = setup(t)
+  f.state.answer = { files: [other], cases: [second], gaps: [] }
+  const head = f.task.head
+  assert.equal((await f.run()).state, 'repair')
+  f.nextHead(3); assert.equal((await f.run()).state, 'success')
+  const dispute = testId => ({ body: '<!-- bruma:dispute -->\n' + JSON.stringify({ pr: `${f.project.repo}#1`, head, evalRef: ref, test: { testId }, evidence: '原始证据' }) })
+  f.comments.push(...Array(100).fill(dispute('other')))
+  assert.equal((await f.run()).state, 'success')
+  f.comments.push(dispute(`${other.path}::other`))
+  const pending = await f.run()
+  assert.equal(pending.state, 'manual'); assert.match(pending.reason, /pr1-other/)
+  const n = f.writes.length
+  assert.equal((await f.run(f.make())).state, 'manual'); assert.equal(f.writes.length, n)
+  assert.equal(f.runs.length, 6); assert.equal(f.inputs.length, 1)
+})
+
+test('缺模型、无效回复、缺报告和机器不可用不放行；75 下轮可重试', { timeout: 18000 }, async t => {
+  const missing = setup(t, { noModel: true })
+  assert.equal((await missing.run()).state, 'verify'); assert.equal(missing.writes.at(-1)[1].state, 'error'); assert.match(missing.writes.at(-1)[1].description, /未配置评估模型/)
+  const f = setup(t); f.state.busy = true
+  assert.equal((await f.run()).state, 'retry'); assert.equal(f.writes.length, 0)
+  f.state.busy = false; f.state.answer = { files: [], cases: [], gaps: [] }
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.comments.length, 0)
+  f.state.answer = { files: [file], cases: [item], gaps: [] }
+  f.project.config.ci.evaluate.junit = '$OUT/missing.xml'
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.comments.length, 0)
+  assert.ok(!f.writes.some(([, v]) => v.context === 'bruma/review' && v.state === 'success'))
+})
+
+test('base 在最后一遍运行中变化不留旧通过；CD-only 和手动发布无动作', { timeout: 10000 }, async t => {
+  const f = setup(t)
+  f.state.afterBox = () => { if (f.runs.length === 3) f.task.base = 'c'.repeat(40) }
+  assert.equal((await f.run()).state, 'cancelled')
+  assert.deepEqual(f.writes.map(([path, fields]) => fields.context ?? path), ['bruma/check', ref])
+  const idle = setup(t); idle.project.config = { cd: { check: [], publish: 'never' } }
+  assert.equal((await idle.run()).state, 'paused')
+  assert.deepEqual(idle.runs, []); assert.deepEqual(idle.writes, [])
+  assert.deepEqual(ciShip({ repo: idle.root })({ task: { kind: 'publish' }, project: idle.project }), [])
+})
+
+test('冲突只报检查失败，基线和合并都通过的验收不能放行', { timeout: 10000 }, async t => {
+  const f = setup(t, { conflict: true })
+  assert.equal((await f.run()).state, 'repair'); assert.equal(f.writes.length, 1); assert.equal(f.inputs.length, 0)
+  assert.match(f.writes[0][1].description, /冲突/)
+  const ineffective = setup(t)
+  ineffective.state.answer.files = [{ ...file, content: file.content.replace('value, 2', '2, 2') }]
+  assert.equal((await ineffective.run()).state, 'verify')
+})
+
+
+test('写逐例状态时到达的争议不写通过；换头后不再启动任何检查', { timeout: 12000 }, async t => {
+  const f = setup(t)
+  f.state.afterWrite = fields => {
+    if (fields.context === evaluatorStatus(item)) f.comments.push({ body: '<!-- bruma:dispute -->\n' + JSON.stringify({
+      pr: 'example/sample#1', head: f.task.head, evalRef: ref, test: { testId: `${file.path}::value` }, evidence: '场景争议',
+    }) })
+  }
+  assert.equal((await f.run()).state, 'manual')
+  assert.ok(!f.writes.some(([, v]) => v.context === 'bruma/review' && v.state === 'success'))
+  f.nextHead(); assert.equal((await f.run(f.make())).state, 'manual'); assert.equal(f.runs.length, 3)
+})
+
+test('作者修复时 base 同时前移：不复用已过用例，失败次数不被重置', { timeout: 14000 }, async t => {
+  const f = setup(t)
+  f.state.answer = { files: [file, other], cases: [item, second], gaps: [] }
+  assert.equal((await f.run()).state, 'repair')
+  f.nextHead(); f.moveBase()
+  const next = await f.run(f.make())
+  assert.deepEqual(f.runs.slice(3), [['test'], ['eval', file.path, other.path], ['eval', file.path, other.path]])
+  assert.equal(next.state, 'manual'); assert.equal(f.inputs.length, 1)
+})
+
+test('原件丢失不让模型改写；普通检查失败与装依赖失败有不同说明', { timeout: 15000 }, async t => {
+  const f = setup(t)
+  assert.equal((await f.run()).state, 'success')
+  f.g('--git-dir', join(f.root, 'origin.git'), 'update-ref', '-d', ref)
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.inputs.length, 1)
+  for (const [log, reason] of [['not ok 1 demo', '测试失败'], ['npm ERR! unavailable', '检查未跑通']]) {
+    const x = setup(t), source = JSON.parse(readFileSync(join(x.project.path, '.bruma/project.yml')))
+    source.ci.stages.test = [`printf '${log}\\n'; exit 1`]
+    x.project.config.ci.stages.test = source.ci.stages.test
+    x.project.revision = digest(JSON.stringify(source)); x.put('.bruma/project.yml', JSON.stringify(source))
+    const result = await x.run()
+    assert.equal(result.state, 'repair'); assert.ok(result.reason.includes(reason), result.reason)
+    assert.equal(x.inputs.length, 0); assert.equal(x.writes.length, 1)
+  }
+})

@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { boxRun, Unavailable, withSnapshot, matchCases } from '../../mac/executor/ci-snapshot.mjs'
+import { junitCases, junitResults } from '../../mac/executor/junit.ts'
+import { digest, file, fixture, item } from './ci-fixture.mjs'
+
+test('真实分叉合并和基线都从 HEAD 归档，主仓配置不进快照', async t => {
+  const f = fixture(t), { task, g } = f
+  const before = g('worktree', 'list')
+  const box = async (entry, cwd, args, env) => {
+    assert.deepEqual(args.slice(-2), ['--config', join(f.project.path, '.bruma/project.yml')])
+    assert.equal(env.BRUMA_CONFIG_REVISION, f.project.revision)
+    const sha = g('-C', cwd, 'rev-parse', 'HEAD')
+    if (args[0] === 'eval') assert.equal(g('show', `${sha}:${file.path}`), file.content.trim())
+    const exit = await f.box(entry, cwd, args, env)
+    const result = JSON.parse(readFileSync(join(env.BRUMA_RUN_DIR, 'result.json')))
+    assert.equal(result.head, sha)
+    return exit
+  }
+  await withSnapshot(f, async tree => {
+    assert.equal(g('show', '-s', '--format=%P', tree.merged), `${task.base} ${task.head}`)
+    assert.equal(await boxRun({ ...f, box }, tree, tree.merged, ['test']), true)
+    for (const parent of [tree.merged, task.base]) {
+      const rows = await boxRun({ ...f, box }, tree, parent, ['eval'], [file])
+      assert.equal(matchCases([item], rows)[0].state, parent === task.base ? 'failed' : 'passed')
+    }
+    await assert.rejects(tree.snapshot(tree.merged, [{ ...file, path: 'value.mjs' }]), /路径冲突/)
+    f.put('.bruma/project.yml', 'changed')
+    await assert.rejects(boxRun(f, tree, tree.merged, ['test']), /配置/)
+  })
+  assert.equal(g('worktree', 'list'), before)
+  assert.equal(g('rev-parse', 'HEAD'), task.head)
+  assert.equal(g('status', '--porcelain'), '')
+})
+
+test('真实 Node JUnit：只跑了其他文件的同名用例不能替选定测试通过', async t => {
+  const f = fixture(t)
+  f.g('switch', '-q', 'trunk')
+  f.put('value.test.mjs', file.content.replace('../../value.mjs', './value.mjs'))
+  f.task.base = f.commit('existing test')
+  f.g('switch', '-q', 'author')
+  f.publish()
+  const source = JSON.parse(readFileSync(join(f.project.path, '.bruma/project.yml')))
+  source.ci.stages.eval = ['node --test --test-reporter=junit value.test.mjs > "$OUT/eval.xml"']
+  f.project.config.ci.stages.eval = source.ci.stages.eval
+  f.project.revision = digest(JSON.stringify(source))
+  f.put('.bruma/project.yml', JSON.stringify(source))
+  const selected = { ...file, content: file.content.replace('value, 2', 'value, 3') }
+  await withSnapshot(f, async tree => {
+    const rows = await boxRun(f, tree, tree.merged, ['eval'], [selected])
+    assert.equal(rows[0].state, 'passed')
+    assert.throws(() => matchCases([item], rows), /来源|缺失/)
+  })
+})
+
+test('拒绝缺失、串轮、错误阶段和校验不符的真实格式结果', async t => {
+  const f = fixture(t)
+  await withSnapshot(f, async tree => {
+    for (const change of ['missing', 'head', 'steps', 'artifacts', 'digest']) {
+      const box = async (...args) => {
+        const code = await f.box(...args)
+        const path = join(args[3].BRUMA_RUN_DIR, 'result.json')
+        const result = JSON.parse(readFileSync(path))
+        if (change === 'missing') rmSync(path)
+        else {
+          if (change === 'digest') result.artifacts[0].sha256 = 'old'
+          else result[change] = []
+          writeFileSync(path, JSON.stringify(result))
+        }
+        return code
+      }
+      await assert.rejects(boxRun({ ...f, box }, tree, tree.merged, ['eval'], [file]), /ENOENT|不符|缺少/)
+    }
+  })
+})
+
+test('export-ignore 丢失实际测试文件时阻断', async t => {
+  const f = fixture(t, { ignored: true })
+  await assert.rejects(withSnapshot(f, tree => boxRun(f, tree, tree.merged, ['eval'], [file])), /归档/)
+})
+
+test('冲突阻断，不移动作者分支', async t => {
+  const f = fixture(t, { conflict: true })
+  const before = f.g('rev-parse', 'author')
+  await assert.rejects(() => withSnapshot({ task: f.task, project: f.project, guard: f.guard }, async () => {}), /冲突/)
+  assert.equal(f.g('rev-parse', 'author'), before)
+})
+
+test('缺报告、错误提交、重复和跳过用例均不放行', async t => {
+  const f = fixture(t)
+  await assert.rejects(() => withSnapshot({ task: f.task, project: f.project, guard: f.guard }, async tree => {
+    await boxRun({ project: f.project, entry: f.entry, box: f.box, guard: f.guard }, tree, tree.merged, ['eval'], [{ ...file, content: file.content.replace('value', 'missing') }])
+  }), /JUnit|用例|结果|BoxCI/)
+  const row = { name: item.name, file: item.file, state: 'passed', detail: '' }
+  assert.throws(() => matchCases([item], [row, { name: 'other', state: 'failed' }]), /无法归属/)
+  assert.throws(() => matchCases([item, item], [row]), /重复/)
+  assert.throws(() => matchCases([item], [{ ...row, state: 'invalid' }]), /未运行/)
+})
+
+test('JUnit 以明确的 file 为准；无 file 时接受可定位的 classname，不认裸名或通用类名', () => {
+  const xml = attrs => `<testsuite><testcase name="value" ${attrs}/></testsuite>`
+  const run = attrs => matchCases([item], junitCases(xml(attrs)))[0]
+  for (const attrs of [`file="./${item.file}"`, `file="/work/src/${item.file}" classname="test"`,
+    `classname="${item.file}"`, 'classname=".bruma.tests.pr1-value.test"', 'classname=".bruma\\tests\\pr1-value.test.mjs"']) {
+    assert.equal(run(attrs).file, item.file)
+  }
+  for (const attrs of ['', 'classname="test"', 'classname="pr1-value.test"', `classname="other/${item.file}"`,
+    `file="other.mjs" classname="${item.file}"`]) assert.throws(() => run(attrs), /来源/)
+  assert.deepEqual(junitResults(xml('file="x" classname="suite"')), [{ name: 'suite::value', state: 'passed', detail: '' }])
+})
+
+test('Node 多文件无 file：仅接受快照中恰好选定的文件集合', async t => {
+  const f = fixture(t)
+  const second = { path: '.bruma/tests/pr1-second.test.mjs', content: file.content.replace("test('value'", "test('second'") }
+  await withSnapshot(f, async tree => {
+    const rows = await boxRun(f, tree, tree.merged, ['eval'], [file, second])
+    assert.deepEqual(matchCases([item, { ...item, name: 'second', file: second.path }], rows).map(r => r.state), ['passed', 'passed'])
+    const existing = await tree.snapshot(tree.merged, [second])
+    const mixed = await boxRun(f, tree, existing, ['eval'], [file])
+    assert.throws(() => matchCases([item], mixed), /来源/)
+  })
+})
+
+test('BoxCI 75 视为暂不可用，不伪造通过', async t => {
+  const f = fixture(t)
+  const unavailable = { ...f, box: async () => 75 }
+  await assert.rejects(() => withSnapshot({ task: f.task, project: f.project, guard: f.guard }, async tree =>
+    boxRun({ project: f.project, entry: f.entry, box: unavailable.box, guard: f.guard }, tree, tree.merged, ['test'])), Unavailable)
+})

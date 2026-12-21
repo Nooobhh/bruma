@@ -8,7 +8,8 @@
  */
 import { readFileSync } from 'node:fs'
 import { FULL_LABEL, LANE_NAME, LANE_STATUS, codeSize, laneOf, parseNumstat, type Lane } from '../executor/lanes.ts'
-import { CHECK_STATUS, DeliveryError, deliveryFrom, type DeliveryConfig } from '../executor/delivery.ts'
+import { CHECK_STATUS } from '../executor/evidence.ts'
+import { DeliveryError, deliveryFrom, type DeliveryConfig } from '../executor/delivery-config.ts'
 import { PROJECT_FILE, ProjectError, parseProjectFile, type ProjectFile } from '../executor/project.ts'
 import { parseWorktrees } from '../executor/cleanup.ts'
 import { TITLE_HINT, titleProblem } from '../hooks/guard.mjs'
@@ -50,6 +51,29 @@ export type Shipped =
   | { kind: 'big'; lane: Lane; lines: number }
 
 const quiet = (promise: Promise<string>) => promise.then(text => text.trim(), () => '')
+
+/** 独立常驻实例的入口。PR 和合入提交分别占位，只有显式配置的能力才交给步骤。 */
+export function shipPlan<T>(kind: string, ci: Pick<DeliveryConfig, 'check' | 'evaluate'> | undefined, run: T,
+  cd?: { merge: T; version?: T; publish?: T; verify?: T }) {
+  const steps: { name: string; capability: 'ci' | 'cd'; run: T }[] = []
+  if (kind === 'pr') {
+    if (ci && !ci.check.length) return steps
+    if (ci) steps.push({ name: ci.evaluate ? '检查合并结果并对照评估' : '检查合并结果', capability: 'ci', run })
+    if (cd) steps.push({ name: '合并', capability: 'cd', run: cd.merge })
+  } else if (kind === 'publish' && cd) {
+    if (cd.version) steps.push({ name: '版本', capability: 'cd', run: cd.version })
+    if (cd.publish) steps.push({ name: '发布', capability: 'cd', run: cd.publish })
+    if (cd.verify) steps.push({ name: '核对', capability: 'cd', run: cd.verify })
+  }
+  return steps
+}
+
+/** 自动、手动的检查都只认实际跑过的那个 HEAD。 */
+export async function shipCheck<T>(commit: string, head: () => Promise<string>, check: () => Promise<T>): Promise<T> {
+  const result = await check()
+  if ((await head()).trim() !== commit) throw new ShipError(`检查期间这个工作区多了提交（别的会话在这里提交了？），测的不一定是要合入的 ${commit.slice(0, 7)}，请确认后重试`)
+  return result
+}
 
 /** PR 交给交付时说的话。PR 是 ship 在子进程里开的，桌面应用看不到，不会自动挂到会话上；
  * 在 Claude Code 里（CLAUDECODE=1）让 agent 在回复里用 <pr-created> 写出链接，应用认这个标记。 */
@@ -183,10 +207,8 @@ export async function ship(io: ShipIO, options: ShipOptions = {}): Promise<Shipp
     const checked = lane.lane === 'direct' && delivery.check.length > 0
     if (checked) {
       io.say(`跑检查：boxci run ${delivery.check.join(' ')}`)
-      const code = await io.check(delivery.check)
+      const code = await shipCheck(commit, () => io.git(['rev-parse', 'HEAD']), () => io.check(delivery.check))
       if (code !== 0) throw new ShipError(`检查没过（退出码 ${code}），没有合入 ${base}：修好提交后再跑 bruma ship`)
-      // 检查跑的是工作区当时的 HEAD（排队等机器时可能过了好几分钟）：这期间多了提交，测的就不一定是要合入的这个。
-      if ((await io.git(['rev-parse', 'HEAD'])).trim() !== commit) throw new ShipError(`检查期间这个工作区多了提交（别的会话在这里提交了？），测的不一定是要合入的 ${commit.slice(0, 7)}，没有合入 ${base}：确认后再跑 bruma ship`)
     }
     // 推的是检查过的那个提交，不是 HEAD：检查的工夫别的会话可能往这个工作区里加了提交。
     try { await io.git(['push', '-q', 'origin', `${commit}:refs/heads/${base}`]) }

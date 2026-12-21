@@ -65,7 +65,7 @@ function project(options) {
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })
   if (top.status !== 0) throw new UsageError('要在一个 git 仓库里运行')
   const root = top.stdout.trim()
-  const config = loadConfig(options.config ?? configFile(root))
+  const config = loadConfig(options.config ?? configFile(root), process.env.BRUMA_CONFIG_REVISION)
   // 项目名按主仓库的目录认：在 worktree 里跑也是同一个项目（同一份机器上的目录和缓存），不按 worktree 的目录名另算一个。
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim()
   return { root, config, name: config.name ?? basename(basename(common) === '.git' ? dirname(common) : root) }
@@ -106,11 +106,23 @@ function wake(box) {
   }
 }
 
+let snapshot
+function pack(root, archive, format) {
+  git(root, ['archive', `--format=${format}`, '-o', archive, snapshot])
+  if (!workerDir) return
+  // .gitattributes 的 export-ignore/export-subst 会让归档与 Git 树不同，核对实际送出的字节。
+  const expected = JSON.parse(process.env.BRUMA_TEST_FILES ?? '[]')
+  for (const [file, digest] of expected) {
+    const read = spawnSync('tar', ['-xOf', archive, '--', file], { maxBuffer: 16 * 1024 * 1024 })
+    if (read.status !== 0 || createHash('sha256').update(read.stdout).digest('hex') !== digest) throw new UsageError(`归档缺少评估测试或内容不符：${file}`)
+  }
+}
+
 function upload(box, root, dir, script) {
   const temp = mkdtempSync(join(tmpdir(), 'boxci-'))
   try {
     const archive = join(temp, 'src.tgz')
-    git(root, ['archive', '--format=tar.gz', '-o', archive, 'HEAD'])
+    pack(root, archive, 'tar.gz')
     const fd = openSync(archive, 'r')
     try {
       must(remote(box, `mkdir -p ${dir} && rm -rf ${dir}/src && mkdir ${dir}/src && tar -xz -C ${dir}/src`, { timeout: 600, stdinFd: fd }), '上传代码')
@@ -185,10 +197,21 @@ function report(result) {
   console.log(`  日志 ${result.log}`)
 }
 
+// Worker 传本次专用的空目录，不改变机器锁的位置，也不取可能属于其他轮次的 latest.json。
+const workerDir = process.env.BRUMA_RUN_DIR
+function runDirectory(name, commit) {
+  if (workerDir) return workerDir
+  const path = join(HOME, name, commit)
+  rmSync(path, { recursive: true, force: true })
+  mkdirSync(path, { recursive: true })
+  return path
+}
+
 /** 记下结果、失败时显示日志最后一段、打印汇总。 */
 function finish(result, runDir, verbose) {
+  if (workerDir) result.head = snapshot
   writeFileSync(join(runDir, 'result.json'), JSON.stringify(result, null, 2) + '\n')
-  writeFileSync(join(HOME, result.project, 'latest.json'), JSON.stringify(result, null, 2) + '\n')
+  if (!workerDir) writeFileSync(join(HOME, result.project, 'latest.json'), JSON.stringify(result, null, 2) + '\n')
   if (!result.ok && !verbose) {
     const tail = readFileSync(result.log, 'utf8').split('\n').filter(line => !line.startsWith('::boxci::')).slice(-40).join('\n')
     console.log(`\n—— 日志最后 40 行 ——\n${tail}`)
@@ -203,20 +226,19 @@ function finish(result, runDir, verbose) {
  */
 async function runLocal({ root, config, name, steps, commit, version, options }) {
   const work = mkdtempSync(join(tmpdir(), `boxci-${name}-`))
-  const runDir = join(HOME, name, commit)
   try {
-    rmSync(runDir, { recursive: true, force: true })
-    mkdirSync(runDir, { recursive: true })
+    const runDir = runDirectory(name, commit)
     mkdirSync(join(work, 'src'))
     const startedAt = new Date().toISOString()
     console.log(`在本机跑 ${name} ${commit}（${[...new Set(options.stages)].join('、')} 是声明了在本机跑的阶段）`)
-    git(root, ['archive', '--format=tar', '-o', join(work, 'src.tar'), 'HEAD'])
+    pack(root, join(work, 'src.tar'), 'tar')
     const unpacked = spawnSync('tar', ['-x', '-f', join(work, 'src.tar'), '-C', join(work, 'src')], { encoding: 'utf8' })
     if (unpacked.status !== 0) throw new BoxError(`解开代码失败：${(unpacked.stderr ?? '').trim()}`)
     writeFileSync(join(work, 'run.sh'), renderScript({ dir: work, commit, version, env: config.env, steps }))
     const log = join(runDir, 'run.log')
     // 自成一个进程组：中断时连它起的命令一起结束。
-    const child = spawn('bash', [join(work, 'run.sh')], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    const { BRUMA_RUN_DIR, BRUMA_TEST_FILES, BRUMA_CONFIG_REVISION, ...env } = process.env
+    const child = spawn('bash', [join(work, 'run.sh')], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     await watch(child, steps, log, options.verbose, () => { console.log('收到中断，正在停掉'); try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill() } })
     const tsv = join(work, 'result.tsv')
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
@@ -246,20 +268,19 @@ async function runLocal({ root, config, name, steps, commit, version, options })
 async function run(options) {
   const { root, config, name } = project(options)
   const steps = planSteps(config, options.stages)
-  const commit = git(root, ['rev-parse', '--short', 'HEAD'])
+  snapshot = git(root, ['rev-parse', 'HEAD'])
+  const commit = git(root, ['rev-parse', '--short', snapshot])
   const version = git(root, ['describe', '--tags', '--always'])
   if (git(root, ['status', '--porcelain'])) console.log(`注意：工作区有没提交的改动，这一轮跑的是已提交的 ${commit}`)
   // 点名了机器（--box）就上机器。
   if (options.box === 'worker' || (!options.box && runsLocally(config, options.stages))) return runLocal({ root, config, name, steps, commit, version, options })
   const box = options.box ?? config.box ?? DEFAULT_BOX
   const dir = `${REMOTE_ROOT}/${name}`
-  const runDir = join(HOME, name, commit)
   const unlock = await lock(box)
   let restore = () => {}
   try {
     restore = wake(box)
-    rmSync(runDir, { recursive: true, force: true })
-    mkdirSync(runDir, { recursive: true })
+    const runDir = runDirectory(name, commit)
     const startedAt = new Date().toISOString()
     process.stdout.write(must(remote(box, 'bash -s', { timeout: 600, input: renderRoom({ dir, room: { root: REMOTE_ROOT } }) }), '腾地方').replace(/^::boxci:: note /gm, '  '))
     console.log(`上传 ${name} ${commit}`)

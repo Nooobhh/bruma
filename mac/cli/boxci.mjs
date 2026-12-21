@@ -1,4 +1,5 @@
 // boxci 的纯逻辑：读配置、排出要跑的步骤、生成在机器上执行的脚本、解析结果。不碰网络和 instabox。
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
@@ -18,9 +19,10 @@ export function configFile(root) {
   return existsSync(project) && /^stages:/m.test(readFileSync(project, 'utf8')) ? project : join(root, '.boxci.yml')
 }
 
-export function loadConfig(path) {
+export function loadConfig(path, revision) {
   let text
   try { text = readFileSync(path, 'utf8') } catch { throw new UsageError(`找不到配置文件 ${path}`) }
+  if (revision && createHash('sha256').update(text).digest('hex') !== revision) throw new UsageError('检查配置已变化')
   let raw
   try { raw = parse(text) } catch (error) { throw new UsageError(`${path} 不是合法的 YAML：${error.message}`) }
   if (path.endsWith(PROJECT_FILE)) raw = boxciPart(raw)
@@ -30,6 +32,11 @@ export function loadConfig(path) {
 /** project.yml 里归 boxci 管的那几项；别的项由中台和交付去查。 */
 export function boxciPart(raw) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
+  if (raw.ci !== undefined) {
+    if (!raw.ci || typeof raw.ci !== 'object' || Array.isArray(raw.ci)) throw new UsageError('ci 必须是键值结构')
+    const { check, evaluate, ...box } = raw.ci
+    return box
+  }
   return Object.fromEntries(['name', 'box', 'env', 'stages', 'local'].filter(key => raw[key] !== undefined).map(key => [key, raw[key]]))
 }
 

@@ -156,7 +156,7 @@ func main() {
 	menu.AddSeparator()
 	menu.Add("退出 Bruma").OnClick(func(*application.Context) { app.Quit() })
 	tray.AttachWindow(panel).WindowOffset(4)
-	tray.SetIcon(bruma.Dot(bruma.Waiting))
+	tray.SetTemplateIcon(bruma.TrayIcon)
 	tray.OnRightClick(func() {
 		panel.Hide()
 		tray.OpenMenu()
@@ -166,7 +166,6 @@ func main() {
 	last := ""
 	show := func(status bruma.Status, line string) {
 		application.InvokeSync(func() {
-			tray.SetIcon(bruma.Dot(status.Level))
 			tray.SetTooltip("Bruma：" + status.Text)
 			headline.SetLabel(status.Text)
 			detail.SetLabel(line)

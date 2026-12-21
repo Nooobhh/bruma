@@ -128,7 +128,7 @@ async function call(method, path, body) {
   try {
     response = await fetch(baseUrl() + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
   } catch {
-    console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的圆点）起的通道通不通。`)
+    console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的雁群图标）起的通道通不通。`)
     process.exit(75)
   }
   const data = await response.json().catch(() => ({}))
@@ -239,7 +239,7 @@ async function listen() {
   const query = new URLSearchParams(worker())
   let response
   try { response = await fetch(`${baseUrl()}/events?${query}`) }
-  catch { console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的圆点）起的通道通不通。`); process.exit(75) }
+  catch { console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的雁群图标）起的通道通不通。`); process.exit(75) }
   const decoder = new TextDecoder()
   let buffer = ''
   for await (const chunk of response.body) {
@@ -347,6 +347,7 @@ async function app() {
     mkdirSync(join(staging, 'Contents', 'Resources'), { recursive: true })
     const built = spawnSync('go', [...BUILD_ARGS, '-o', join(staging, 'Contents', 'MacOS', 'Bruma'), '.'], { cwd: join(REPO, 'mac', 'app'), env: { ...process.env, ...BUILD_ENV }, stdio: 'inherit' })
     if (built.status !== 0) { console.error('Bruma.app 构建失败（要 Go 和 Xcode 命令行工具），什么都没换'); process.exit(1) }
+    copyFileSync(join(REPO, 'mac', 'app', 'Bruma.icns'), join(staging, 'Contents', 'Resources', 'Bruma.icns'))
     writeFileSync(join(staging, 'Contents', 'Info.plist'), infoPlist())
     writeFileSync(join(staging, 'Contents', 'Resources', 'stamp'), want)
     const signed = spawnSync('codesign', ['--force', '--sign', '-', staging], { encoding: 'utf8' })

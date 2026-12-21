@@ -45,7 +45,7 @@ bruma hooks install    # guard, progress sync and doc review hooks for Claude Co
 
 ## Mac menu bar and dashboard
 
-Click the Bruma dot in the menu bar to see worker status, project and task counts, and up to four tasks that put items needing attention first. Choose **打开 Bruma** to open the dashboard. Closing the window keeps the worker running. Right-click the dot to open logs or quit.
+Click Bruma’s flock icon in the menu bar to see worker status, project and task counts, and up to four tasks that put items needing attention first. Choose **打开 Bruma** to open the dashboard. Closing the window keeps the worker running. Right-click the icon to open logs or quit.
 
 In standalone mode, **项目** lists discovered repositories and lets you toggle CI/CD for this Mac. **交付** shows pull requests and publish tasks. In hub mode, these pages show projects and open tickets assigned to this Mac. Click a task with a pull request to open it on GitHub.
 

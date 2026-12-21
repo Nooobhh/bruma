@@ -99,6 +99,12 @@ esac`)
     const settings = JSON.parse(readFileSync(join(share, 'executor.json'), 'utf8'))
     assert.equal(settings.repo, release); assert.equal(settings.workRoot, '/w'); assert.ok(existsSync(settings.node))
     assert.equal(readFileSync(stampFile, 'utf8'), stamp(join(release, 'mac', 'app')))
+    const plist = readFileSync(join(app, 'Contents', 'Info.plist'), 'utf8')
+    const icon = plist.match(/<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/)?.[1]
+    assert.ok(icon, 'Info.plist 声明了应用图标')
+    const resource = readFileSync(join(app, 'Contents', 'Resources', icon))
+    assert.equal(resource.toString('ascii', 0, 4), 'icns')
+    assert.equal(resource.readUInt32BE(4), resource.length)
     assert.ok(calls().some(line => line.startsWith('go build')), '构建了')
     assert.ok(calls().some(line => line.startsWith('launchctl bootstrap')) && existsSync(agent))
 

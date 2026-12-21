@@ -149,18 +149,27 @@ func TestFetchAndJudge(t *testing.T) {
 	}
 }
 
-func TestDot(t *testing.T) {
-	for level, want := range dotColors {
-		img, err := png.Decode(bytes.NewReader(Dot(level)))
-		if err != nil {
-			t.Fatal(err)
+func TestTrayIcon(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(TrayIcon))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模板只使用透明度，白底会把整块方形都染成菜单栏文字色。
+	var solid, clear int
+	bounds := img.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			_, _, _, alpha := img.At(x, y).RGBA()
+			switch alpha {
+			case 0:
+				clear++
+			case 0xffff:
+				solid++
+			}
 		}
-		if r, g, b, a := img.At(18, 18).RGBA(); uint8(r>>8) != want.R || uint8(g>>8) != want.G || uint8(b>>8) != want.B || a>>8 != 0xFF {
-			t.Fatalf("level %d 中间该是实心的 %v", level, want)
-		}
-		if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
-			t.Fatalf("level %d 角上该是透明的", level)
-		}
+	}
+	if solid == 0 || clear < bounds.Dx()*bounds.Dy()/2 {
+		t.Fatalf("菜单栏图标应有实心雁群和透明背景，实心 %d 像素，透明 %d 像素", solid, clear)
 	}
 }
 

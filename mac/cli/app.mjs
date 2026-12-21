@@ -38,6 +38,7 @@ export function infoPlist() {
   return plist(`  <key>CFBundleName</key><string>Bruma</string>
   <key>CFBundleIdentifier</key><string>${APP_LABEL}</string>
   <key>CFBundleExecutable</key><string>Bruma</string>
+  <key>CFBundleIconFile</key><string>Bruma.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>`)

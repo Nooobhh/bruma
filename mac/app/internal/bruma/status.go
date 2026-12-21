@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Level 是菜单栏圆点的颜色。
+// Level 决定面板和主窗口的状态灯颜色。
 type Level int
 
 const (
@@ -33,7 +33,7 @@ type Health struct {
 type Status struct {
 	generation string // 仅用于联系本次探测确认的独立 Worker
 	Level      Level  `json:"level"`
-	Text       string `json:"text"`               // 一句话：菜单第一行和图标的提示
+	Text       string `json:"text"`               // 面板和右键菜单第一行显示的状态
 	Hub        string `json:"hub,omitempty"`      // 中台的版本
 	Executor   string `json:"executor,omitempty"` // 这台执行方的版本
 }

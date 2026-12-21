@@ -43,8 +43,8 @@ header, footer, .brand, .section-title, .worker, .row, .status { display: flex; 
 header { font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--edge); }
 .brand { font-size: 17px; font-weight: 700; letter-spacing: -.5px; color: var(--text); }
 .brand::before {
-  content: 'b'; display: grid; place-items: center; width: 26px; height: 26px;
-  background: #c7baff; color: #241b40; font-size: 20px; border-radius: 8px;
+  content: ''; flex: none; width: 26px; height: 26px;
+  background: url('/bruma.svg') center / contain no-repeat;
 }
 .dot { width: 9px; height: 9px; flex: none; background: #e9af40; border-radius: 50%; }
 [data-level="2"] .dot { background: #41be91; }

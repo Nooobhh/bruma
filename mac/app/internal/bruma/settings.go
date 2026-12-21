@@ -1,4 +1,4 @@
-// Package bruma 是 Bruma.app（Mac 菜单栏应用）里不碰界面的部分：读设置、守子进程、看中台的状态、画菜单栏图标。
+// Package bruma 是 Bruma.app（Mac 菜单栏应用）里不碰界面的部分：读设置、守子进程、看中台的状态。
 package bruma
 
 import (

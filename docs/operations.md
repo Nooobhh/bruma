@@ -24,7 +24,7 @@
 
 ## Mac 上的执行方：Bruma.app
 
-点菜单栏圆点展开面板，按 Esc 或点外面收起。点「打开 Bruma」进入主窗口的概览、项目和交付页。窗口显示时每 15 秒刷新一次，右上角也可手动刷新。关闭主窗口后执行方继续运行。右键点圆点可查看执行方和应用日志，或选择「退出 Bruma」停止执行方。
+点菜单栏的雁群图标展开面板，按 Esc 或点外面收起。点「打开 Bruma」进入主窗口的概览、项目和交付页。窗口显示时每 15 秒刷新一次，右上角也可手动刷新。关闭主窗口后执行方继续运行。右键点图标可查看执行方和应用日志，或选择「退出 Bruma」停止执行方。
 
 独立模式读取常驻 Worker 最近发现的项目、配置问题和调度中的 PR 与发布任务。「项目」页的总开关和 `bruma worker cicd on`、`off` 共用本机设置。中台模式展示本机登记的项目和分配给本机的未结束工单。带有 PR 链接的任务可点开查看。
 
@@ -92,7 +92,7 @@ ci:
 
 **中台模式：**
 
-执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 常驻 Mac 菜单栏，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；中台模式下它守着可选的 SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。中台模式下菜单栏的圆点每 10 秒问一次中台：绿是执行方在线，黄是中台通、执行方没连上（正在起、正在换代码），红是连不上中台。退出后用 `bruma app install` 或从 Finder 打开再起。
+执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 常驻 Mac 菜单栏，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；中台模式下它守着可选的 SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。中台模式下，Bruma 每 10 秒查询一次中台。点开雁群图标可看面板上的状态灯，右键菜单的第一行会显示当前状态。绿色表示执行方在线，黄色表示中台可达、执行方还在连接，红色表示连不上中台。退出后用 `bruma app install` 或从 Finder 打开再起。
 
 Bruma.app 只由 launchd 起：从 Finder、终端打开的会交给 launchd 起它管的那个，自己退出，所以不会有两个 Bruma.app、两个执行方。发布时执行方收到 SIGHUP 在进程里换上新代码，手上的交付接着跑完再退出、由 Bruma.app 重起；`mac/app` 变了才重新构建 Bruma.app，新构建的先自检一次（起来、画一次菜单栏就退出）才换上，它等执行方换完代码自己退出，launchd 用新的拉起。Bruma.app 起来时读设置（`executor.json`），在跑时 `app install` 不改它：要换（`--tunnel`、`--worker` 等）得重起 Bruma.app，执行方手上的活会断，所以先挑个没活的时候 `app remove`，再带新参数装；node 沿用上次装时的。执行方以前装在 Alma 的插件里，Alma 会让闲着的插件休眠、执行方跟着停，所以搬了出来，插件已经删了。
 

@@ -4,6 +4,12 @@
  * 这里把系统代理（scutil --proxy）读成环境变量，交给执行方起的命令：系统代理开着就走，关了就直连。
  */
 import { execFileSync } from 'node:child_process'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+// launchd 的 PATH 只有系统目录。只读本机元数据的 Git 不需要查询系统代理。
+export const PATH = [join(homedir(), '.local/bin'), join(homedir(), '.local/share/npm/bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH ?? '/usr/bin:/bin'].join(':')
+export const childEnv = (localOnly = false): NodeJS.ProcessEnv => ({ ...process.env, ...(localOnly ? {} : systemProxy()), PATH })
 
 const LOCAL = ['localhost', '127.0.0.1', '::1']
 

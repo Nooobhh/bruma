@@ -4,35 +4,27 @@
  * 已经过了的步骤不重做。审查不检出 PR 的代码：只给 diff，由只读的 Codex 审、交回 JSON。
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parse } from 'yaml'
 import type { Codex } from './codex.ts'
 import type { Critic } from './critic.ts'
 import type { Judge } from './judge.ts'
 import { parseEvaluatorReply, evaluatorMessage, type Evaluation, type EvaluationInput } from './evaluator.ts'
+import { EvaluationMergeConflict, mergedHead } from './merged.ts'
 import { junitResults } from './junit.ts'
 import type { Approval, ApprovalRequest } from '../../shared/approval.ts'
 import { describeFailure, logPath } from './failure.ts'
 import { repoName, tag } from '../../shared/notice.ts'
-import { DOCS, FREE_DOCS, FULL_LABEL, LANE_STATUS, isDoc, matches, laneFromStatus, laneOf, parseLanes, parseNumstat, type Lane, type LaneRules } from './lanes.ts'
+import { codeDiff, DOCS, FREE_DOCS, FULL_LABEL, LANE_STATUS, isDoc, matches, laneFromStatus, laneOf, parseLanes, parseNumstat, type Lane, type LaneRules } from './lanes.ts'
 import { LEGACY_DELIVERY_FILE, PROJECT_FILE, ProjectError, parseProjectFile } from './project.ts'
+import { DeliveryError, deliveryFrom, type DeliveryConfig } from './delivery-config.ts'
+export { DeliveryError, deliveryFrom, parseDeliveryConfig, type DeliveryConfig } from './delivery-config.ts'
 import { cutRelease, released } from './version.ts'
 
-export const REVIEW_STATUS = 'bruma/review'
-export const CHECK_STATUS = 'bruma/check'
-export const MERGE_STATUS = 'bruma/merge'
-/** 记在合并提交上：上线了是 success，发布或核对没成是 failure（描述里写第几次）。 */
-export const PUBLISH_STATUS = 'bruma/publish'
-export const EVALUATION_STATUS = 'bruma/evaluation'
-export const CONFIRM_STATUS = 'bruma/confirm'
-/** 合并后发布（含核对线上版本）最多自动试几次。 */
-export const MAX_PUBLISHES = 3
+import { evaluatorStatus, evaluationBlocks, REVIEW_STATUS, CHECK_STATUS, MERGE_STATUS, PUBLISH_STATUS, CONFIRM_STATUS, RETURNED_LABEL, HANDED, ownBranch, returnedLabel } from './evidence.ts'
+export { REVIEW_STATUS, CHECK_STATUS, MERGE_STATUS, PUBLISH_STATUS, EVALUATION_STATUS, CONFIRM_STATUS, MAX_PUBLISHES, RETURNED_LABEL, ownBranch, returnedLabel } from './evidence.ts'
 /** 头提交上有这些状态失败，就是在等人推新提交，定时查 GitHub 时不再重跑。 */
 export const STATUSES = [REVIEW_STATUS, CHECK_STATUS, MERGE_STATUS]
-/** 审查轮数用完时审查状态说明的结尾：读状态时靠它认出“交给人了”。 */
-const HANDED = '，交给人'
 const MARKER = '<!-- bruma:review -->'
 /** 每轮审查意见末尾记下审的是哪个头提交：意见贴上了、失败状态却没写成时，靠它认出这个提交已经审过。 */
 const HEAD_MARK = /\n*<!-- bruma:head (\w+) -->\s*$/
@@ -41,8 +33,6 @@ const CRITIC_MARKER = '<!-- bruma:critic -->'
 export const MAX_ROUNDS = 3
 /** 文档名单在 lanes.ts：FREE_DOCS 可以直接推默认分支；只改 DOCS 的不检查、不单独发布，跟下一次发布上线，手推的也不算绕过。 */
 export { DOCS, FREE_DOCS }
-/** 打回时贴在 PR 上的标签：PR 转成草稿在等修。有它的草稿推了新提交由交付转回正式；你自己开的草稿没有它，不碰。 */
-export const RETURNED_LABEL = '打回待修'
 const REVIEW_MS = 30 * 60_000
 /** 审查的 Codex 连续这么久一条输出都没有就算卡住。 */
 const REVIEW_QUIET_MS = 10 * 60_000
@@ -54,24 +44,9 @@ const VERSION_MS = 5 * 60_000
 /** 刚推上来的提交，GitHub 要过一阵才认出它属于哪个 PR；这段时间里查不到 PR 先不算绕过，下次再看。 */
 const SETTLE_MS = 10 * 60_000
 
-export interface DeliveryConfig {
-  /** 审查要点文件，在 main 上。 */
-  review?: string
-  /** 检查时 `boxci run` 的阶段；不写就不检查。 */
-  check: string[]
-  merge: 'squash' | 'merge' | 'rebase'
-  /** 合并后在 Mac 上、在合并后的代码里跑的发布命令；拿得到 `BRUMA_COMMIT`（切了版本就是版本提交）。 */
-  publish?: string
-  /** 读线上版本的命令，输出 JSON，含 version。 */
-  health?: string
-  /** 切版本时改版本号文件的命令（版本号不只记在 package.json 里的项目）；拿得到 `BRUMA_VERSION`。 */
-  version?: string
-  evaluate?: { stage: string; dir: string; junit: string; examples: string[] }
-  /** 发布后最多等多少秒线上版本对上。 */
-  wait: number
-}
 export interface Reviewer { effort: string }
-export interface Shell { code: number | null; output: string }
+import type { Shell } from './shell.ts'
+export type { Shell } from './shell.ts'
 export interface DeliveryIO {
   /** gh 命令，返回标准输出；失败时抛错。 */
   gh(args: string[]): Promise<string>
@@ -119,9 +94,6 @@ export type Delivered =
   | { kind: 'closed' }
   /** 从别人的分叉开的 PR：交付不碰，留给人自己处理。 */
   | { kind: 'foreign' }
-
-export class DeliveryError extends Error {}
-class EvaluationMergeConflict extends DeliveryError {}
 
 /**
  * 发布命令用这个退出码说“自动能发的都发了，还有一步要人做”（比如改了数据库容器的写法，要先备份数据库再手动起）：
@@ -226,61 +198,6 @@ export async function lanesAt(file: (path: string) => Promise<string | undefined
   catch (error) { throw error instanceof ProjectError ? new DeliveryError(error.message) : error }
 }
 
-/** 按文件是哪一种取出交付配置。project.yml 里 check 写的阶段要在 stages 里有。 */
-export function deliveryFrom(path: string, source: string): DeliveryConfig {
-  if (path !== PROJECT_FILE) return parseDeliveryConfig(source)
-  let project
-  try { project = parseProjectFile(source) } catch (error) { throw error instanceof ProjectError ? new DeliveryError(error.message) : error }
-  if (!project.delivery) throw new DeliveryError(`${PROJECT_FILE} 没有启用自动交付：不应调用交付流程`)
-  const config = deliveryOf(project.delivery, `${PROJECT_FILE} 的 delivery`)
-  const missing = config.check.filter(stage => !project.stages.includes(stage))
-  if (missing.length) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.check 写了 ${missing.join('、')}，stages 里没有这个阶段`)
-  if (config.evaluate && !project.stages.includes(config.evaluate.stage)) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.evaluate.stage 写了 ${config.evaluate.stage}，stages 里没有这个阶段`)
-  return config
-}
-
-/** 旧的 delivery.yml；没有这个文件（undefined）时只审查和合并。 */
-export function parseDeliveryConfig(source: string | undefined): DeliveryConfig {
-  return deliveryOf((source ? parse(source) : {}) ?? {}, LEGACY_DELIVERY_FILE)
-}
-
-function deliveryOf(raw: unknown, where: string): DeliveryConfig {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new DeliveryError(`${where} 最外层要是键值对`)
-  const { review, check, merge, publish, health, wait, version, evaluate, ...extra } = raw as Record<string, unknown>
-  if (Object.keys(extra).length) throw new DeliveryError(`${where} 里不认识 ${Object.keys(extra).join('、')}`)
-  const text = (value: unknown, name: string) => {
-    if (value === undefined) return undefined
-    if (typeof value !== 'string' || !value.trim()) throw new DeliveryError(`${where} 的 ${name} 要写成一段文字`)
-    return value.trim()
-  }
-  const stages = check === undefined ? [] : Array.isArray(check) ? check : [check]
-  if (stages.some(stage => typeof stage !== 'string' || !/^[\w.-]+$/.test(stage))) throw new DeliveryError(`${where} 的 check 要写 boxci 的阶段名`)
-  const how = merge ?? 'squash'
-  if (how !== 'squash' && how !== 'merge' && how !== 'rebase') throw new DeliveryError(`${where} 的 merge 只能是 squash、merge、rebase`)
-  const seconds = wait ?? 120
-  if (typeof seconds !== 'number' || seconds <= 0) throw new DeliveryError(`${where} 的 wait 要写秒数`)
-  const config: DeliveryConfig = { check: stages as string[], merge: how, wait: seconds }
-  if (evaluate !== undefined) {
-    if (!evaluate || typeof evaluate !== 'object' || Array.isArray(evaluate)) throw new DeliveryError('evaluate must be a mapping')
-    const value = evaluate as Record<string, unknown>
-    const stage = text(value.stage, 'evaluate.stage'), dir = text(value.dir, 'evaluate.dir')
-    const junit = text(value.junit, 'evaluate.junit')
-    if (!stage || !dir || !junit || Object.keys(value).some(key => !['stage', 'dir', 'junit', 'examples'].includes(key))) throw new DeliveryError('evaluate needs stage, dir, junit, and optional examples')
-    const normalizedDir = dir.replace(/\\/g, '/')
-    if (normalizedDir.startsWith('/') || normalizedDir.split('/').some(part => part === '..') || normalizedDir.split('/').includes('')) throw new DeliveryError('evaluate.dir must be a safe project-relative directory')
-    const configuredJUnit = junit.replace(/\\/g, '/')
-    const normalizedJUnit = configuredJUnit.startsWith('$OUT/') ? configuredJUnit : '$OUT/' + configuredJUnit.replace(/^\/+/, '')
-    if (normalizedJUnit.split('/').some(part => part === '..') || normalizedJUnit === '$OUT/' || normalizedJUnit.split('/').includes('')) throw new DeliveryError('evaluate.junit must point to a file under $OUT')
-    if (value.examples !== undefined && (!Array.isArray(value.examples) || value.examples.some(item => typeof item !== 'string' || item.startsWith('/') || item.split('/').includes('..')))) throw new DeliveryError('evaluate.examples must be safe project-relative paths')
-    config.evaluate = { stage, dir: normalizedDir.replace(/\/+$/g, ''), junit: normalizedJUnit, examples: (value.examples ?? []) as string[] }
-  }
-  const points = text(review, 'review'); if (points) config.review = points
-  const ship = text(publish, 'publish'); if (ship) config.publish = ship
-  const live = text(health, 'health'); if (live) config.health = live
-  const bump = text(version, 'version'); if (bump) config.version = bump
-  return config
-}
-
 /** 从审查的最后回复里取出 findings。 */
 export function parseFindings(said: string): Finding[] {
   const json = said.slice(said.indexOf('{'), said.lastIndexOf('}') + 1)
@@ -308,16 +225,7 @@ export function repeatNote(findings: Finding[]): string {
 export const fixing = (pr: { head?: { ref?: string }; title?: string }): boolean =>
   /^(fix|hotfix)\//.test(pr.head?.ref ?? '') || /^(fix|hotfix)\b/i.test(pr.title ?? '')
 
-/**
- * 审查只看代码：PR 的 diff 按 `diff --git a/旧 b/新` 分段，两头都是文档的那段去掉。
- * 认不出路径的段（带引号的中文路径等）留着照审。
- */
-export function codeDiff(diff: string, doc: (path: string) => boolean): string {
-  return diff.split(/^(?=diff --git )/m).filter(part => {
-    const paths = /^diff --git a\/(.+) b\/(.+)\n/.exec(part)
-    return !paths || !doc(paths[1]!) || !doc(paths[2]!)
-  }).join('')
-}
+export { codeDiff } from './lanes.ts'
 
 export function reviewPrompt(points: string | undefined, goal: string, earlier: string[], rejected: string[] = [], fix = false): string {
   return [
@@ -338,11 +246,6 @@ export function reviewPrompt(points: string | undefined, goal: string, earlier: 
   ].filter(Boolean).join('\n\n')
 }
 
-/** PR 的头分支在本仓库里（不是从别人的分叉开的）：交付只处理这种 PR。 */
-export const ownBranch = (repo: string, pull: { head?: { repo?: { full_name?: string } | null } }): boolean =>
-  String(pull.head?.repo?.full_name).toLowerCase() === repo.toLowerCase()
-/** PR 上贴着打回的标签。 */
-export const returnedLabel = (pull: { labels?: { name?: string }[] }): boolean => !!pull.labels?.some(label => label.name === RETURNED_LABEL)
 const tail = (text: string, lines = 40) => text.split('\n').filter(line => line.trim()).slice(-lines).join('\n')
 const listFindings = (findings: Finding[]) => findings.map((item, index) => `${index + 1}. **${item.title}**\n   ${item.text.replace(/\n/g, '\n   ')}`).join('\n')
 
@@ -364,9 +267,6 @@ export class Delivery {
   }
   private async setStatus(sha: string, context: string, state: 'success' | 'failure', description: string): Promise<void> {
     await this.api(`statuses/${sha}`, '-X', 'POST', '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${[...description].slice(0, 140).join('')}`)
-  }
-  private evaluatorStatus(item: Evaluation['cases'][number]): string {
-    return 'bruma/eval/' + createHash('sha256').update(item.file + '::' + item.name).digest('hex').slice(0, 16)
   }
   /** 头提交上 bruma 的哪些状态失败了。 */
   async failed(sha: string): Promise<string[]> {
@@ -617,7 +517,7 @@ export class Delivery {
     const previousResults = savedBaseCommit === baseCommit ? await this.previousEvaluationResults(head, evaluation.cases, !fresh) : new Map<string, string>()
     const historicalFailures = await this.failedEvaluationCases(evaluation.cases)
     const hasPreviousEvaluation = previousResults.size > 0
-    const toRun = evaluation.cases.filter(item => previousResults.get(this.evaluatorStatus(item)) !== 'success' && !invalidTests.has(item.file + '::' + item.name))
+    const toRun = evaluation.cases.filter(item => previousResults.get(evaluatorStatus(item)) !== 'success' && !invalidTests.has(item.file + '::' + item.name))
     let ranResults = hasPreviousEvaluation && toRun.length === 0 ? [] : await this.runMergedEvaluation(baseCommit, head, settings, evaluation, hasPreviousEvaluation ? toRun : undefined)
     {
       const invalid = [...baseline, ...ranResults].filter(item => item.state === 'invalid')
@@ -655,11 +555,11 @@ export class Delivery {
       if (fresh || invalid.length) await this.saveEvaluationRef(evalRef, head, base, evaluation, baseCommit)
     }
     const ranIds = new Set(ranResults.map(item => item.id))
-    const unresolved = evaluation.cases.filter(item => !ranIds.has(item.file + '::' + item.name) && !previousResults.has(this.evaluatorStatus(item)) && !invalidTests.has(item.file + '::' + item.name))
+    const unresolved = evaluation.cases.filter(item => !ranIds.has(item.file + '::' + item.name) && !previousResults.has(evaluatorStatus(item)) && !invalidTests.has(item.file + '::' + item.name))
     if (unresolved.length) throw new DeliveryError('Evaluator results are incomplete: ' + unresolved.map(item => item.file + '::' + item.name).join(', '))
     const prResults = hasPreviousEvaluation ? await Promise.all(evaluation.cases.map(async item => {
       const id = item.file + '::' + item.name
-      const previous = previousResults.get(this.evaluatorStatus(item))
+      const previous = previousResults.get(evaluatorStatus(item))
       const ran = ranResults.find(result => result.id === id)
       return ran ?? { ...item, id, state: previous === 'success' ? 'passed' : 'failed', detail: previous === 'success' ? '上次评估已通过，本轮只重跑失败项' : '上次评估失败，本轮只重跑失败项' }
     })) : ranResults
@@ -670,12 +570,7 @@ export class Delivery {
         : result
     })
     const fixedAfterFailure = await this.failedEvaluationCases(evaluation.cases)
-    const blockers = active.filter(result => {
-      if (result.state !== 'failed') return false
-      if (result.kind === 'acceptance') return true
-      if (baseline.find(item => item.id === 'baseline:' + result.id)?.state !== 'failed') return true
-      return result.goalRelated
-    })
+    const blockers = active.filter(result => evaluationBlocks(result, baseline.find(item => item.id === 'baseline:' + result.id)?.state))
     if (!(await baseStillCurrent())) throw new DeliveryError('Base branch changed while evaluator tests were running')
     const info = active.filter(result => result.state === 'failed' && !blockers.includes(result))
     const invalid = active.filter(result => result.state === 'invalid')
@@ -707,16 +602,16 @@ export class Delivery {
       .map(([path]) => evaluation.files.find(item => item.path === path)).filter((file): file is NonNullable<typeof file> => !!file)
     if (pendingDisputes.length === 0 && retain.length) head = await this.retainEvaluatorTests(retain, head, branch)
     if (blockers.length || upheld.length) {
-      for (const result of active) if (result.state === 'passed' && ranIds.has(result.id)) await this.setStatus(head, this.evaluatorStatus(result), 'success', result.detail || '评估测试通过')
+      for (const result of active) if (result.state === 'passed' && ranIds.has(result.id)) await this.setStatus(head, evaluatorStatus(result), 'success', result.detail || '评估测试通过')
       await this.setStatus(head, REVIEW_STATUS, 'failure', '独立评估有失败')
-      for (const result of blockers) await this.setStatus(head, this.evaluatorStatus(result), 'failure', result.detail)
+      for (const result of blockers) await this.setStatus(head, evaluatorStatus(result), 'failure', result.detail)
       for (const approval of orderedDecisions) await this.io.consumeApproval?.(approval)
       if (orderedDecisions.some(item => item.decision)) return { kind: 'returned', stage: 'evaluation', detail: '争议裁决维持以下测试失败，修复代码后推送新提交：\n' + [...new Set([...blockers, ...upheld])].map(item => item.id + ': ' + item.detail).join('\n') }
       return { kind: 'returned', stage: 'evaluation', detail: '独立评估失败。修复代码后推送新提交，或用 bruma dispute 提交逐项争议及证据：\n' + blockers.map(item => item.id + ': ' + item.detail).join('\n') }
     }
     for (const result of active) if (ranIds.has(result.id) || result.state === 'passed') {
       const blocks = blockers.some(item => item.id === result.id)
-      await this.setStatus(head, this.evaluatorStatus(result), blocks ? 'failure' : 'success', result.detail || '评估测试通过')
+      await this.setStatus(head, evaluatorStatus(result), blocks ? 'failure' : 'success', result.detail || '评估测试通过')
     }
     const currentPull = await this.json('pulls/' + this.job.number)
     if (currentPull.head.sha !== head) throw new DeliveryError('PR head changed while evaluator results were being recorded')
@@ -796,10 +691,10 @@ export class Delivery {
     for (const { sha } of history) {
       const latest = await this.statusesFor(sha)
       for (const item of cases) {
-        const context = this.evaluatorStatus(item)
+        const context = evaluatorStatus(item)
         if (latest.has(context) && !recovered.has(context)) recovered.set(context, latest.get(context)!)
       }
-      if (cases.every(item => recovered.has(this.evaluatorStatus(item)))) break
+      if (cases.every(item => recovered.has(evaluatorStatus(item)))) break
     }
     return recovered
   }
@@ -809,7 +704,7 @@ export class Delivery {
     const failed = new Set<string>()
     for (const { sha } of commits) {
       const statuses = await this.statusesFor(sha)
-      for (const item of cases) if (statuses.get(this.evaluatorStatus(item)) === 'failure') failed.add(item.file + '::' + item.name)
+      for (const item of cases) if (statuses.get(evaluatorStatus(item)) === 'failure') failed.add(item.file + '::' + item.name)
     }
     return failed
   }
@@ -952,12 +847,7 @@ export class Delivery {
     const directory = await this.checkout(head, 'refs/pull/' + this.job.number + '/head')
     const prCommit = (await this.io.git(['-C', directory, 'rev-parse', 'refs/bruma/pr/' + this.job.number])).trim()
     if (prCommit !== head) throw new DeliveryError('PR head changed before evaluator merge')
-    await this.io.git(['-C', directory, 'checkout', '--detach', '--force', base])
-    try { await this.io.git(['-C', directory, 'merge', '--no-edit', '--no-commit', prCommit]) }
-    catch (error) { throw new EvaluationMergeConflict(String(error)) }
-    const tree = (await this.io.git(['-C', directory, 'write-tree'])).trim()
-    const synthetic = (await this.io.git(['-C', directory, '-c', 'user.name=Bruma evaluator', '-c', 'user.email=bruma@localhost', 'commit-tree', tree, '-p', base, '-p', prCommit])).trim()
-    await this.io.git(['-C', directory, 'checkout', '--detach', synthetic])
+    await mergedHead(args => this.io.git(['-C', directory, ...args]), base, prCommit)
     const selectedFiles = [...new Set((subset ?? evaluation.cases).map(item => item.file))]
     for (const file of evaluation.files) {
       const target = join(directory, file.path)

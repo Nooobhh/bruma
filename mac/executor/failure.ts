@@ -45,17 +45,22 @@ const ERRORISH = [
 const errorish = (line: string) => ERRORISH.some(pattern => pattern.test(line))
 
 /** 失败的开头：后面缩进的几行是它的说明。按测试框架和语言列。 */
-const BLOCK = [
+const TEST_BLOCK = [
   /^\s*--- FAIL: /, // Go 测试
   /^panic: /, // Go panic
   /^not ok \d+ /, // node --test、TAP
   /^\s*(FAIL|×|✗|✕) +\S/, // vitest、jest（不含 Go 的 `FAIL\t包`，下面单列）
   /^test \S+ \.\.\. FAILED$/, // cargo test
   /^thread '.*' panicked at/, // Rust panic
-  /^error(\[E\d+\])?: /, // rustc
   /^FAILED \S/, // pytest 汇总
   /^E\s{2,}\S/, // pytest 断言
-  /^\s*(AssertionError|TypeError|ReferenceError|SyntaxError|RangeError)\b/, // JS 报错
+  /^\s*AssertionError\b/,
+]
+export const failedTest = (output: string): boolean => output.replace(ANSI, '').split(/\r?\n/).some(line => TEST_BLOCK.some(pattern => pattern.test(line)))
+const BLOCK = [
+  ...TEST_BLOCK,
+  /^error(\[E\d+\])?: /, // rustc
+  /^\s*(TypeError|ReferenceError|SyntaxError|RangeError)\b/, // JS 报错
   /^Traceback \(most recent call last\)/, // Python
 ]
 /** 单行就说明问题的失败。 */

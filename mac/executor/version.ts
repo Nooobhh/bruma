@@ -172,6 +172,7 @@ export async function cutRelease(git: (args: string[]) => Promise<string>, direc
   try { await run('push', '-q', '--no-verify', '--atomic', 'origin', `${commit}:refs/heads/${base}`, `refs/tags/${tag}:refs/tags/${tag}`) }
   catch (error) {
     await run('tag', '-d', tag).catch(() => {})
+    if (error instanceof Error && 'result' in error) throw error // 调度中止，不是推送失败
     throw new VersionError(`版本 ${plan.version} 推不上 ${base}：${String(error instanceof Error ? error.message : error).split('\n').filter(line => line.trim()).slice(-2).join(' ').slice(0, 300)}`)
   }
   return { version: plan.version, commit }

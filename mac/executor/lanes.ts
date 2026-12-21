@@ -136,3 +136,14 @@ export function parseNumstat(text: string): Change[] {
 export function laneFromStatus(description: string | undefined): Lane['lane'] | undefined {
   return (Object.keys(LANE_NAME) as Lane['lane'][]).find(lane => description?.startsWith(`${LANE_NAME[lane]}：`))
 }
+
+/**
+ * 审查只看代码：PR 的 diff 按 `diff --git a/旧 b/新` 分段，两头都是文档的那段去掉。
+ * 认不出路径的段（带引号的中文路径等）留着照审。
+ */
+export function codeDiff(diff: string, doc: (path: string) => boolean): string {
+  return diff.split(/^(?=diff --git )/m).filter(part => {
+    const paths = /^diff --git a\/(.+) b\/(.+)\n/.exec(part)
+    return !paths || !doc(paths[1]!) || !doc(paths[2]!)
+  }).join('')
+}

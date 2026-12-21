@@ -17,8 +17,15 @@ function attributes(tag: string): Record<string, string> {
 }
 
 export function junitResults(xml: string): TestResult[] {
+  return junitCases(xml).map(({ name, classname, state, detail }) => ({
+    name: classname && name ? classname + '::' + name : name, state, detail,
+  }))
+}
+
+// CI 需要区分用例名、文件和类名，不能把名字中自带的 :: 当成来源。
+export function junitCases(xml: string) {
   if (!/<(?:[\w.-]+:)?(?:testsuite|testsuites)\b/.test(xml)) throw new Error('JUnit file has no testsuite')
-  const out: TestResult[] = []
+  const out: (TestResult & { classname: string; file: string | undefined })[] = []
   const openingTags = /<(?:[\w.-]+:)?testcase\b((?:"[^"]*"|'[^']*'|[^>])*)>/g
   for (const match of xml.matchAll(openingTags)) {
     const attrs = attributes(match[1] ?? '')
@@ -32,15 +39,12 @@ export function junitResults(xml: string): TestResult[] {
       if (!closing) throw new Error('JUnit testcase is not closed')
       body = xml.slice(start, closing.index)
     }
-    const classname = attrs.classname ?? ''
-    const testName = attrs.name ?? ''
-    const name = classname && testName ? classname + '::' + testName : testName
     const result = /<(?:[\w.-]+:)?(error|failure|skipped)\b((?:"[^"]*"|'[^']*'|[^>])*)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?(?:error|failure|skipped)\s*>)/.exec(body)
     const type = result?.[1]
     const detailAttrs = attributes(result?.[2] ?? '')
     const detail = decode((result?.[3] ?? '').replace(/<[^>]+>/g, '').trim()) || detailAttrs.message || ''
     const state = type === 'error' || type === 'skipped' ? 'invalid' : type === 'failure' ? 'failed' : 'passed'
-    out.push({ name, state, detail })
+    out.push({ name: attrs.name ?? '', classname: attrs.classname ?? '', file: attrs.file, state, detail })
   }
   if (!out.length) throw new Error('JUnit file has no testcase')
   return out

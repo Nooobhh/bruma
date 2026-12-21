@@ -34,17 +34,21 @@ const KEYS = ['name', 'description', 'agent', 'box', 'env', 'stages', 'local', '
 const isMap = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** 读出顶层的键值对；`where` 用在出错的说法里。 */
-export function projectRaw(source: string, where = PROJECT_FILE): Record<string, unknown> {
+export function projectRaw(source: string, where = PROJECT_FILE, local = false): Record<string, unknown> {
   let raw: unknown
   try { raw = parse(source) ?? {} } catch (error) { throw new ProjectError(`${where} 不是合法的 YAML：${error instanceof Error ? error.message : error}`) }
   if (!isMap(raw)) throw new ProjectError(`${where} 最外层要是键值对`)
-  const extra = Object.keys(raw).filter(key => !KEYS.includes(key))
-  if (extra.length) throw new ProjectError(`${where} 里不认识 ${extra.join('、')}；能写的有 ${KEYS.join('、')}`)
+  const keys = local ? [...KEYS, 'ci', 'cd'] : KEYS
+  const extra = Object.keys(raw).filter(key => !keys.includes(key))
+  if (extra.length) throw new ProjectError(`${where} 里不认识 ${extra.join('、')}；能写的有 ${keys.join('、')}`)
   return raw
 }
 
 export function parseProjectFile(source: string, where = PROJECT_FILE): ProjectFile {
-  const raw = projectRaw(source, where)
+  return projectFields(projectRaw(source, where), where)
+}
+
+export function projectFields(raw: Record<string, unknown>, where: string): ProjectFile {
   const description = typeof raw.description === 'string' ? raw.description.trim() : ''
   if (!description) throw new ProjectError(`${where} 要写 description：一句话说明这个项目是什么，中台研判靠它认出需求属于哪个项目`)
   if (raw.name !== undefined && !(typeof raw.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw.name))) throw new ProjectError(`${where} 的 name 只能用字母、数字、点、下划线和连字符`)
@@ -67,7 +71,7 @@ export function parseProjectFile(source: string, where = PROJECT_FILE): ProjectF
  * 新写一份 project.yml：`description` 加上旧的 .boxci.yml（整段搬到顶层）和旧的 delivery.yml（放进 delivery），注释照留。
  * 旧文件写错的在这里就报出来，免得搬过去才发现。
  */
-export function composeProjectFile(input: { description: string; boxci?: string | undefined; delivery?: string | undefined }): string {
+export function composeProjectFile(input: { description: string; boxci?: string | undefined; delivery?: string | undefined }, local = false): string {
   const doc = new Document({ description: input.description.trim() })
   const root = doc.contents as unknown as { items: unknown[] }
   const old = (source: string, name: string) => {
@@ -78,13 +82,14 @@ export function composeProjectFile(input: { description: string; boxci?: string 
   }
   if (input.boxci) {
     const boxci = old(input.boxci, '.boxci.yml')
-    for (const pair of boxci?.items ?? []) root.items.push(pair)
+    if (local) doc.set('ci', boxci)
+    else for (const pair of boxci?.items ?? []) root.items.push(pair)
   }
   if (input.delivery) {
     const delivery = old(input.delivery, LEGACY_DELIVERY_FILE)
-    if (delivery?.items.length) doc.set('delivery', delivery)
+    if (delivery?.items.length) doc.set(local ? 'cd' : 'delivery', delivery)
   }
   const text = doc.toString({ lineWidth: 0 })
-  projectRaw(text)
+  projectRaw(text, PROJECT_FILE, local)
   return text
 }

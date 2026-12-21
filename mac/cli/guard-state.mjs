@@ -1,0 +1,11 @@
+// 安装的 hook 只有 Node 内置依赖。这里在发布目录读取同一份准入结果，不依赖 Worker 在线，也不把命令和环境变量传给 hook。
+import { homedir } from 'node:os'
+import { readExecutor, settingsFile, workerMode } from '../hooks/settings.mjs'
+import { cicd, discoverLocal } from '../executor/local-projects.mjs'
+
+const settings = readExecutor()
+if (workerMode(settings) !== 'standalone') process.exit(1)
+const { projects } = await discoverLocal(settings, { stages: true })
+const { enabled } = cicd(settingsFile(homedir()))
+console.log(JSON.stringify(projects.filter(p => p.registered).map(({ path, repo, cd, stages, local }) =>
+  ({ path, repo, delivery: enabled && cd, stages, local }))))

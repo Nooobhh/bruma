@@ -16,7 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } fro
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { excluded, localSettings, ownedBy } from './settings.mjs'
+import { excluded, localSettings, ownedBy, readExecutor, workerMode } from './settings.mjs'
 
 /** 不走 PR、可以直接推 main 的文档。和 mac/executor/lanes.ts 的 FREE_DOCS 是同一份名单，改要一起改。 */
 export const FREE_DOCS = ['README.md', 'README.zh-CN.md']
@@ -393,7 +393,9 @@ function ghCommand(args) {
       return at !== -1 ? args[at + 1] : args.find(arg => arg.startsWith(`${long}=`))?.slice(long.length + 1)
     }
     const head = value('-H', '--head'), title = value('-t', '--title')
-    return { kind: 'create', base: value('-B', '--base'), head: head?.includes(':') ? head.slice(head.indexOf(':') + 1) : head, ...(title === undefined ? {} : { title }), what }
+    const repo = value('-R', '--repo')?.replace(/^(https:\/\/)?github\.com\//, '').replace(/\.git$/, '')
+    const draft = args.includes('--draft') || args.includes('-d')
+    return { kind: 'create', ...(repo === undefined ? {} : { repo }), ...(draft ? { draft: true } : {}), base: value('-B', '--base'), head: head?.includes(':') ? head.slice(head.indexOf(':') + 1) : head, ...(title === undefined ? {} : { title }), what }
   }
   if (args[0] === 'pr' && args[1] === 'merge') {
     // 仓库可以用 -R/--repo 点名，也可以直接给 PR 的链接。
@@ -684,8 +686,12 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     return `bruma 拦下了：\`${found.what}\`。worktree 建在仓库里面的 .worktrees/ 下，不建在仓库旁边（~/Project 下只放项目本身）：`
       + `在 ${home} 里运行 \`git worktree add .worktrees/${basename(target)} ...\`。做完、PR 合并后用 \`git worktree remove\` 清掉。`
   }
+  if (found.kind === 'create' && (project?.standalone || look.standalone)) {
+    const enabled = found.repo ? remote(found.repo) : project?.delivery()
+    return enabled ? `bruma 拦下了：\`${found.what}\`。本机 Worker 接手交付；提交好改动后运行 \`bruma ship --body-file <说明文件>\`，由 Worker 按 CI/CD 配置处理。` : null
+  }
   if (found.kind === 'merge') {
-    // 点名了别的仓库就去 GitHub 上看它是否启用了交付；当前仓库认默认分支配置。
+    // 独立模式点名的仓库也只查本机登记。
     const shipped = found.repo && found.repo.toLowerCase() !== project?.origin()?.toLowerCase() ? remote(found.repo) : shippedProject(project, remote)
     if (!shipped) return null
     return `bruma 拦下了：\`${found.what}\`。接入交付的项目由交付流程审查、检查后合并，agent 不自己合并；PR 转成正式就算开发完成，没过时意见会发回来。不是交付项目、确实要合并的，请用户自己合。`
@@ -699,6 +705,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
       : found.refspecs.length ? (spec ? target(spec, branch, found.remove) : undefined)
       : found.tags ? undefined : (guarded.has(branch) ? branch : undefined)
     if (!hit || !shippedProject(project, remote)) return null
+    if (project.standalone) return `bruma 拦下了：\`${found.what}\`。不能直推 ${hit}，请在自己的分支提交后运行 \`bruma ship\`，由本机 Worker 按项目配置交付。`
     // 只改了 README 的提交直接推 main，不走 PR；强推、删分支、--all 不算。算不出来就照旧拦。
     const source = spec ? spec.replace(/^\+/, '').split(':')[0] || null : branch
     // 同一条命令里前面先提交再推（git add ROADMAP.md && git commit … && git push）：这时提交还没生成，要推的文件按前面 add、commit 的和已暂存的算。
@@ -818,8 +825,21 @@ export function remoteDelivery(repo) {
   return deliveryEnabled(source)
 }
 
+// 每次 hook 调用按需取一次；不要用旧心跳判断开关、登记或 CI 能力。
+export function localLook(settings, read = () => JSON.parse(execFileSync(process.execPath, [join(settings.repo, 'mac/cli/guard-state.mjs')],
+  { encoding: 'utf8', timeout: 7000, stdio: ['ignore', 'pipe', 'ignore'] }))) {
+  let rows
+  function projects() {
+    if (!rows) { try { rows = read() } catch { rows = [] } }
+    return rows
+  }
+  const look = dir => lookAt(dir, projects)
+  look.standalone = true
+  return { look, remote: repo => !!projects().find(project => project.repo.toLowerCase() === repo.toLowerCase())?.delivery }
+}
+
 /** 真的去看一个目录所在的项目：往上找 .git；git 只在要判断推送或合并时才调。 */
-export function lookAt(dir) {
+export function lookAt(dir, projects) {
   let root = dir
   while (!existsSync(join(root, '.git'))) {
     const up = dirname(root)
@@ -827,9 +847,11 @@ export function lookAt(dir) {
     root = up
   }
   // project.yml 写了 stages 就算接了 boxci；否则看 .boxci.yml（没接入交付的项目、工作侧特批上 InstaBox 的项目用它）。本机跑的轻阶段跟着同一份读。
-  const declared = existsSync(join(root, PROJECT_FILE)) ? stagesOf(readFileSync(join(root, PROJECT_FILE), 'utf8')) : []
-  const config = declared.length ? PROJECT_FILE : existsSync(join(root, '.boxci.yml')) ? '.boxci.yml' : null
-  const text = config && readFileSync(join(root, config), 'utf8')
+  const main = projects ? realpathSync(mainOf(root)) : root
+  const row = () => projects?.().find(p => p.path === main)
+  const declared = existsSync(join(main, PROJECT_FILE)) ? stagesOf(readFileSync(join(main, PROJECT_FILE), 'utf8')) : []
+  const config = declared.length ? PROJECT_FILE : existsSync(join(main, '.boxci.yml')) ? '.boxci.yml' : null
+  const text = config && readFileSync(join(main, config), 'utf8')
   const boxci = text === null ? null : stagesOf(text)
   let base
   const settings = localSettings()
@@ -851,9 +873,10 @@ export function lookAt(dir) {
     remote: () => { const out = git(root, ['remote']); return out === null ? null : out.split('\n').includes('origin') ? git(root, ['remote', 'get-url', 'origin']) ?? '' : '' },
     /** 主仓库的目录：当前目录是 worktree 时（.git 是个指向主仓库的文件），返回主仓库那个；否则就是 root。 */
     main: () => mainOf(root),
-    stages: boxci,
+    standalone: !!projects,
+    get stages() { const stages = row()?.stages; return stages?.length ? stages : boxci },
     /** 声明在本机跑的轻阶段。 */
-    local: boxci?.length ? localOf(text).filter(stage => boxci.includes(stage)) : [],
+    get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(text).filter(stage => boxci.includes(stage)) : [] },
     base: () => base ??= (git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']) ?? '').replace(/^origin\//, ''),
     // 分离 HEAD 时没有分支名，返回 null；刚 init 还没提交的也认得出分支名。
     branch: () => git(root, ['symbolic-ref', '--short', 'HEAD']),
@@ -883,6 +906,7 @@ export function lookAt(dir) {
     },
     /** 默认分支上的 project.yml 优先；ref 缺失时交给 shippedProject 的远端回调判断。 */
     delivery: () => {
+      if (projects) return !!row()?.delivery
       const refName = git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
       const candidates = refName ? [refName.replace(/^origin\//, '')] : ['main', 'master']
       const base = candidates.find(name => git(root, ['rev-parse', '--verify', `refs/remotes/origin/${name}`]) !== null)
@@ -1026,11 +1050,16 @@ async function main() {
   const input = JSON.parse(text)
   // Alma 只给线程编号：命令可疑时才去问它这个线程在哪个项目目录。
   const alma = input?.hook === 'tool.willExecute' ? input.input : undefined
+  if (alma && workerMode(readExecutor()) === 'standalone') return 0
+  const settings = readExecutor()
+  const local = workerMode(settings) === 'standalone' ? localLook(settings) : undefined
+  const look = local?.look ?? lookAt
+  const remote = local?.remote ?? remoteDelivery
   const workspace = alma?.tool === 'Bash' && typeof alma.context?.threadId === 'string' && typeof alma.context.cwd !== 'string' && suspicious(alma.args?.command ?? '')
     ? await almaWorkspace(alma.context.threadId) : undefined
-  const { code, stdout, stderr } = respond(input, lookAt, log, workspace)
+  const { code, stdout, stderr } = respond(input, look, log, workspace, remote)
   if (code === 0 && !alma) {
-    await notePushes(input).catch(() => {})
+    await notePushes(input, look).catch(() => {})
     await noteDispatches(input).catch(() => {})
   }
   if (stdout) process.stdout.write(`${stdout}\n`)
@@ -1039,10 +1068,10 @@ async function main() {
 }
 
 /** 放行的推送记下是哪个会话推的（Claude Code、Codex），打回时交回给它。handoff.mjs 缺了（没重装）就不记。 */
-async function notePushes(input) {
+async function notePushes(input, look = lookAt) {
   const command = input?.tool_name === 'Bash' ? input.tool_input?.command : undefined
   if ((typeof command !== 'string' && !Array.isArray(command)) || typeof input.session_id !== 'string' || typeof input.cwd !== 'string') return
-  const found = pushesIn(command, input.cwd, lookAt)
+  const found = pushesIn(command, input.cwd, look)
   if (!found.length) return
   const { notePush } = await import('./handoff.mjs')
   const agent = input.turn_id ? 'codex' : 'claude'

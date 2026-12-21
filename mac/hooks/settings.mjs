@@ -14,6 +14,23 @@ import { join, resolve } from 'node:path'
 
 export const settingsFile = home => join(home, '.local', 'share', 'bruma', 'executor.json')
 
+/** 没有执行方设置的旧 CLI、单独安装的 hook 仍可用。读坏了不能当成没装、连默认中台。 */
+export function readExecutor(home = homedir()) {
+  try { return JSON.parse(readFileSync(settingsFile(home), 'utf8')) }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+/** 旧安装只有 hub，不能为了补 mode 改写正在使用的设置。只有个人偏好不算装过执行方。 */
+export function workerMode(settings) {
+  if (settings === undefined) return undefined
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('executor.json 要写成对象')
+  if (settings.mode === 'standalone') return 'standalone'
+  if (settings.mode !== undefined && settings.mode !== 'hub') throw new Error('执行方 mode 只支持 standalone 或 hub')
+  if (typeof settings.hub === 'string' && settings.hub.trim()) return 'hub'
+  if (['mode', 'repo', 'hub', 'tunnel'].some(key => key in settings)) throw new Error('中台模式缺少 hub')
+  return undefined
+}
+
 const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : []
 const evaluationModels = value => Array.isArray(value) ? value.flatMap(item =>
   item && typeof item.env === 'string' && item.env.trim() && typeof item.model === 'string' && item.model.trim()
@@ -21,10 +38,15 @@ const evaluationModels = value => Array.isArray(value) ? value.flatMap(item =>
 const expand = (path, home) => path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path
 const real = path => { try { return realpathSync(path) } catch { return path } }
 
+/** launchd、CLI 和 hook 的工作目录各不相同，项目根的相对路径都从 HOME 算。 */
+export function projectsRoot(value, home = homedir()) {
+  return typeof value === 'string' && value.trim() ? resolve(home, expand(value.trim(), home)) : join(home, 'Project')
+}
+
 /** 把设置里这几项读成能直接用的样子；`raw` 是 executor.json 的内容。 */
 export function parseSettings(raw, home = homedir()) {
   const given = raw && typeof raw === 'object' ? raw : {}
-  const root = real(typeof given.projectsRoot === 'string' && given.projectsRoot.trim() ? resolve(expand(given.projectsRoot.trim(), home)) : join(home, 'Project'))
+  const root = real(projectsRoot(given.projectsRoot, home))
   return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluate: evaluationModels(given.evaluate), evaluationBox: typeof given.evaluationBox === 'string' && given.evaluationBox.trim() ? given.evaluationBox.trim() : 'worker', confirmPaths: list(given.confirmPaths) }
 }
 
@@ -34,6 +56,12 @@ export function localSettings(home = homedir()) {
 
 /** GitHub 远端地址里的账号：https://github.com/<账号>/…、git@github.com:<账号>/…、ssh://git@ssh.github.com:443/<账号>/…；本机路径不算。 */
 const GITHUB = /^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|[^@/\s]+@(?:ssh\.)?github\.com:)([^/\s]+)\//i
+export function githubRepo(origin) {
+  const prefix = GITHUB.exec(origin)
+  if (!prefix) return
+  const name = /^([\w.-]+?)(?:\.git)?\/?$/i.exec(origin.slice(prefix[0].length))
+  if (name) return `${prefix[1]}/${name[1]}`.toLowerCase()
+}
 /** origin 是不是 `owners` 里某个账号下的 GitHub 仓库；`owners` 是空的就是 GitHub 上的都算。账号不分大小写。 */
 export function ownedBy(origin, owners) {
   const owner = GITHUB.exec(origin ?? '')?.[1]?.toLowerCase()

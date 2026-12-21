@@ -125,12 +125,12 @@ test('补发：按先后一批批发，发成才删；中台连不上或不认�
   for (const [name, id] of [['1700000000002-b.json', 'b'], ['1700000000001-a.json', 'a'], ['1700000000003-c.json', 'c']]) writeFileSync(join(dir, name), JSON.stringify({ id }))
   writeFileSync(join(dir, '1700000000000-broken.json'), '{ 写坏了')
   const down = async () => { throw new Error('ECONNREFUSED') }
-  await assert.rejects(flush({ dir, send: down }))
+  await assert.rejects(flush({ dir, home: dir, send: down }))
   assert.equal(readdirSync(dir).length, 4)
-  await assert.rejects(flush({ dir, send: async () => ({ ok: false, status: 404 }) }), /HTTP 404/)
+  await assert.rejects(flush({ dir, home: dir, send: async () => ({ ok: false, status: 404 }) }), /HTTP 404/)
   assert.equal(readdirSync(dir).length, 4, '中台还是旧版本（没有这个接口）时也留着')
   const batches = []
-  const sent = await flush({ dir, hub: 'http://hub', batch: 3, send: async (url, init) => { batches.push([url, JSON.parse(init.body).events.map(event => event.id)]); return { ok: true, status: 200 } } })
+  const sent = await flush({ dir, home: dir, hub: 'http://hub', batch: 3, send: async (url, init) => { batches.push([url, JSON.parse(init.body).events.map(event => event.id)]); return { ok: true, status: 200 } } })
   assert.equal(sent, 3)
   assert.deepEqual(batches, [['http://hub/sync', ['a', 'b']], ['http://hub/sync', ['c']]])
   assert.deepEqual(readdirSync(dir), [], '写坏的那条也清掉，不然每次都卡在它上面')

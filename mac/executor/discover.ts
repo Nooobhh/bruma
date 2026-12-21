@@ -16,8 +16,13 @@ export const repoOf = (origin: string) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:
 /** 主仓库（.git 是目录）才算；worktree 的 .git 是个文件，它和主仓库是同一个项目，不另报。 */
 const isRepo = (dir: string) => { try { return statSync(join(dir, '.git')).isDirectory() } catch { return false } }
 /** 两层以内的 git 仓库目录；隐藏目录不看。 */
-export function repos(root: string): string[] {
-  const dirs = (at: string) => { try { return readdirSync(at, { withFileTypes: true }).filter(item => item.isDirectory() && !item.name.startsWith('.')).map(item => join(at, item.name)) } catch { return [] } }
+export function repos(root: string, { strict = false, skip }: { strict?: boolean; skip?: (dir: string) => boolean } = {}): string[] {
+  const dirs = (at: string) => {
+    try {
+      return readdirSync(at, { withFileTypes: true }).filter(item => item.isDirectory() && !item.name.startsWith('.'))
+        .map(item => join(at, item.name)).filter(dir => !skip?.(dir))
+    } catch (error) { if (strict) throw error; return [] }
+  }
   return dirs(root).flatMap(dir => isRepo(dir) ? [dir] : existsSync(join(dir, '.git')) ? [] : dirs(dir).filter(isRepo))
 }
 

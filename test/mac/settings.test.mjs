@@ -16,6 +16,8 @@ test('没写的按默认：项目根 ~/Project，GitHub 上的都算，不排除
   assert.deepEqual(parseSettings({ projectsRoot: 3, owners: 'acme', exclude: [1, ' ops ', ''], production: [null] }, '/home/x'),
     { projects: '/home/x/Project', owners: [], exclude: ['/home/x/Project/ops'], production: [], evaluate: [], evaluationBox: 'worker', confirmPaths: [] }, '写错的项按默认、空白去掉，排除的目录按项目根算')
   assert.equal(parseSettings({ projectsRoot: '~/code/' }, '/home/x').projects, '/home/x/code')
+  const legacy = parseSettings({ hub: 'http://hub.invalid', projectsRoot: 'code/', exclude: ['work'] }, '/home/x')
+  assert.deepEqual([legacy.projects, ...legacy.exclude], ['/home/x/code', '/home/x/code/work'])
 })
 
 test('文件没有、读不懂都按默认，不抛错', () => {

@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { excluded, localSettings, ownedBy } from './settings.mjs'
+import { excluded, localSettings, ownedBy, readExecutor, workerMode } from './settings.mjs'
 
 export const DEFAULT_HUB = 'http://127.0.0.1:4517'
 /** 一段话最多留多少字。 */
@@ -244,7 +244,7 @@ export function sessionState(session, home, run = spawnSync) {
 }
 
 /** 把落在磁盘上的记录按先后发给中台，发成一批删一批；中台连不上或不认就留着。返回发出去的条数。 */
-export async function flush({ dir, hub = DEFAULT_HUB, send = fetch, batch = 50, rounds = 20 }) {
+export async function flush({ dir, hub = DEFAULT_HUB, send = fetch, batch = 50, rounds = 20, home = homedir() }) {
   let sent = 0
   for (let round = 0; round < rounds; round += 1) {
     const names = existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.json')).sort().slice(0, batch) : []
@@ -253,6 +253,8 @@ export async function flush({ dir, hub = DEFAULT_HUB, send = fetch, batch = 50, 
     for (const name of names) {
       try { events.push(JSON.parse(readFileSync(join(dir, name), 'utf8'))) } catch { /* 写坏的或被别的进程刚发走的，下面一并删 */ }
     }
+    // 上批等待响应时可能已切模式。只清已确认的那批，下一批不再发送或删除。
+    if (workerMode(readExecutor(home)) === 'standalone') break
     if (events.length) {
       const response = await send(`${hub}/sync`, { method: 'POST', body: JSON.stringify({ events }), signal: AbortSignal.timeout(5000) })
       if (!response.ok) throw new Error(`中台返回 HTTP ${response.status}`)
@@ -269,8 +271,9 @@ async function main() {
   const home = homedir()
   const at = paths(home)
   const log = line => { try { mkdirSync(dirname(at.log), { recursive: true }); appendFileSync(at.log, `${new Date().toISOString()} ${line}\n`) } catch {} }
-  const hub = (process.env.BRUMA_URL ?? DEFAULT_HUB).replace(/\/+$/, '')
+  const local = () => workerMode(readExecutor(home)) === 'standalone'
   if (process.argv[2] === '--flush') {
+    const hub = (process.env.BRUMA_URL ?? DEFAULT_HUB).replace(/\/+$/, '')
     await flush({ dir: at.spool, hub }).catch(error => { log(`没发出去，留着下次补：${error?.message ?? error}`) })
     return
   }
@@ -279,6 +282,7 @@ async function main() {
   const input = JSON.parse(text)
   const agent = process.argv[2] ?? 'claude'
   if (process.argv[3] === '--wait') {
+    if (local()) return
     const handoff = await import('./handoff.mjs')
     // 被结束也记一行：查打回压着没交时，要分得清等待进程是被谁结束的、还是根本没在等。
     for (const signal of ['SIGTERM', 'SIGHUP']) process.once(signal, () => { log(`等打回 ${input?.session_id}：被结束（${signal}）`); process.exit(0) })
@@ -297,10 +301,11 @@ async function main() {
     const gate = gatePatch(input)
     if (gate) handoff.noteGate(process.env.HC_TERMINAL_ID, gate)
   } catch (error) { log(`停下的话没记上：${error?.message ?? error}`) }
+  if (local()) return // 保留本机交接和提交门禁，不生成同步记录、不起发送进程。
   let known = {}
   try { known = JSON.parse(readFileSync(at.state, 'utf8')) } catch {}
   const event = build(input, { agent, host: process.env.BRUMA_HOST ?? 'mac', home, known })
-  if (!event) return
+  if (!event || local()) return
   mkdirSync(at.spool, { recursive: true })
   // 文件名按时间排，补发时就是先后顺序。
   writeFileSync(join(at.spool, `${Date.now()}-${event.id}.json`), JSON.stringify(event), { mode: 0o600 })

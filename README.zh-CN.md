@@ -43,6 +43,12 @@ bruma hooks install    # 给 Claude Code、Codex、Alma 挂上拦截、进度同
 
 全部命令见 `bruma --help`。
 
+## Mac 菜单栏和主窗口
+
+点菜单栏的 Bruma 圆点，查看执行方状态、项目数和任务数。面板优先展示待处理的任务，最多列出四条。点「打开 Bruma」进入主窗口，关窗后执行方继续运行。右键点圆点可以打开日志或退出。
+
+独立模式下，「项目」列出本机发现的仓库，可以切换这台 Mac 的 CI/CD 总开关。「交付」列出 PR 和发布任务。中台模式下，这两页显示这台 Mac 的项目和分配给它的未结束工单。点击关联 PR 的任务可在 GitHub 打开它。
+
 ## 交一件事出去
 
 跟 Alma 说你要什么。它跑 `bruma request`，中台研判：小模型先筛掉明显不是要做的事，大模型再判断接不接、归哪个项目、怎么做。结论当场回给你：接了，或者拿不准、为什么。
@@ -136,7 +142,7 @@ cd mac/app && go vet ./... && go test ./...   # Bruma.app；也在 boxci run tes
 | `mac/executor/` | Mac 执行方和交付流水线 |
 | `mac/hooks/` | hook：拦截、同步、四件套自审 |
 | `mac/cli/` | `bruma ship`、`bruma init`、boxci |
-| `mac/app/` | Bruma.app：守着本机 Worker 和可选的 SSH 通道，在菜单栏显示状态（Go、Wails） |
+| `mac/app/` | Bruma.app：守着本机 Worker 和可选的 SSH 通道，在菜单栏面板和主窗口展示项目与任务（Go、Wails） |
 | `shared/` | 两边都用的几个小工具 |
 | `bin/` | 入口：`bruma`、`boxci`、收件中转、执行方进程 |
 | `deploy/server/` | 服务器上的服务文件、安装和收件中转的本机探活 |

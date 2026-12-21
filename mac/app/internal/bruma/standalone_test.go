@@ -80,7 +80,7 @@ func TestStandalone(t *testing.T) {
 	}
 	runnable = true
 	beat(child.PID(), time.Now())
-	if got, _ := probe(); got.Level != Up {
+	if got, _ := probe(); got.Level != Up || got.generation != "g" {
 		t.Fatalf("独立 CI 在线：%+v", got)
 	}
 }

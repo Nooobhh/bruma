@@ -31,10 +31,11 @@ type Health struct {
 
 // Status 是菜单里显示的状态。
 type Status struct {
-	Level    Level
-	Text     string // 一句话：菜单第一行和图标的提示
-	Hub      string // 中台的版本
-	Executor string // 这台执行方的版本
+	generation string // 仅用于联系本次探测确认的独立 Worker
+	Level      Level  `json:"level"`
+	Text       string `json:"text"`               // 一句话：菜单第一行和图标的提示
+	Hub        string `json:"hub,omitempty"`      // 中台的版本
+	Executor   string `json:"executor,omitempty"` // 这台执行方的版本
 }
 
 // Fetch 问一次中台的 /health，限 3 秒。
@@ -103,7 +104,10 @@ func Probe(path string, settings Settings, children []*Child) (Status, string) {
 		if age := time.Since(time.UnixMilli(h.Heartbeat)); age < 0 || age > 15*time.Second {
 			return Status{Level: Down, Text: "本机执行方失联"}, "心跳过期"
 		}
-		line := fmt.Sprintf("PID %d · 版本 %s", h.PID, short(h.Version))
+		line := fmt.Sprintf("PID %d", h.PID)
+		if h.Version != "" {
+			line += " · 版本 " + short(h.Version)
+		}
 		summary := "正在发现项目"
 		if h.Scan.Status == "ready" {
 			summary = fmt.Sprintf("已登记 %d 个项目", h.Scan.Registered)
@@ -115,7 +119,7 @@ func Probe(path string, settings Settings, children []*Child) (Status, string) {
 		if h.CICD.Runnable && h.Scan.Status == "ready" {
 			level = Up
 		}
-		return Status{Level: level, Text: "本机执行方在线，" + summary, Executor: h.Version}, line + " · " + h.CICD.Reason
+		return Status{Level: level, Text: "本机执行方在线，" + summary, Executor: h.Version, generation: h.Generation}, line + " · " + h.CICD.Reason
 	}
 	health, err := Fetch(context.Background(), settings.Hub)
 	status := Judge(health, err, settings.Worker, settings.Host)

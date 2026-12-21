@@ -24,6 +24,10 @@
 
 ## Mac 上的执行方：Bruma.app
 
+点菜单栏圆点展开面板，按 Esc 或点外面收起。点「打开 Bruma」进入主窗口的概览、项目和交付页。窗口显示时每 15 秒刷新一次，右上角也可手动刷新。关闭主窗口后执行方继续运行。右键点圆点可查看执行方和应用日志，或选择「退出 Bruma」停止执行方。
+
+独立模式读取常驻 Worker 最近发现的项目、配置问题和调度中的 PR 与发布任务。「项目」页的总开关和 `bruma worker cicd on`、`off` 共用本机设置。中台模式展示本机登记的项目和分配给本机的未结束工单。带有 PR 链接的任务可点开查看。
+
 首次 `bruma app install` 默认 `--mode standalone`。只守护本机执行方，不启通道、不接工单、不调用 Alma。菜单绿灯表示在线且 CI/CD 调度可用，黄灯表示总闸关闭、扫描中或发现异常，红灯表示失联。`bruma health` 读 `executor.json` 旁的 `worker-health.json`：进程 PID、实例、加载批次、版本、心跳、最近一次本机发现的时间、登记数和错误。每 5 秒写一次，超过 15 秒或进程已退出就不算在线。
 
 旧安装（只有 `hub`、没有 `mode`）仍用中台。安装时按 launchd 的 PID 核对应用启动时写下的 `app-mode.json`，不靠磁盘设置猜运行模式。没有记录的旧版仅在设置不变、构建指纹属于已知的纯中台版本，且 `lsof` 确认该 PID 运行的正是这份程序时，才原地升级并按中台模式验收。核实不了就不发重载信号，也不向中台探活。要切换模式或无法核实时，先确认没有在途任务，运行 `bruma app remove`，再 `bruma app install --mode standalone` 或 `bruma app install --mode hub`，不要热改设置。
@@ -88,7 +92,9 @@ ci:
 
 **中台模式：**
 
-执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 是只有菜单栏图标的 Mac 应用，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；它守着两个子进程，SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。菜单栏的圆点每 10 秒问一次中台：绿是执行方在线，黄是中台通、执行方没连上（正在起、正在换代码），红是连不上中台；菜单里能打开执行方和 Bruma.app 的日志、退出 Bruma.app。Bruma.app 在执行方在，退出 Bruma.app 执行方就下线（`bruma app install` 或从 Finder 打开再起）。Bruma.app 只由 launchd 起：从 Finder、终端打开的会交给 launchd 起它管的那个，自己退出，所以不会有两个 Bruma.app、两个执行方。发布时执行方收到 SIGHUP 在进程里换上新代码，手上的交付接着跑完再退出、由 Bruma.app 重起；`mac/app` 变了才重新构建 Bruma.app，新构建的先自检一次（起来、画一次菜单栏就退出）才换上，它等执行方换完代码自己退出，launchd 用新的拉起。Bruma.app 起来时读设置（`executor.json`），在跑时 `app install` 不改它：要换（`--tunnel`、`--worker` 等）得重起 Bruma.app，执行方手上的活会断，所以先挑个没活的时候 `app remove`，再带新参数装；node 沿用上次装时的。执行方以前装在 Alma 的插件里，Alma 会让闲着的插件休眠、执行方跟着停，所以搬了出来，插件已经删了。
+执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 常驻 Mac 菜单栏，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；中台模式下它守着可选的 SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。中台模式下菜单栏的圆点每 10 秒问一次中台：绿是执行方在线，黄是中台通、执行方没连上（正在起、正在换代码），红是连不上中台。退出后用 `bruma app install` 或从 Finder 打开再起。
+
+Bruma.app 只由 launchd 起：从 Finder、终端打开的会交给 launchd 起它管的那个，自己退出，所以不会有两个 Bruma.app、两个执行方。发布时执行方收到 SIGHUP 在进程里换上新代码，手上的交付接着跑完再退出、由 Bruma.app 重起；`mac/app` 变了才重新构建 Bruma.app，新构建的先自检一次（起来、画一次菜单栏就退出）才换上，它等执行方换完代码自己退出，launchd 用新的拉起。Bruma.app 起来时读设置（`executor.json`），在跑时 `app install` 不改它：要换（`--tunnel`、`--worker` 等）得重起 Bruma.app，执行方手上的活会断，所以先挑个没活的时候 `app remove`，再带新参数装；node 沿用上次装时的。执行方以前装在 Alma 的插件里，Alma 会让闲着的插件休眠、执行方跟着停，所以搬了出来，插件已经删了。
 
 执行方挂着中台的广播，有活就领，在项目里开 worktree（`~/bruma-work/<工单前8位>`，分支 `bruma/<前8位>`）。要持续对话的活交给 herdr 开会话；一轮能做完的无头活直接起 `codex exec`（免审批、无沙箱，没人在场）。agent 自己用 `bruma report` 回报；你的回答转回原会话（无头的用 `codex exec resume` 接着做）；停了却没回报，它会报一条让你去看。新目录的信任确认由它替你选“信任”，只限它自己建的目录。
 

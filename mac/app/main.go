@@ -1,11 +1,13 @@
-// Bruma.app：bruma 在 Mac 上的执行方应用，只有菜单栏图标和它的菜单。
+// Bruma.app：bruma 在 Mac 上的 Worker 应用，驻留菜单栏并提供工作台窗口。
 // 守着执行方和可选的中台通道；每 10 秒查本机心跳或中台 /health。
 // 由 LaunchAgent io.github.nooobhh.bruma 起：登录就起，崩了 launchd 拉起；菜单里点“退出”不拉起。安装见 `bruma app install`。
 package main
 
 import (
+	"embed"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -19,6 +21,9 @@ import (
 
 	"bruma/internal/bruma"
 )
+
+//go:embed frontend/*
+var frontend embed.FS
 
 const label = "io.github.nooobhh.bruma"
 
@@ -73,9 +78,33 @@ func main() {
 		logger.Printf("设置读不到，不起通道和执行方：%v", problem)
 	}
 
+	var mainWindow, panel *application.WebviewWindow
+	assets, err := fs.Sub(frontend, "frontend")
+	if err != nil {
+		logger.Fatal(err)
+	}
+	dashboard := &bruma.DashboardService{
+		SettingsPath: path, Settings: settings, Children: children, Problem: problem,
+		Visible: func(compact bool) bool {
+			if compact {
+				return panel.IsVisible()
+			}
+			return mainWindow.IsVisible()
+		},
+		ShowMain: func() {
+			panel.Hide()
+			mainWindow.UnMinimise()
+			mainWindow.Show().Focus()
+		},
+	}
 	app := application.New(application.Options{
 		Name: "Bruma",
-		Mac:  application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
+		Mac: application.MacOptions{
+			ActivationPolicy: application.ActivationPolicyAccessory,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Assets:   application.AssetOptions{Handler: application.BundledAssetFileServer(assets)},
+		Services: []application.Service{application.NewService(dashboard)},
 		OnShutdown: func() {
 			// 先停执行方：它收到 SIGTERM 会等手上排着的事最多 5 秒。
 			for i := len(children) - 1; i >= 0; i-- {
@@ -84,12 +113,38 @@ func main() {
 			logger.Print("Bruma.app 退出")
 		},
 	})
+	dashboard.OpenURL = app.Browser.OpenURL
+	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name: "bruma-main", Title: "Bruma", Width: 1120, Height: 760,
+		MinWidth: 760, MinHeight: 540, URL: "/index.html", Hidden: true,
+	})
+	panel = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name: "bruma-menu-panel", Title: "Bruma", Width: 370, Height: 474,
+		MinWidth: 370, MinHeight: 430, MaxWidth: 370, MaxHeight: 640,
+		URL: "/index.html?view=panel", Hidden: true, DisableResize: true, AlwaysOnTop: true, HideOnFocusLost: true, HideOnEscape: true,
+		Frameless: true, BackgroundType: application.BackgroundTypeTranslucent,
+		Mac: application.MacWindow{
+			WindowClass:        application.MacWindowClassPanel,
+			PanelPreferences:   application.MacPanelPreferences{NonActivating: true},
+			Backdrop:           application.MacBackdropTranslucent,
+			CornerRadius:       12,
+			TitleBar:           application.MacTitleBarHidden,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces | application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+	})
+	for _, window := range []*application.WebviewWindow{mainWindow, panel} {
+		window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+			event.Cancel()
+			window.Hide()
+		})
+	}
 
 	tray := app.SystemTray.New()
 	menu := app.NewMenu()
 	headline := menu.Add("正在启动…").SetEnabled(false)
 	detail := menu.Add("").SetEnabled(false)
 	menu.AddSeparator()
+	menu.Add("打开 Bruma").OnClick(func(*application.Context) { dashboard.OpenMain() })
 	menu.Add("打开执行方日志").OnClick(func(*application.Context) {
 		if problem == nil {
 			_ = exec.Command("/usr/bin/open", "-a", "Console", settings.Log).Start()
@@ -100,8 +155,13 @@ func main() {
 	})
 	menu.AddSeparator()
 	menu.Add("退出 Bruma").OnClick(func(*application.Context) { app.Quit() })
-	tray.SetMenu(menu)
+	tray.AttachWindow(panel).WindowOffset(4)
 	tray.SetIcon(bruma.Dot(bruma.Waiting))
+	tray.OnRightClick(func() {
+		panel.Hide()
+		tray.OpenMenu()
+	})
+	tray.SetMenu(menu)
 
 	last := ""
 	show := func(status bruma.Status, line string) {

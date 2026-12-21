@@ -11,6 +11,8 @@ import { localConfig } from '../../mac/executor/local-projects.mjs'
 import { parseProjectFile } from '../../mac/executor/project.ts'
 import { file as ciFile, item as ciItem } from './ci-fixture.mjs'
 import { workerMode } from '../../mac/hooks/settings.mjs'
+import { callWorker as callWorkerIPC } from '../../mac/cli/worker-ipc.mjs'
+import { standalone } from '../../mac/executor/standalone.mjs'
 
 const root = new URL('../..', import.meta.url).pathname
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -386,6 +388,31 @@ function projects(t) {
   }
   return { ...ctx, git, repo, ok, fail, list: () => ok('project', 'list') }
 }
+
+test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写入 CI/CD 开关', { timeout: 15000 }, async t => {
+  const { home, release, settings: path } = setup(t)
+  const root = join(home, 'Project')
+  const config = { repo: release, worker: 'w', host: 'h', projectsRoot: root, owners: ['example'], exclude: [], log: join(home, 'log'), scanMs: 60000 }
+  mkdirSync(root)
+  save(path, config)
+  const worker = standalone(path, config, 'v1', 'dashboard-test')
+  const stop = worker.start()
+  t.after(stop)
+  const health = join(home, '.local/share/bruma/worker-health.json')
+
+  await until(() => existsSync(health) && read(health).scan.status === 'ready')
+  const state = read(health)
+  const call = request => callWorkerIPC({ online: true, generation: state.generation }, request)
+  const dashboard = await call({ action: 'dashboard' })
+  assert.deepEqual(dashboard.projects, [])
+  assert.deepEqual(dashboard.tasks, [])
+  assert.equal(dashboard.scan.status, 'ready')
+  assert.deepEqual(dashboard.cicd, { enabled: true, runnable: true, cdRunnable: true, reason: '按项目配置运行 CI/CD' })
+
+  await call({ action: 'set-cicd', enabled: false })
+  assert.deepEqual(await call({ action: 'dashboard' }).then(result => result.cicd), { enabled: false, runnable: false, cdRunnable: false, reason: '总开关关闭' })
+  assert.deepEqual(read(join(home, '.local/share/bruma/worker.json')), { enabled: false })
+})
 
 test('项目复核：按实际拉取地址认归属，展开 insteadOf 后再去重', t => {
   const { repo, git, list, ok, fail, quiet } = projects(t)

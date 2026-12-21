@@ -43,6 +43,12 @@ bruma hooks install    # guard, progress sync and doc review hooks for Claude Co
 
 `bruma --help` lists every command.
 
+## Mac menu bar and dashboard
+
+Click the Bruma dot in the menu bar to see worker status, project and task counts, and up to four tasks that put items needing attention first. Choose **打开 Bruma** to open the dashboard. Closing the window keeps the worker running. Right-click the dot to open logs or quit.
+
+In standalone mode, **项目** lists discovered repositories and lets you toggle CI/CD for this Mac. **交付** shows pull requests and publish tasks. In hub mode, these pages show projects and open tickets assigned to this Mac. Click a task with a pull request to open it on GitHub.
+
 ## Hand off a request
 
 Tell Alma what you want. It runs `bruma request`, and the hub triages it: a small model filters out what is clearly not a task, a larger one decides whether to take it, which project it belongs to and how to run it. You get the answer right away: taken, or not sure and why.
@@ -136,7 +142,7 @@ cd mac/app && go vet ./... && go test ./...   # Bruma.app; part of `boxci run te
 | `mac/executor/` | The Mac executor and the delivery pipeline |
 | `mac/hooks/` | The hooks: guard, sync, docs self-check |
 | `mac/cli/` | `bruma ship`, `bruma init`, boxci |
-| `mac/app/` | Bruma.app: keeps the local worker and optional SSH tunnel running and shows their status in the menu bar (Go, Wails) |
+| `mac/app/` | Bruma.app: keeps the local worker and optional SSH tunnel running and shows projects and tasks in the menu bar panel and dashboard (Go, Wails) |
 | `shared/` | The few helpers both sides use |
 | `bin/` | Entry points: `bruma`, `boxci`, the inbox relay, the executor process |
 | `deploy/server/` | Server service files, setup and the relay's self-probe |

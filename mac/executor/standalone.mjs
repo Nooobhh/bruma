@@ -6,6 +6,7 @@ import { cicd, discoverLocal } from './local-projects.mjs'
 import { workerShip } from './cd-plan.mjs'
 import { scheduling, taskScheduler } from './task-scheduler.mjs'
 import { serveWorker } from '../cli/worker-ipc.mjs'
+import { setWorkerEnabled } from '../cli/worker.mjs'
 
 const fileOf = path => join(dirname(path), 'worker-health.json')
 const interval = 5_000
@@ -39,6 +40,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
     start() {
       let stopped = false, next, busy = false, again = false, pending
       let scan = { status: 'scanning', lastScan: null, error: null }
+      // 窗口复用常驻扫描结果，刷新时只读内存里的项目和任务。
+      let discovery = { projects: [], problems: [] }
       const beat = () => {
         if (stopped) return
         writeFileSync(temp, JSON.stringify({ ...identity, generation, heartbeat: Date.now(), scan, cicd: cicd(path), ...scheduler.status() }), { mode: 0o600 })
@@ -48,6 +51,14 @@ export function standalone(path, settings, version, instance, { shared = schedul
         if (!pending && !stopped) pending = setImmediate(() => { pending = undefined; beat() })
       } })
       const closeWorker = serveWorker(generation, async request => {
+        if (request?.action === 'dashboard') {
+          return { ...discovery, cicd: cicd(path), scan, tasks: scheduler.status().tasks }
+        }
+        if (request?.action === 'set-cicd' && typeof request.enabled === 'boolean') {
+          setWorkerEnabled(request.enabled, path)
+          beat()
+          return {}
+        }
         if (request?.action !== 'ship' || typeof request.repo !== 'string' || typeof request.key !== 'string') throw Error('Worker 请求无效')
         const { projects } = await discoverLocal(settings)
         const project = projects.find(item => item.repo === request.repo && item.registered)
@@ -65,10 +76,14 @@ export function standalone(path, settings, version, instance, { shared = schedul
         try {
           const { projects, problems } = await discoverLocal(settings)
           if (stopped) return
+          discovery = { projects, problems }
           problems.push(...await scheduler.scan(projects))
           scan = { status: problems.length ? 'error' : 'ready', lastScan: Date.now(), registered: projects.filter(p => p.registered).length,
             problems: problems.length, error: problems.length ? `${problems[0].path}：${problems[0].error}` : null }
-        } catch (error) { scan = { status: 'error', lastScan: Date.now(), error: error.message } }
+        } catch (error) {
+          discovery = { projects: discovery.projects, problems: [{ error: error.message }] }
+          scan = { status: 'error', lastScan: Date.now(), error: error.message }
+        }
         if (stopped) return
         busy = false
         beat()

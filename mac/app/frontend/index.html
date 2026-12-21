@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Bruma</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="panel" hidden>
+    <header><strong class="brand">Bruma</strong><span id="panel-mode"></span></header>
+    <section class="status">
+      <span class="dot"></span>
+      <div><strong id="panel-status">正在连接</strong><p id="panel-detail"></p></div>
+    </section>
+    <div class="stats">
+      <div><b id="panel-projects">—</b>项目</div>
+      <div><b id="panel-active">—</b>进行中</div>
+      <div><b id="panel-attention">—</b>待处理</div>
+    </div>
+    <h2>交付任务 <small id="panel-count"></small></h2>
+    <div class="list" id="panel-tasks"></div>
+    <footer>
+      <button id="open-main">打开 Bruma　↗</button>
+      <button class="log">执行方日志</button>
+    </footer>
+  </div>
+  <div id="app" hidden>
+    <aside>
+      <strong class="brand">Bruma</strong>
+      <nav aria-label="主导航">
+        <button data-route="overview" class="active"><span>◈</span>概览</button>
+        <button data-route="projects"><span>▦</span>项目<small id="project-count"></small></button>
+        <button data-route="deliveries"><span>⇢</span>交付<small id="task-count"></small></button>
+      </nav>
+      <div class="worker"><span class="dot"></span><span id="worker-name">Mac Worker</span></div>
+      <button class="log"><span>↗</span>执行方日志</button>
+    </aside>
+    <main>
+      <header>
+        <h1 id="page-title">概览</h1>
+        <span id="mode"></span><span id="updated"></span>
+        <button id="refresh" aria-label="刷新" title="刷新">↻</button>
+      </header>
+      <div class="scroll">
+        <p id="problem" role="alert" hidden></p>
+        <section id="overview">
+          <div class="status">
+            <span class="dot"></span>
+            <div><h2 id="status">正在连接</h2><p id="detail"></p></div>
+          </div>
+          <div class="stats">
+            <div>发现项目<b id="projects-total">—</b><p id="registered"></p></div>
+            <div>进行中<b id="active">—</b><p id="active-info"></p></div>
+            <div>待处理<b id="attention">—</b><p>需要你留意的任务</p></div>
+          </div>
+          <div class="section-title"><h2>交付任务</h2><button data-route="deliveries">查看全部 →</button></div>
+          <div class="list" id="overview-tasks"></div>
+          <div class="section-title"><h2>项目</h2><button data-route="projects">查看全部 →</button></div>
+          <div class="list projects" id="overview-projects"></div>
+        </section>
+        <section id="projects" hidden>
+          <div class="section-title">
+            <h2 id="project-summary">项目登记</h2>
+            <button id="cicd-toggle" hidden></button>
+          </div>
+          <div id="project-problems"></div>
+          <div class="list" id="projects-list"></div>
+        </section>
+        <section id="deliveries" hidden>
+          <h2 id="task-summary">交付任务</h2>
+          <div class="list" id="deliveries-list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <div id="error" role="alert" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -25,7 +25,7 @@ ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 
 **Mac 本机独立运行。** 首次 `bruma app install` 默认启动本机执行方，不需要中台、SSH 通道或 Alma。在仓库里运行 `bruma project register --description "一句话说明项目"`，再用 `bruma project list` 查看。登记只留本机，不自动开启 CI 或 CD。`bruma health` 显示进程、版本和心跳；`bruma worker cicd status` 显示任务和停下的原因。
 
-[CI](docs/operations.md#standalone-ci) 检查合并快照，用模型生成的测试对照基线与合并结果，向 GitHub 写证据，不改作者分支。[CD](docs/operations.md#standalone-cd) 可以自动合并和发布。只开 CD 不跑 Bruma CI；两者都开时，检查和评估证据必须与当前目标匹配才能交付。手动 `ship` 和本机裁决命令暂不可用。升级沿用原模式。以下步骤使用中台模式。
+[CI](docs/operations.md#standalone-ci) 检查合并快照，用模型生成的测试对照基线与合并结果，向 GitHub 写证据，不改作者分支。[CD](docs/operations.md#standalone-cd) 可以自动合并和发布。只开 CD 不跑 Bruma CI；两者都开时，检查和评估证据必须与当前目标匹配才能交付。先推送分支并从 GitHub 网页创建 PR，再运行 `bruma ship <owner/repo#PR>` 交给已登记项目的 Worker 排队处理。本机裁决命令尚未接入，需要裁决的任务会暂停。升级沿用原模式。以下步骤使用中台模式。
 
 **2 · 配置。** 用一句项目说明把项目登记到 Bruma。项目登记与 CI/CD 流程独立；自动化能力可以之后再分别规划接入：
 
@@ -114,6 +114,8 @@ boxci status
  中台 ◀── SSH 通道 ── 执行方（Mac 菜单栏应用 Bruma.app）
                        ├─ herdr 会话 / codex exec ──▶ worktree ──▶ 提交 ──▶ bruma ship
                        └─ 已接入项目的交付：boxci 检查 → Codex 审查 → 批评 → 合并 → 发版 → 核对
+
+本机 Worker（Bruma.app）── 本地项目配置 ──▶ GitHub PR ──▶ CI / CD
 ```
 
 中台只听本机。Mac 经 SSH 通道连它，别的都不直接跟它说话。
@@ -134,7 +136,7 @@ cd mac/app && go vet ./... && go test ./...   # Bruma.app；也在 boxci run tes
 | `mac/executor/` | Mac 执行方和交付流水线 |
 | `mac/hooks/` | hook：拦截、同步、四件套自审 |
 | `mac/cli/` | `bruma ship`、`bruma init`、boxci |
-| `mac/app/` | Bruma.app：守着执行方和 SSH 通道，在菜单栏显示状态（Go、Wails） |
+| `mac/app/` | Bruma.app：守着本机 Worker 和可选的 SSH 通道，在菜单栏显示状态（Go、Wails） |
 | `shared/` | 两边都用的几个小工具 |
 | `bin/` | 入口：`bruma`、`boxci`、收件中转、执行方进程 |
 | `deploy/server/` | 服务器上的服务文件、安装和收件中转的本机探活 |

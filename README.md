@@ -25,7 +25,7 @@ ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 
 **Standalone on Mac.** On first install, `bruma app install` starts a local worker without a hub, SSH tunnel or Alma. In a repository, run `bruma project register --description "What this project does"`, then `bruma project list`. Registration is local and enables neither CI nor CD. `bruma health` shows the process, version and heartbeat; `bruma worker cicd status` shows tasks and why they stopped.
 
-[CI](docs/operations.md#standalone-ci) checks the merged snapshot and runs model-generated tests against the base and the merge. It writes evidence to GitHub, not to the author’s branch. [CD](docs/operations.md#standalone-cd) can merge and publish automatically. CD alone runs no Bruma CI; with both enabled, CD requires matching check and evaluation evidence. Manual `ship` and local decision commands are not available yet. Upgrades keep the current mode. The steps below use hub mode.
+[CI](docs/operations.md#standalone-ci) checks the merged snapshot and runs model-generated tests against the base and the merge. It writes evidence to GitHub, not to the author’s branch. [CD](docs/operations.md#standalone-cd) can merge and publish automatically. CD alone runs no Bruma CI; with both enabled, CD requires matching check and evaluation evidence. Push a branch and create its PR on GitHub, then run `bruma ship <owner/repo#PR>` to queue it with the registered project’s worker. Local approval commands are not available yet, so tasks that need a decision pause. Upgrades keep the current mode. The steps below use hub mode.
 
 **2 · Configure.** Register each project with Bruma using a short description. Project registration is independent of CI/CD; automated capabilities can be planned and enabled separately.
 
@@ -114,6 +114,8 @@ boxci status
  hub ◀── SSH tunnel ── executor (Bruma.app, a menu bar app on the Mac)
                          ├─ herdr sessions / codex exec ──▶ worktree ──▶ commit ──▶ bruma ship
                          └─ delivery: boxci check → Codex review → critic → merge → release → verify
+
+standalone worker (Bruma.app) ── local project settings ──▶ GitHub PRs ──▶ CI / CD
 ```
 
 The hub only listens on localhost. The Mac reaches it over an SSH tunnel, and nothing else talks to it directly.
@@ -134,7 +136,7 @@ cd mac/app && go vet ./... && go test ./...   # Bruma.app; part of `boxci run te
 | `mac/executor/` | The Mac executor and the delivery pipeline |
 | `mac/hooks/` | The hooks: guard, sync, docs self-check |
 | `mac/cli/` | `bruma ship`, `bruma init`, boxci |
-| `mac/app/` | Bruma.app: keeps the executor and the SSH tunnel running and shows their status in the menu bar (Go, Wails) |
+| `mac/app/` | Bruma.app: keeps the local worker and optional SSH tunnel running and shows their status in the menu bar (Go, Wails) |
 | `shared/` | The few helpers both sides use |
 | `bin/` | Entry points: `bruma`, `boxci`, the inbox relay, the executor process |
 | `deploy/server/` | Server service files, setup and the relay's self-probe |

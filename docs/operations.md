@@ -37,6 +37,8 @@ bruma project register --description "一句话说明项目"  # 在仓库或其 
 bruma project unregister                              # 改名为 project.yml.disabled
 bruma project register                                # 校验后原样恢复
 bruma worker cicd status                              # on / off 改总开关，默认开
+bruma ship owner/repo#123                             # 把已登记项目的 PR 交给常驻 Worker 处理
+bruma pending                                          # 查看等待本机裁决的任务
 ```
 
 首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。实际登记还要通过 Git 检查：整个目录未跟踪且被忽略，不能只忽略单个文件。两份配置并存、配置损坏时先备份并人工修复。
@@ -79,7 +81,7 @@ ci:
 
 **开启前先确认权限和命令。** 在主仓库的 `.bruma/project.yml` 写 `cd: { merge: squash }` 就允许自动合并符合条件的正式 PR（也可选 `merge` 或 `rebase`）。旧 `delivery` 配置同样生效。只开 CD 不跑 Bruma CI；同时开 CI 时，必须有当前 base、head、配置和评估原件对应的检查、逐例结果与结论。只开 CI 不会合并或发布。
 
-- `executor.json` 的 `confirmPaths` 列出不可逆或高风险路径，例如 `["migrations/**", "scripts/deploy.sh"]`。命中时不能直通。路径确认、审查超限、评估争议和复测失败分别等本机裁决，GitHub 只展示依据和结论，评论不能批准。目标变化、超时或重启后，未合并的 PR 不沿用旧批准。**手动 `ship`、争议和裁决命令暂不可用，待裁决的任务会停在 `manual`。**
+- `executor.json` 的 `confirmPaths` 列出不可逆或高风险路径，例如 `["migrations/**", "scripts/deploy.sh"]`。命中时不能直通。路径确认、审查超限、评估争议和复测失败分别等待本机裁决，GitHub 只展示依据和结论，评论不能批准。目标变化、超时或重启后，未合并的 PR 不沿用旧批准。从当前分支推送并创建 PR 后，`bruma ship owner/repo#123` 通过 Worker 的同一任务队列触发指定 PR；`bruma pending` 查看待裁决项。本机 `approve`、争议提交和裁决命令尚未接入，相关任务停在 `manual`。
 - 同仓串行。合并前复核目标，`bruma/merge` 在 PR 头提交记录意图，实际合入以 GitHub PR、合入树和基线为准。配置 `cd.publish` 或 `cd.version` 才进入版本步骤，按提交决定是否切版，生成版本时推送 tag 并创建 GitHub Release。自定义 `version` 命令用 `BRUMA_VERSION` 改版本文件。需要相应的合并、推送、Release 和提交状态权限。
 - `cd.publish` 是在 Mac 目标检出里执行的发布命令，`BRUMA_COMMIT` 是实际目标 SHA。`cd.health` 应输出一行含 `version` 的 JSON，版本须能与目标提交比较。已包含目标就不发；发布前版本不明也不发。未配置 `health` 时只报告“发布命令成功，未核验”。这些命令在本机执行，临时检出不是沙箱；不要把发布放进 BoxCI。
 - 合入提交的 `bruma/version` 记目标，`bruma/publish` 依次记录意图、命令结果和核验结果。中断或结果不明只核对、不重发；明确失败间隔至少 10 分钟，最多执行 3 次。退出码 3 表示还有人工步骤，不自动重试。没有默认的自部署、探活或回滚命令。

@@ -688,7 +688,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   }
   if (found.kind === 'create' && (project?.standalone || look.standalone)) {
     const enabled = found.repo ? remote(found.repo) : project?.delivery()
-    return enabled ? `bruma 拦下了：\`${found.what}\`。本机 Worker 接手交付；提交好改动后运行 \`bruma ship --body-file <说明文件>\`，由 Worker 按 CI/CD 配置处理。` : null
+    return enabled ? `bruma 拦下了：\`${found.what}\`。先推送分支并从 GitHub 网页创建 PR，再运行 \`bruma ship <owner/repo#PR>\` 交给本机 Worker。` : null
   }
   if (found.kind === 'merge') {
     // 独立模式点名的仓库也只查本机登记。

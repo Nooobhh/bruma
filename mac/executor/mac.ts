@@ -6,15 +6,17 @@
  * 中台派的会话由这里跟：不让 Alma 再跟一遍（会话带 `bruma.ticket` 标签，执行点拦截据此拦 `alma herdr follow`）。
  * 中台和 Alma 不在同一台机器时，这里还兼任通知的发送方：从中台取待决定和结果，让本机的 Alma 在主对话里说出来。
  */
-import { execFile, spawn } from 'node:child_process'
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { runShell } from './shell.ts'
+export { runShell, OUTPUT_CHARS } from './shell.ts'
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { codexRunner, type Codex, type CodexResult, type CodexRun } from './codex.ts'
 import { RETURN_LABEL, TICKET_LABEL, hcHerdr, type Herdr, type Pane } from './herdr.ts'
-import { systemProxy } from './proxy.ts'
+import { childEnv } from './proxy.ts'
 import { LSOF, parseProcs, sweep, toTrash } from './cleanup.ts'
 import { Delivery, MAX_PUBLISHES, MAX_ROUNDS, bypasses, ownBranch, returnedLabel, type Delivered, type Reviewer, type Shell } from './delivery.ts'
+import { REPUBLISH_MS } from './evidence.ts'
 import { resume } from './resume.ts'
 import { PROJECT_FILE } from './project.ts'
 import { discover } from './discover.ts'
@@ -44,8 +46,6 @@ const STALLED_MS = 60 * 60_000
 const SWEEP_MS = 60 * 60_000
 /** 查绕过交付往回看多久：Mac 合盖两天回来也补得上。 */
 const AUDIT_WINDOW_MS = 48 * 3600_000
-/** 合并后发布没成（失败、超时），隔这么久自动再发一次；最多 MAX_PUBLISHES 次。 */
-const REPUBLISH_MS = 10 * 60_000
 /** 扫项目时每个仓库最多这么久拉一次 main。 */
 const FETCH_MAIN_MS = 10 * 60_000
 /** 打回交给还在跑的 Claude Code 会话后，这么久还没交出去（它没在等打回），就经 Alma 提醒你跟它说一句。 */
@@ -60,11 +60,7 @@ const SETTLED = [...FINISHED, 'waiting']
 const MAX_OPENS = 3
 /** 无头会话的编号前面加这个，和 herdr 的会话分开。 */
 const CODEX = 'codex:'
-/**
- * launchd 起的 Bruma.app 和执行方 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin；codex、gh、boxci、node 装在这几处。codex 自己和它跑的命令
- * （bruma report、gh、git push）也用这个 PATH。
- */
-export const PATH = [join(homedir(), '.local/bin'), join(homedir(), '.local/share/npm/bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH ?? '/usr/bin:/bin'].join(':')
+export { PATH, childEnv } from './proxy.ts'
 /** agent 进新目录时问信不信任的那一屏（Claude Code、Codex）。 */
 const TRUST = /trust (this|the) (folder|files|contents|directory)|trust the contents/i
 /** 会话停在“是否信任这个目录”上，而目录是你自己的：不替你选，也不能往里发字（末尾的回车会把默认的“不信任，退出”选上）。 */
@@ -79,7 +75,7 @@ class LoginNeeded extends Error {
 
 export interface ExecutorOptions {
   /** 中台地址。 */
-  hub?: string
+  hub: string
   /** Alma 本机接口地址。 */
   alma?: string
   worker: string
@@ -196,33 +192,12 @@ interface Work { ticketId: string; title: string; scope: string; agent: string; 
   /** 是否为项目启用了自动交付。 */
   delivery?: boolean }
 
-/** 执行方起的命令（git、gh、codex、boxci、发布脚本）看到的环境：补上 PATH，系统代理开着就带上代理变量（每次现读，跟着你的开关走）。 */
-export const childEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...systemProxy(), PATH })
 export const runCommand = (command: string, args: string[]): Promise<string> => new Promise((resolve, reject) => {
   execFile(command, args, { timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: childEnv() }, (error, stdout, stderr) => {
     if (error) reject(new Error(`${command} ${args.join(' ')} 失败：${(stderr || error.message).trim().slice(0, 300)}`))
     else resolve(stdout)
   })
 })
-/** 命令输出在内存里最多留这么多字（最后一段）；要完整的传 `logFile`。 */
-export const OUTPUT_CHARS = 200_000
-export const runShell = (command: string, options: { cwd: string; env?: Record<string, string>; timeoutMs: number; logFile?: string }): Promise<Shell> => new Promise(resolve => {
-  // 自成一个进程组：超时时连它起的命令（boxci、ssh）一起结束。
-  const child = spawn('/bin/bash', ['-c', command], { cwd: options.cwd, env: { ...childEnv(), ...options.env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
-  const file = options.logFile ? createWriteStream(options.logFile) : undefined
-  file?.on('error', () => {})
-  let output = ''
-  const keep = (text: string) => { output = (output + text).slice(-OUTPUT_CHARS); file?.write(text) }
-  child.stdout.on('data', (chunk: Buffer) => keep(chunk.toString())); child.stderr.on('data', (chunk: Buffer) => keep(chunk.toString()))
-  const timer = setTimeout(() => {
-    keep(`\n超过 ${Math.round(options.timeoutMs / 60_000)} 分钟，已结束`)
-    try { process.kill(-child.pid!, 'SIGTERM') } catch { child.kill() }
-  }, options.timeoutMs)
-  const done = (result: Shell) => { clearTimeout(timer); file ? file.end(() => resolve(result)) : resolve(result) }
-  child.on('error', error => { keep(`\n${error.message}`); done({ code: null, output }) })
-  child.on('close', code => done({ code, output }))
-})
-
 /** 开会话时交代给 agent 的话：做什么、在哪做、怎么回报。 */
 export function brief(work: Omit<Work, 'folder'>, hub = DEFAULT_HUB): string {
   const short = work.ticketId.slice(0, 8)
@@ -318,7 +293,8 @@ export class Executor {
 
   constructor(options: ExecutorOptions) {
     this.options = options
-    this.hubUrl = (options.hub ?? DEFAULT_HUB).replace(/\/+$/, '')
+    if (!options.hub?.trim()) throw new Error('中台执行方缺少 hub')
+    this.hubUrl = options.hub.replace(/\/+$/, '')
     this.almaUrl = (options.alma ?? 'http://localhost:23001').replace(/\/+$/, '')
     this.send = options.send ?? fetch
     this.run = options.run ?? runCommand

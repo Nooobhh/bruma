@@ -16,10 +16,11 @@ stages: { test: [npm test] }
 lanes: { critical: [src/pay/**] }
 delivery: { check: test, publish: ./deploy.sh }
 `
-function setup(options: { check?: number; prs?: { number: number; isDraft: boolean; url: string; title?: string }[]; project?: string } = {}) {
+function setup(options: { check?: number; prs?: { number: number; isDraft: boolean; url: string; title?: string }[]; project?: string; home?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bruma-ship-'))
   const origin = join(root, 'origin.git'), work = join(root, 'work')
-  const raw = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const env = { PATH: process.env.PATH, HOME: options.home ?? root, XDG_CONFIG_HOME: join(root, '.config'), GIT_CONFIG_NOSYSTEM: '1' }
+  const raw = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   mkdirSync(origin); raw(origin, ['init', '-q', '--bare'])
   mkdirSync(work); raw(work, ['init', '-q']); raw(work, ['remote', 'add', 'origin', origin])
   const write = (path: string, text: string) => { mkdirSync(join(work, path, '..'), { recursive: true }); writeFileSync(join(work, path), text) }
@@ -358,7 +359,7 @@ describe('bruma ship', () => {
       plain.git('switch', '-q', '-c', 'feat/pay'); plain.write('src/pay/cost.ts', 'x\n'); plain.commit('feat: bill usage')
       expect(await ship(plain.io, { bodyFile: leaky }), '没装检查（私有仓库）的不查').toMatchObject({ kind: 'handed' })
 
-      const pub = setup()
+      const pub = setup({ home })
       const hook = join(pub.git('rev-parse', '--show-toplevel'), '.git', 'hooks', 'pre-push')
       writeFileSync(hook, hookScript(process.execPath, new URL('../../mac/hooks/private-words.mjs', import.meta.url).pathname)); chmodSync(hook, 0o755)
       pub.git('switch', '-q', '-c', 'feat/pay'); pub.write('src/pay/cost.ts', 'x\n'); pub.commit('feat: bill usage')

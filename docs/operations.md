@@ -34,10 +34,13 @@
 
 独立安装只更新已经存在的 hook 脚本，不替你挂新 hook。已加载旧脚本的后台进程不受文件替换影响；从旧版切换前要等它们退出。新版补发每批发送前都核对模式；已发出的请求不能撤回，成功确认的批次照常清理，未发的留在本机。要安装或整理挂载再运行 `bruma hooks install`；独立模式只保留本机交接和检查，不挂 Alma、不自动唤醒、不上传进度或补发旧记录。公开仓库推送保护仍会在装 hook 时查 GitHub。
 
-**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查。`bruma project list` 立即重查，`--json` 同时给出最近的进程心跳。只认 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库，不进入 `exclude` 目录。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本冲突时先排除多余的。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
+**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查，范围为 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库和应用扫描后明确登记的仓库，不进入 `exclude` 目录。Bruma.app 的「项目」页默认展示 Worker 最近发现的项目；手动扫描会遍历本机磁盘，权限不足或超时会显示可用结果和扫描错误。`bruma project scan` 查看扫描结果，`bruma project list` 立即重查 Worker 范围。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
 
 ```sh
+bruma project scan                                     # 查看本机 Git 仓库
 bruma project register --description "一句话说明项目"  # 在仓库或其 worktree 内运行，也可以显式给目录
+bruma project register --description "项目说明" --integration ci --check test # 登记并接入 CI 的 test 阶段
+bruma project register --description "项目说明" --integration cd --publish ./deploy.sh # 登记并接入 CD
 bruma project unregister                              # 改名为 project.yml.disabled
 bruma project register                                # 校验后原样恢复
 bruma worker cicd status                              # on / off 改总开关，默认开
@@ -45,7 +48,8 @@ bruma ship owner/repo#123                             # 把已登记项目的 PR
 bruma pending                                          # 查看等待本机裁决的任务
 ```
 
-首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。实际登记还要通过 Git 检查：整个目录未跟踪且被忽略，不能只忽略单个文件。两份配置并存、配置损坏时先备份并人工修复。
+首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。私有项目配置必须未被 Git 跟踪，并确保整个 `.bruma/` 被忽略。共享的 `.bruma/review.md` 可以随代码跟踪。两份配置并存、配置损坏时先备份并人工修复。
+扫描范围外的登记仓库路径写在本机 `executor.json` 旁的 `project-paths/`，供常驻 Worker 发现。注销时从本机发现清单移除，但项目里的配置会保留为 `.disabled`。
 
 - 已有 `.boxci.yml` 或 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/boxci.yml.bak`、`.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
 - Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。根目录 `.boxci.yml` 的跟踪状态不变。

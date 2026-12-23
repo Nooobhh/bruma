@@ -35,7 +35,7 @@ export async function callWorker(health, request) {
   const response = await new Promise((resolve, reject) => {
     const socket = createConnection({ path }, () => socket.write(JSON.stringify(request) + '\n'))
     let output = ''
-    socket.setEncoding('utf8').setTimeout(120_000, () => socket.destroy(Error('超时')))
+    socket.setEncoding('utf8').setTimeout(150_000, () => socket.destroy(Error('超时')))
     socket.on('data', chunk => { output += chunk })
     socket.on('end', () => resolve(output))
     socket.on('error', () => reject(socket.connecting || !socket.bytesWritten ? offline() : Error('Worker 连接中断，请先查任务状态，不要重复提交')))

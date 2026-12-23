@@ -16,7 +16,7 @@ export const PROJECT_FILE = '.bruma/project.yml'
 /** 项目里 boxci 读哪个文件：project.yml 写了 stages 就读它，否则读根目录的 .boxci.yml（没接入交付的项目、工作侧特批上 InstaBox 的项目用它：放了 project.yml 就算接了交付）。 */
 export function configFile(root) {
   const project = join(root, PROJECT_FILE)
-  return existsSync(project) && /^stages:/m.test(readFileSync(project, 'utf8')) ? project : join(root, '.boxci.yml')
+  return existsSync(project) && /^(?:stages|ci):/m.test(readFileSync(project, 'utf8')) ? project : join(root, '.boxci.yml')
 }
 
 export function loadConfig(path, revision) {
@@ -35,7 +35,7 @@ export function boxciPart(raw) {
   if (raw.ci !== undefined) {
     if (!raw.ci || typeof raw.ci !== 'object' || Array.isArray(raw.ci)) throw new UsageError('ci 必须是键值结构')
     const { check, evaluate, ...box } = raw.ci
-    return box
+    return { ...box, name: raw.name ?? box.name }
   }
   return Object.fromEntries(['name', 'box', 'env', 'stages', 'local'].filter(key => raw[key] !== undefined).map(key => [key, raw[key]]))
 }

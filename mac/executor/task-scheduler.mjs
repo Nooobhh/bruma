@@ -18,7 +18,7 @@ export function shipGate(path, ship) {
 }
 
 export function taskScheduler(path, settings, { shared = scheduling(), request, ship, changed = () => {}, now = Date.now,
-  admit = dir => admission(settings, dir), source: injected } = {}) {
+  admit = dir => admission(settings, dir, path), source: injected } = {}) {
   const source = injected ?? ((project, validate) => taskSource(project, request, validate))
   const { active, lanes, tasks, branches } = shared
   // 每次加载重新补扫；在途、已写成功和新候选仍由同一进程共享。

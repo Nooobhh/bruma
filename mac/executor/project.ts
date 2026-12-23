@@ -31,6 +31,7 @@ export interface ProjectFile {
 }
 
 const KEYS = ['name', 'description', 'agent', 'box', 'env', 'stages', 'local', 'lanes', 'delivery']
+const LOCAL_KEYS = ['integration', 'ci', 'cd']
 const isMap = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** 读出顶层的键值对；`where` 用在出错的说法里。 */
@@ -38,7 +39,7 @@ export function projectRaw(source: string, where = PROJECT_FILE, local = false):
   let raw: unknown
   try { raw = parse(source) ?? {} } catch (error) { throw new ProjectError(`${where} 不是合法的 YAML：${error instanceof Error ? error.message : error}`) }
   if (!isMap(raw)) throw new ProjectError(`${where} 最外层要是键值对`)
-  const keys = local ? [...KEYS, 'ci', 'cd'] : KEYS
+  const keys = local ? [...KEYS, ...LOCAL_KEYS] : KEYS
   const extra = Object.keys(raw).filter(key => !keys.includes(key))
   if (extra.length) throw new ProjectError(`${where} 里不认识 ${extra.join('、')}；能写的有 ${keys.join('、')}`)
   return raw
@@ -74,22 +75,74 @@ export function projectFields(raw: Record<string, unknown>, where: string): Proj
 export function composeProjectFile(input: { description: string; boxci?: string | undefined; delivery?: string | undefined }, local = false): string {
   const doc = new Document({ description: input.description.trim() })
   const root = doc.contents as unknown as { items: unknown[] }
-  const old = (source: string, name: string) => {
-    const parsed = parseDocument(source)
-    if (parsed.errors.length) throw new ProjectError(`${name} 不是合法的 YAML：${parsed.errors[0]!.message}`)
-    if (parsed.contents !== null && !isYamlMap(parsed.contents)) throw new ProjectError(`${name} 最外层要是键值对`)
-    return parsed.contents as YAMLMap | null
-  }
   if (input.boxci) {
-    const boxci = old(input.boxci, '.boxci.yml')
+    const boxci = oldProjectMap(input.boxci, '.boxci.yml')
     if (local) doc.set('ci', boxci)
     else for (const pair of boxci?.items ?? []) root.items.push(pair)
   }
   if (input.delivery) {
-    const delivery = old(input.delivery, LEGACY_DELIVERY_FILE)
+    const delivery = oldProjectMap(input.delivery, LEGACY_DELIVERY_FILE)
     if (delivery?.items.length) doc.set(local ? 'cd' : 'delivery', delivery)
   }
   const text = doc.toString({ lineWidth: 0 })
   projectRaw(text, PROJECT_FILE, local)
   return text
+}
+
+// 本机接入选择独立于已保存的命令。切换能力只补缺少的部分，原有阶段、发布和注释留在原处。
+export function composeLocalProjectFile(input: {
+  description: string
+  integration: 'none' | 'full' | 'ci' | 'cd'
+  project?: string
+  boxci?: string
+  delivery?: string
+  check?: string
+  publish?: string
+}): string {
+  const doc = input.project ? parseDocument(input.project) : new Document({ description: input.description.trim() })
+  if (doc.errors.length) throw new ProjectError(`${PROJECT_FILE} 不是合法的 YAML：${doc.errors[0]!.message}`)
+  if (!isYamlMap(doc.contents)) throw new ProjectError(`${PROJECT_FILE} 最外层要是键值对`)
+  doc.set('description', input.description.trim())
+  doc.set('integration', input.integration)
+  const populated = (key: string) => {
+    const value = doc.get(key)
+    return isYamlMap(value) && value.items.length > 0
+  }
+  const hasCIStages = populated('ci') || doc.has('stages') || !!input.boxci
+  if (['ci', 'full'].includes(input.integration) && !populated('ci') && !doc.has('stages')) {
+    const ci = input.boxci && oldProjectMap(input.boxci, '.boxci.yml')
+    if (ci && ci.items.length) doc.set('ci', ci)
+    else if (input.check?.trim()) doc.set('ci', { stages: { test: [input.check.trim()] }, check: ['test'] })
+    else throw new ProjectError('接入 CI 需要有效的 .boxci.yml 或填写检查命令')
+  }
+  if (['ci', 'full'].includes(input.integration) && input.check?.trim() && hasCIStages) {
+    const ci = doc.get('ci')
+    if (isYamlMap(ci)) ci.set('check', [input.check.trim()])
+    else if (doc.has('stages')) {
+      const migrated = new YAMLMap()
+      for (const key of ['box', 'env', 'stages', 'local']) {
+        const value = doc.get(key)
+        if (value !== undefined) migrated.set(key, value)
+        doc.delete(key)
+      }
+      migrated.set('check', [input.check.trim()])
+      doc.set('ci', migrated)
+    }
+  }
+  if (['cd', 'full'].includes(input.integration) && !populated('cd') && !populated('delivery')) {
+    const cd = input.delivery && oldProjectMap(input.delivery, LEGACY_DELIVERY_FILE)
+    if (cd && cd.items.length) doc.set('cd', cd)
+    else if (populated('delivery')) doc.set('cd', doc.get('delivery'))
+    else if (input.publish?.trim()) doc.set('cd', { publish: input.publish.trim() })
+    else throw new ProjectError('接入 CD 需要有效的交付配置或填写发布命令')
+    doc.delete('delivery')
+  }
+  return doc.toString({ lineWidth: 0 })
+}
+
+function oldProjectMap(source: string, name: string): YAMLMap | null {
+  const parsed = parseDocument(source)
+  if (parsed.errors.length) throw new ProjectError(name + ' 不是合法的 YAML：' + parsed.errors[0]!.message)
+  if (parsed.contents !== null && !isYamlMap(parsed.contents)) throw new ProjectError(name + ' 最外层要是键值对')
+  return parsed.contents as YAMLMap | null
 }

@@ -7,5 +7,5 @@ const settings = readExecutor()
 if (workerMode(settings) !== 'standalone') process.exit(1)
 const { projects } = await discoverLocal(settings, { stages: true })
 const { enabled } = cicd(settingsFile(homedir()))
-console.log(JSON.stringify(projects.filter(p => p.registered).map(({ path, repo, cd, stages, local }) =>
+console.log(JSON.stringify(projects.filter(p => p.registered && p.deliveryEligible).map(({ path, repo, cd, stages, local }) =>
   ({ path, repo, delivery: enabled && cd, stages, local }))))

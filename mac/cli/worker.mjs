@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { settingsFile } from '../hooks/settings.mjs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { candidates, checkIgnored, disabled, git, inspect, localConfig, present, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
-import { LEGACY_DELIVERY_FILE, PROJECT_FILE, composeProjectFile } from '../executor/project.ts'
+import { canRegister, candidates, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectPathFile, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
+import { LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
 
 export function setWorkerEnabled(enabled, settingsPath) {
   const file = switchFile(settingsPath)
@@ -29,6 +30,12 @@ export async function ensureIgnored(entries) {
 }
 
 const create = (path, data) => writeFileSync(path, data, { flag: 'wx', mode: 0o600 })
+const integrationName = integration => integration === 'full' ? 'CI 和 CD' : integration === 'none' ? '仅登记' : integration.toUpperCase()
+function validateIntegration(config, integration) {
+  if ((integration === 'full' || integration === 'ci') && !config.ci?.check.length) throw new Error('CI 配置没有有效的检查阶段')
+  if (integration === 'full' && !config.ci.evaluate) throw new Error('CI 和 CD 同时接入需要配置 CI 评估阶段')
+  if ((integration === 'full' || integration === 'cd') && !config.cd) throw new Error('CD 配置为空')
+}
 // rename 会覆盖目标。先排他创建硬链接；中断留下双份时下次明确报冲突。
 function move(from, to) {
   linkSync(from, to)
@@ -38,9 +45,8 @@ function move(from, to) {
 async function migrate(root, state, { description, untrack }) {
   const { file, tracked } = state
   if (file === disabled) throw new Error(`已注销，请先核对并恢复 ${disabled}`)
-  if (tracked.some(path => ![PROJECT_FILE, LEGACY_DELIVERY_FILE].includes(path))) throw new Error('.bruma/ 还有其他已跟踪文件，请先备份并人工处理')
   if (tracked.length && !untrack) throw new Error(`已跟踪 ${tracked.join('、')}，请核对后显式加 --untrack`)
-  if (file && !tracked.length) throw new Error(`${PROJECT_FILE} 已存在，不覆盖；旧顶层格式可直接使用`)
+  if (file && !tracked.includes(file)) throw new Error(`${PROJECT_FILE} 已存在，不覆盖；旧顶层格式可直接使用`)
   const sources = new Map()
   for (const name of file ? [file, ...tracked.filter(path => path !== file)] : ['.boxci.yml', LEGACY_DELIVERY_FILE]) {
     if (present(join(root, name))) sources.set(name, readFileSync(join(root, name)))
@@ -67,34 +73,88 @@ async function migrate(root, state, { description, untrack }) {
   return `已迁移，原件保留，备份：${[...backups.keys()].join('、')}${tracked.length ? '；取消跟踪已暂存，请核对 git diff --cached' : ''}`
 }
 
-export async function changeProject(settings, action, cwd, options) {
+function registration(root, state, options) {
+  const { description, integration, check, publish } = options
+  if (integration === undefined) {
+    if (check || publish) throw new Error('请用 --integration 选择接入方式')
+    if (state.file) return
+    if (present(join(root, LEGACY_DELIVERY_FILE)) || present(join(root, '.boxci.yml'))) {
+      throw new Error('发现旧配置，请用 project migrate 迁移，或加 --integration none 仅登记')
+    }
+  } else if (!['none', 'ci', 'cd', 'full'].includes(integration)) throw new Error('接入方式只能是 none、full、ci 或 cd')
+  const summary = description?.trim() || state.config?.description
+  if (!summary) throw new Error('首次登记需要 --description "一句话说明项目"')
+  if (integration === undefined) return composeProjectFile({ description: summary })
+  const read = name => present(join(root, name)) ? readFileSync(join(root, name), 'utf8') : undefined
+  const ci = integration === 'ci' || integration === 'full'
+  const cd = integration === 'cd' || integration === 'full'
+  const text = composeLocalProjectFile({ description: summary, integration, project: state.source, check, publish,
+    boxci: ci && !state.config?.configuredCI ? read('.boxci.yml') : undefined,
+    delivery: cd && !state.config?.configuredCD ? read(LEGACY_DELIVERY_FILE) : undefined })
+  const config = localConfig(text)
+  validateIntegration(config, integration ?? 'none')
+  return text
+}
+
+function replaceFile(path, text) {
+  const temp = `${path}.${randomUUID()}.tmp`
+  create(temp, text)
+  try { renameSync(temp, path) } catch (error) { unlinkSync(temp); throw error }
+}
+
+export async function changeProject(settings, action, cwd, options = {}) {
   const root = await projectRoot(cwd)
-  const item = (await candidates(settings)).find(project => project.path === root)
-  if (!item) throw new Error('不在本机发现范围：请检查项目根下两层、排除目录和 GitHub origin 归属')
+  const settingsPath = options.settingsPath ?? settingsFile(homedir())
+  const item = (await candidates(settings, settingsPath, root)).find(project => project.path === root)
+  if (!item) throw new Error('不在本机发现范围或位于排除目录')
   if (item.error) throw new Error(item.error)
   const state = await inspect(root)
-  const active = join(root, PROJECT_FILE), saved = join(root, disabled)
-  if (action !== 'migrate' && state.tracked.length) throw new Error('.bruma/ 已被 Git 跟踪，请先核对并运行 project migrate --untrack')
+  if (action !== 'migrate') checkTracking(state)
   if (action === 'unregister' && state.file !== PROJECT_FILE) throw new Error('项目未登记')
-  if (action === 'register' && !state.file) {
-    if (present(join(root, LEGACY_DELIVERY_FILE)) || present(join(root, '.boxci.yml'))) throw new Error('发现旧配置，请用 project migrate --description 迁移，或先把原件另存后仅登记')
-    if (!options.description?.trim()) throw new Error('首次登记需要 --description "一句话说明项目"')
+  const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.integration ?? 'none'
+  const eligible = await canRegister(root, settings)
+  if (action !== 'unregister' && !eligible && (action === 'migrate' || integration !== 'none')) {
+    throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
   }
+  if (action !== 'unregister' && item.deliveryError && integration !== 'none') throw new Error(item.deliveryError)
+  const text = action === 'register' && registration(root, state, options)
+  const active = join(root, PROJECT_FILE), saved = join(root, disabled)
   await ensureIgnored(['.bruma/'])
   if (!state.folder) mkdirSync(dirname(active))
   await checkIgnored(root)
+  const pathFile = projectPathFile(settingsPath, root)
+  const remember = item.needsPath && action !== 'unregister'
+  if (remember) mkdirSync(dirname(pathFile), { recursive: true, mode: 0o700 })
   let message
   if (action === 'migrate') message = await migrate(root, state, options)
   else if (action === 'unregister') {
     move(active, saved)
     message = `已注销，保留 ${disabled}`
+  } else if (text) {
+    if (state.file === PROJECT_FILE) {
+      if (readFileSync(active, 'utf8') !== state.source) throw new Error('项目配置已变化，请刷新后重试')
+      if (text !== state.source) replaceFile(active, text)
+    } else {
+      create(active, text)
+      if (state.file === disabled) unlinkSync(saved)
+    }
+    message = options.integration === undefined ? (state.file ? '已登记，原配置未改动' : '已登记，未配置 CI/CD') : '已登记，' + integrationName(integration)
+  } else if (state.file === disabled && options.integration !== undefined) {
+    const previous = readFileSync(saved, 'utf8')
+    const config = composeLocalProjectFile({ description: options.description?.trim() || state.config?.description || item.repo || item.name, integration,
+      project: previous,
+      ...(present(join(root, '.boxci.yml')) ? { boxci: readFileSync(join(root, '.boxci.yml'), 'utf8') } : {}),
+      ...(present(join(root, LEGACY_DELIVERY_FILE)) ? { delivery: readFileSync(join(root, LEGACY_DELIVERY_FILE), 'utf8') } : {}),
+      ...(options.check ? { check: options.check } : {}), ...(options.publish ? { publish: options.publish } : {}) })
+    validateIntegration(localConfig(config, PROJECT_FILE), integration)
+    create(active, config)
+    unlinkSync(saved)
+    message = '已恢复登记，' + integrationName(integration)
   } else if (state.file === disabled) {
     move(saved, active)
     message = '已原样恢复登记'
-  } else if (state.file) message = '已登记，原配置未改动'
-  else {
-    create(active, composeProjectFile({ description: options.description }))
-    message = '已登记，未配置 CI/CD'
-  }
-  return { ...item, registered: action !== 'unregister', message }
+  } else message = '已登记，原配置未改动'
+  if (remember) replaceFile(pathFile, root)
+  else if (present(pathFile)) unlinkSync(pathFile)
+  return { ...projectInfo({ ...item, deliveryEligible: eligible }, await inspect(root)), message }
 }

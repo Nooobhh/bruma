@@ -2,11 +2,11 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { cicd, discoverLocal } from './local-projects.mjs'
+import { cicd, discoverLocal, scanProjects } from './local-projects.mjs'
 import { workerShip } from './cd-plan.mjs'
 import { scheduling, taskScheduler } from './task-scheduler.mjs'
 import { serveWorker } from '../cli/worker-ipc.mjs'
-import { setWorkerEnabled } from '../cli/worker.mjs'
+import { changeProject, setWorkerEnabled } from '../cli/worker.mjs'
 
 const fileOf = path => join(dirname(path), 'worker-health.json')
 const interval = 5_000
@@ -27,7 +27,7 @@ export function localHealth(path, settings) {
 }
 
 // 进程实例和在途表跨热换不变，加载批次只在成功启动时更新。
-export function standalone(path, settings, version, instance, { shared = scheduling(), ...io } = {}) {
+export function standalone(path, settings, version, instance, { shared = scheduling(), scanRoots, ...io } = {}) {
   const { repo, worker, host } = settings
   const file = fileOf(path), temp = `${file}.${process.pid}`
   const generation = randomUUID()
@@ -59,8 +59,21 @@ export function standalone(path, settings, version, instance, { shared = schedul
           beat()
           return {}
         }
+        if (request?.action === 'scan-projects') {
+          return scanProjects(settings, path, { roots: scanRoots })
+        }
+        if (request?.action === 'register-project' && typeof request.path === 'string' &&
+            ['none', 'full', 'ci', 'cd', 'unregister'].includes(request.integration)) {
+          const action = request.integration === 'unregister' ? 'unregister' : 'register'
+          const project = await changeProject(settings, action, request.path, {
+            description: request.description, integration: request.integration, check: request.check,
+            publish: request.publish, settingsPath: path,
+          })
+          void refresh()
+          return { project }
+        }
         if (request?.action !== 'ship' || typeof request.repo !== 'string' || typeof request.key !== 'string') throw Error('Worker 请求无效')
-        const { projects } = await discoverLocal(settings)
+        const { projects } = await discoverLocal(settings, { settingsPath: path })
         const project = projects.find(item => item.repo === request.repo && item.registered)
         if (!project) throw Error('项目未登记或已变化，请先查看 bruma project list')
         const target = scheduler.status().tasks.find(task => task.repo === request.repo && task.key === request.key)
@@ -74,7 +87,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
         busy = true
         scan.status = 'scanning'
         try {
-          const { projects, problems } = await discoverLocal(settings)
+          const { projects, problems } = await discoverLocal(settings, { settingsPath: path })
           if (stopped) return
           discovery = { projects, problems }
           problems.push(...await scheduler.scan(projects))

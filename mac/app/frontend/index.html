@@ -61,10 +61,14 @@
           <div class="list projects" id="overview-projects"></div>
         </section>
         <section id="projects" hidden>
-          <div class="section-title">
+          <div class="section-title project-toolbar">
             <h2 id="project-summary">项目登记</h2>
-            <button id="cicd-toggle" hidden></button>
+            <div class="toolbar-actions">
+              <button id="scan-projects">扫描本机 Git 仓库</button>
+              <button id="cicd-toggle" hidden></button>
+            </div>
           </div>
+          <div id="project-filter-row" class="project-filter-row"><p id="scan-summary" class="muted"></p><input id="project-filter" type="search" placeholder="搜索项目和路径" aria-label="搜索项目和路径"></div>
           <div id="project-problems"></div>
           <div class="list" id="projects-list"></div>
         </section>
@@ -75,6 +79,18 @@
       </div>
     </main>
   </div>
+  <dialog id="register-dialog">
+    <form id="register-form" method="dialog">
+      <h2>登记项目</h2>
+      <label>项目说明<input id="register-description" required maxlength="240"></label>
+      <label>接入方式<select id="register-integration"><option value="none">仅登记</option><option value="full">完全接入 CI 和 CD</option><option value="ci">仅接入 CI</option><option value="cd">仅接入 CD</option></select></label>
+      <label id="check-field" hidden><span id="register-check-label">CI 检查命令</span><input id="register-check" placeholder="例如 npm test"></label>
+      <label id="publish-field" hidden>CD 发布命令<input id="register-publish" placeholder="例如 ./scripts/deploy.sh"></label>
+      <p id="register-hint" class="muted"></p>
+      <p id="register-error" class="warning" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="register-cancel">取消</button><button id="register-submit">保存</button></div>
+    </form>
+  </dialog>
   <div id="error" role="alert" hidden></div>
   <script type="module" src="/app.js"></script>
 </body>

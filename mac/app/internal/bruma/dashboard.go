@@ -17,15 +17,26 @@ import (
 )
 
 type DashboardProject struct {
-	Name          string `json:"name"`
-	Repo          string `json:"repo"`
-	Description   string `json:"description"`
-	Registered    bool   `json:"registered"`
-	DefaultBranch string `json:"defaultBranch"`
-	CI            bool   `json:"ci"`
-	CD            bool   `json:"cd"`
-	Delivery      bool   `json:"delivery"`
-	Reviewer      *struct {
+	Name             string   `json:"name"`
+	Repo             string   `json:"repo"`
+	Description      string   `json:"description"`
+	Registered       bool     `json:"registered"`
+	DefaultBranch    string   `json:"defaultBranch"`
+	CI               bool     `json:"ci"`
+	CD               bool     `json:"cd"`
+	Delivery         bool     `json:"delivery"`
+	DeliveryEligible bool     `json:"deliveryEligible"`
+	DeliveryError    string   `json:"deliveryError"`
+	CheckStages      []string `json:"checkStages"`
+	Error            string   `json:"error"`
+	Path             string   `json:"path"`
+	Disabled         bool     `json:"disabled"`
+	HasBoxci         bool     `json:"hasBoxci"`
+	HasDelivery      bool     `json:"hasDelivery"`
+	ConfiguredCI     bool     `json:"configuredCI"`
+	ConfiguredCD     bool     `json:"configuredCD"`
+	Integration      string   `json:"integration"`
+	Reviewer         *struct {
 		Effort string `json:"effort"`
 	} `json:"reviewer"`
 }
@@ -46,6 +57,11 @@ type DashboardProblem struct {
 	Name  string `json:"name"`
 	Repo  string `json:"repo"`
 	Error string `json:"error"`
+}
+
+type DashboardScan struct {
+	Projects []DashboardProject `json:"projects"`
+	Warning  string             `json:"warning"`
 }
 
 type DashboardSnapshot struct {
@@ -100,6 +116,46 @@ func (s *DashboardService) SetCICD(enabled bool) error {
 	}
 	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
 	return callWorker(status.generation, map[string]any{"action": "set-cicd", "enabled": enabled}, nil)
+}
+
+func (s *DashboardService) ScanProjects() (DashboardScan, error) {
+	var result DashboardScan
+	if s.Problem != nil {
+		return result, s.Problem
+	}
+	if s.Settings.Mode != "standalone" {
+		return result, fmt.Errorf("中台模式不能扫描本机项目")
+	}
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	if status.Level == Down {
+		return result, fmt.Errorf("本机 Worker 不在线")
+	}
+	if err := callWorkerTimeout(status.generation, map[string]any{"action": "scan-projects"}, &result, 160*time.Second); err != nil {
+		return DashboardScan{}, err
+	}
+	return result, nil
+}
+
+func (s *DashboardService) RegisterProject(path, description, integration, check, publish string) (DashboardProject, error) {
+	var result struct {
+		Project DashboardProject `json:"project"`
+	}
+	if s.Problem != nil {
+		return result.Project, s.Problem
+	}
+	if s.Settings.Mode != "standalone" {
+		return result.Project, fmt.Errorf("中台模式不能登记本机项目")
+	}
+	if !filepath.IsAbs(path) {
+		return result.Project, fmt.Errorf("项目路径必须是绝对路径")
+	}
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	if status.Level == Down {
+		return result.Project, fmt.Errorf("本机 Worker 不在线")
+	}
+	err := callWorkerTimeout(status.generation, map[string]any{"action": "register-project", "path": filepath.Clean(path),
+		"description": description, "integration": integration, "check": check, "publish": publish}, &result, 75*time.Second)
+	return result.Project, err
 }
 
 // 隐藏的 WebView 也会在启动时加载，首次查询和窗口显示事件可能先后到达。
@@ -193,7 +249,11 @@ func fetchJSON(address string, target any) error {
 // 和 mac/cli/worker-ipc.mjs 共用一问一答的协议。只联系 Probe 核对过的子进程。
 var generationID = regexp.MustCompile("^[a-f0-9-]{36}$")
 
-func callWorker(generation string, request any, result *DashboardSnapshot) error {
+func callWorker(generation string, request any, result any) error {
+	return callWorkerTimeout(generation, request, result, 4*time.Second)
+}
+
+func callWorkerTimeout(generation string, request any, result any, timeout time.Duration) error {
 	if !generationID.MatchString(generation) {
 		return fmt.Errorf("本机 Worker 不在线")
 	}
@@ -211,20 +271,26 @@ func callWorker(generation string, request any, result *DashboardSnapshot) error
 		return err
 	}
 	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(4 * time.Second))
+	_ = connection.SetDeadline(time.Now().Add(timeout))
 	if err := json.NewEncoder(connection).Encode(request); err != nil {
 		return err
 	}
-	envelope := struct {
-		OK    bool
-		Error string
-		*DashboardSnapshot
-	}{DashboardSnapshot: result}
-	if err := json.NewDecoder(io.LimitReader(connection, 4<<20)).Decode(&envelope); err != nil {
+	data, err := io.ReadAll(io.LimitReader(connection, 32<<20))
+	if err != nil {
+		return err
+	}
+	var envelope struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
 	if !envelope.OK {
 		return fmt.Errorf("Worker：%s", envelope.Error)
+	}
+	if result != nil {
+		return json.Unmarshal(data, result)
 	}
 	return nil
 }

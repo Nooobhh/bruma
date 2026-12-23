@@ -19,7 +19,8 @@ function setup(login = 'myname') {
   const remotes = realpathSync(mkdtempSync(join(tmpdir(), 'bruma-init-remote-')))
   dirs.push(projects, remotes)
   const gh: string[][] = []
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+  const env = { PATH: process.env.PATH, HOME: projects, XDG_CONFIG_HOME: join(projects, '.config'), GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
   const exec = (command: string, args: string[], cwd: string) =>
     new Promise<string>((resolve, reject) => execFile(command, args, { cwd, encoding: 'utf8', env }, (error, out, err) => error ? reject(new Error(err || error.message)) : resolve(out)))
   const git = (cwd: string, ...args: string[]) => exec('git', args, cwd)

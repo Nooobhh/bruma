@@ -24,11 +24,11 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**Standalone on Mac.** On first install, `bruma app install` starts a local worker without a hub, SSH tunnel or Alma. Use the Bruma.app Projects page to scan local Git repositories, register a project, and choose CI/CD integration. Registration is local. `bruma project scan` lists the repositories from the command line, and `bruma project list` shows registered projects. `bruma health` shows the process, version and heartbeat; `bruma worker cicd status` shows tasks and why they stopped.
+**Standalone on Mac.** On first install, `bruma app install` starts a local worker without a hub, SSH tunnel or Alma. In Bruma.app’s Projects page, click **登记新项目** to choose a Git repository directory; the native picker opens at your home directory (`~/`). The worker checks only the selected repository. Registration stays local. `bruma project list` shows registered projects. `bruma health` shows the process, version and heartbeat; `bruma worker cicd status` shows tasks and why they stopped.
 
 [CI](docs/operations.md#standalone-ci) checks the merged snapshot and runs model-generated tests against the base and the merge. It writes evidence to GitHub, not to the author’s branch. [CD](docs/operations.md#standalone-cd) can merge and publish automatically. CD alone runs no Bruma CI; with both enabled, CD requires matching check and evaluation evidence. Push a branch and create its PR on GitHub, then run `bruma ship <owner/repo#PR>` to queue it with the registered project’s worker. Local approval commands are not available yet, so tasks that need a decision pause. Upgrades keep the current mode. The steps below use hub mode.
 
-**2 · Configure.** In standalone mode, scan and register projects from Bruma.app, then choose whether each project uses CI, CD or both. In hub mode, register a project with a short description. Project registration remains independent of automated delivery.
+**2 · Configure.** In standalone mode, use **登记新项目** in Bruma.app to choose each project directory, then choose whether it uses CI, CD or both. The directory picker starts at `~/`; only the selected repository is checked. In hub mode, register a project with a short description. Project registration remains independent of automated delivery.
 
 ```bash
 bruma init --description "One sentence about the project"   # registers it in the hub
@@ -57,7 +57,7 @@ The installer puts the app in `~/Applications/Bruma.app` and starts it at login.
 
 Click Bruma’s flock icon in the menu bar to see worker status, project and task counts, and up to four tasks that put items needing attention first. Choose **打开 Bruma** to open the dashboard. Closing the window keeps the worker running. Right-click the icon to open logs or quit.
 
-In standalone mode, **项目** lists discovered repositories and lets you toggle CI/CD for this Mac. **交付** shows pull requests and publish tasks. In hub mode, these pages show projects and open tickets assigned to this Mac. Click a task with a pull request to open it on GitHub.
+The **Projects** page lists only registered or disabled projects in standalone mode. Click **登记新项目** to choose and configure a repository; the native directory picker starts at `~/`. You can toggle CI/CD for this Mac. The **交付** page shows pull requests and publish tasks. In hub mode, these pages show projects and open tickets assigned to this Mac. Click a task with a pull request to open it on GitHub.
 
 ## Hand off a request
 

@@ -41,7 +41,6 @@ const USAGE = `用法:
   bruma health                                 独立模式看本机进程、版本、心跳和扫描状态；中台模式核对双方版本
 
   本机独立模式：
-  bruma project scan                           扫描本机 Git 仓库
   bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--check <阶段名或命令>] [--publish <命令>]
                                                 登记项目并选择 CI/CD 能力
   bruma project unregister [目录]               注销，保留配置
@@ -493,7 +492,7 @@ async function localCommand() {
   const settings = readExecutor()
   if (workerMode(settings) !== 'standalone') throw new UsageError(`bruma ${command} 只用于本机独立模式`)
   const { changeProject, setWorkerEnabled } = await import('../mac/cli/worker.mjs')
-  const { cicd, discoverLocal, scanProjects } = await import('../mac/executor/local-projects.mjs')
+  const { cicd, discoverLocal } = await import('../mac/executor/local-projects.mjs')
   const { localHealth } = await import('../mac/executor/standalone.mjs')
   const [action, arg] = rest
   const allowed = ['json']
@@ -505,14 +504,8 @@ async function localCommand() {
   if (command === 'worker') {
     if (rest.length !== 2 || action !== 'cicd' || !['on', 'off', 'status'].includes(arg)) throw new UsageError('用法：bruma worker cicd on|off|status')
     if (arg !== 'status') setWorkerEnabled(arg === 'on', SETTINGS)
-  } else if (action === 'scan') {
-    if (rest.length !== 1) throw new UsageError('用法：bruma project scan')
-    const scan = await scanProjects(settings, SETTINGS)
-    const lines = scan.projects.map(project => [project.repo ?? '无 GitHub 远端', project.path, project.error ?? project.deliveryError ?? (project.registered ? '已登记' : project.deliveryEligible ? '可登记或接入交付' : '仅可本机登记')].join(' · '))
-    if (scan.warning) lines.unshift(scan.warning)
-    return show(scan, lines.join('\n'))
   } else if (action !== 'list') {
-    if (rest.length > 2 || !['register', 'unregister', 'migrate'].includes(action)) throw new UsageError('用法：bruma project scan|register|unregister|migrate [目录]')
+    if (rest.length > 2 || !['register', 'unregister', 'migrate'].includes(action)) throw new UsageError('用法：bruma project register|unregister|migrate [目录]')
     const result = await changeProject(settings, action, arg ?? process.cwd(), { ...flags, settingsPath: SETTINGS })
     writeFileSync(join(dirname(SETTINGS), 'projects.changed'), '', { mode: 0o600 })
     return show(result, `${result.repo ?? result.name}：${result.message}（${result.path}）`)

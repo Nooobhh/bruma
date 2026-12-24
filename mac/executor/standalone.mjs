@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { cicd, discoverLocal, scanProjects } from './local-projects.mjs'
+import { cicd, discoverLocal, inspectProject } from './local-projects.mjs'
 import { workerShip } from './cd-plan.mjs'
 import { scheduling, taskScheduler } from './task-scheduler.mjs'
 import { serveWorker } from '../cli/worker-ipc.mjs'
@@ -27,7 +27,7 @@ export function localHealth(path, settings) {
 }
 
 // 进程实例和在途表跨热换不变，加载批次只在成功启动时更新。
-export function standalone(path, settings, version, instance, { shared = scheduling(), scanRoots, ...io } = {}) {
+export function standalone(path, settings, version, instance, { shared = scheduling(), modelEnv, ...io } = {}) {
   const { repo, worker, host } = settings
   const file = fileOf(path), temp = `${file}.${process.pid}`
   const generation = randomUUID()
@@ -47,7 +47,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
         writeFileSync(temp, JSON.stringify({ ...identity, generation, heartbeat: Date.now(), scan, cicd: cicd(path), ...scheduler.status() }), { mode: 0o600 })
         renameSync(temp, file)
       }
-      scheduler = taskScheduler(path, settings, { ship: workerShip(settings), ...io, shared, changed() {
+      scheduler = taskScheduler(path, settings, { ship: workerShip(settings, { modelEnv }), ...io, shared, changed() {
         if (!pending && !stopped) pending = setImmediate(() => { pending = undefined; beat() })
       } })
       const closeWorker = serveWorker(generation, async request => {
@@ -59,8 +59,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
           beat()
           return {}
         }
-        if (request?.action === 'scan-projects') {
-          return scanProjects(settings, path, { roots: scanRoots })
+        if (request?.action === 'inspect-project' && typeof request.path === 'string') {
+          return { project: await inspectProject(settings, request.path, path) }
         }
         if (request?.action === 'register-project' && typeof request.path === 'string' &&
             ['none', 'full', 'ci', 'cd', 'unregister'].includes(request.integration)) {

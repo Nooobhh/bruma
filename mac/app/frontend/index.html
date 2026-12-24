@@ -33,6 +33,7 @@
         <button data-route="overview" class="active"><span>◈</span>概览</button>
         <button data-route="projects"><span>▦</span>项目<small id="project-count"></small></button>
         <button data-route="deliveries"><span>⇢</span>交付<small id="task-count"></small></button>
+        <button data-route="settings"><span>⚙</span>设置</button>
       </nav>
       <div class="worker"><span class="dot"></span><span id="worker-name">Mac Worker</span></div>
       <button class="log"><span>↗</span>执行方日志</button>
@@ -51,7 +52,7 @@
             <div><h2 id="status">正在连接</h2><p id="detail"></p></div>
           </div>
           <div class="stats">
-            <div>发现项目<b id="projects-total">—</b><p id="registered"></p></div>
+            <div>已登记项目<b id="projects-total">—</b><p id="registered"></p></div>
             <div>进行中<b id="active">—</b><p id="active-info"></p></div>
             <div>待处理<b id="attention">—</b><p>需要你留意的任务</p></div>
           </div>
@@ -64,17 +65,58 @@
           <div class="section-title project-toolbar">
             <h2 id="project-summary">项目登记</h2>
             <div class="toolbar-actions">
-              <button id="scan-projects">扫描本机 Git 仓库</button>
+              <button id="register-new-project">登记新项目</button>
               <button id="cicd-toggle" hidden></button>
             </div>
           </div>
-          <div id="project-filter-row" class="project-filter-row"><p id="scan-summary" class="muted"></p><input id="project-filter" type="search" placeholder="搜索项目和路径" aria-label="搜索项目和路径"></div>
+          <div id="project-filter-row" class="project-filter-row"><p id="project-hint" class="muted">只显示已登记项目；新项目可从任意目录选择。</p><input id="project-filter" type="search" placeholder="搜索已登记项目和路径" aria-label="搜索已登记项目和路径"></div>
           <div id="project-problems"></div>
           <div class="list" id="projects-list"></div>
         </section>
         <section id="deliveries" hidden>
           <h2 id="task-summary">交付任务</h2>
           <div class="list" id="deliveries-list"></div>
+        </section>
+        <section id="settings" hidden>
+          <div class="section-title"><h2>设置</h2><button id="settings-refresh">重新读取</button></div>
+          <p id="settings-restart" class="warning" hidden>设置已保存。重启 Bruma.app 后生效；为避免打断在途任务，请在没有任务运行时重启。</p>
+          <form id="settings-form">
+            <fieldset><legend>Worker</legend>
+              <label>运行模式<select id="setting-mode"><option value="standalone">本机独立运行</option><option value="hub">连接中台</option></select></label>
+              <label>Worker 名称<input id="setting-worker" required></label>
+              <label>主机名称<input id="setting-host" required></label>
+              <label id="setting-hub-field">中台地址<input id="setting-hub" placeholder="http://127.0.0.1:4517"></label>
+              <div id="setting-tunnel-field" class="tunnel-fields">
+                <label>SSH 隧道主机<input id="setting-tunnel-host" placeholder="hub-host"></label>
+                <label>本地端口<input id="setting-tunnel-local" type="number" min="1"></label>
+                <label>远端端口<input id="setting-tunnel-remote" type="number" min="1"></label>
+              </div>
+              <label>任务工作目录<input id="setting-work-root" required></label>
+              <label class="checkbox"><input id="setting-cicd-enabled" type="checkbox"> 开启本机 CI/CD 总开关</label>
+            </fieldset>
+            <fieldset><legend>项目与安全</legend>
+              <label>项目根目录<input id="setting-projects-root" required></label>
+              <label>GitHub owners（每行一个）<textarea id="setting-owners" rows="2"></textarea></label>
+              <label>排除目录（每行一个）<textarea id="setting-exclude" rows="2"></textarea></label>
+              <label>生产环境 SSH 主机（每行一个）<textarea id="setting-production" rows="2"></textarea></label>
+              <label>高风险路径（每行一个）<textarea id="setting-confirm-paths" rows="2"></textarea></label>
+            </fieldset>
+            <fieldset><legend>评估模型</legend>
+              <p class="muted">模型根据 PR 生成行为测试，Worker 运行测试并对比结果。API Key 只存入 macOS 钥匙串。</p>
+              <label>模型 API 地址<input id="setting-model-url" placeholder="https://model-gateway.example"></label>
+              <label>模型名称<input id="setting-model-name"></label>
+              <label>API Key<input id="setting-model-key" type="password" autocomplete="new-password" placeholder="输入新密钥"></label>
+              <button type="button" id="save-model-api-key">保存评估模型 API Key</button>
+              <p id="model-secret-status" class="muted"></p>
+              <label>评估执行目标<input id="setting-evaluation-box" value="worker"></label>
+            </fieldset>
+            <fieldset id="setting-jev-key-field" hidden><legend>中台网关</legend>
+              <label>中台 API Key<input id="setting-jev-api-key" type="password" autocomplete="new-password" placeholder="只存入 macOS 钥匙串"></label>
+              <button type="button" id="save-jev-api-key">保存中台 API Key</button>
+              <p id="secret-status" class="muted">未读取</p>
+            </fieldset>
+            <div class="dialog-actions"><button id="settings-save">保存设置</button></div>
+          </form>
         </section>
       </div>
     </main>

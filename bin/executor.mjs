@@ -13,7 +13,14 @@ import { parseArgs } from 'node:util'
 
 const { values } = parseArgs({ options: { settings: { type: 'string' } } })
 if (!values.settings) { console.error('用法：executor.mjs --settings <设置文件>'); process.exit(2) }
-const settings = JSON.parse(readFileSync(values.settings, 'utf8'))
+// 应用把同一次启动的设置和钥匙串密钥经标准输入传给执行方。密钥只给模型调用，不写进 process.env。
+const launch = process.env.BRUMA_APP_INPUT === '1' ? JSON.parse(readFileSync(0, 'utf8')) : undefined
+delete process.env.BRUMA_APP_INPUT
+const settings = launch?.settings ?? JSON.parse(readFileSync(values.settings, 'utf8'))
+const modelEnv = { ...(launch?.keys ?? process.env) }
+if (settings.modelBaseURL) modelEnv.JEV_BASE_URL = settings.modelBaseURL
+if (settings.criticModel) modelEnv.CRITIC_MODEL = settings.criticModel
+if (settings.criticFallback) modelEnv.CRITIC_FALLBACK = settings.criticFallback
 const mode = workerMode(settings)
 if (!mode || (process.env.BRUMA_APP_MODE && process.env.BRUMA_APP_MODE !== mode)) throw new Error('执行方模式缺失或与 Bruma.app 不一致，请停下应用再切换')
 const instance = randomUUID()
@@ -37,7 +44,7 @@ async function prepare() {
   const version = (() => { try { return readFileSync(join(settings.repo, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } })()
   if (mode === 'standalone') {
     const { standalone } = await load('mac/executor/standalone.mjs')
-    const executor = standalone(values.settings, settings, version, instance, { shared: queues })
+    const executor = standalone(values.settings, settings, version, instance, { shared: queues, modelEnv })
     queues ??= executor.shared
     return { executor, version, idle: () => queues.active.size === 0 }
   }
@@ -47,14 +54,14 @@ async function prepare() {
   try {
     const { loadJevConfig } = await load('shared/jev-config.ts')
     const { modelCritic } = await load('mac/executor/critic.ts')
-    const { baseUrl, apiKey } = loadJevConfig()
-    critic = modelCritic({ baseUrl, apiKey })
+    const { baseUrl, apiKey } = loadJevConfig(modelEnv)
+    critic = modelCritic({ baseUrl, apiKey, model: modelEnv.CRITIC_MODEL, fallback: modelEnv.CRITIC_FALLBACK })
   } catch (error) { log(`审查意见不经批评：${error?.message ?? error}`) }
   let judge
   if (Array.isArray(settings.evaluate) && settings.evaluate.length) {
     try {
-      const { evaluationModels, modelJudge } = await load('mac/executor/judge.ts')
-      judge = modelJudge(evaluationModels(settings))
+      const { evaluationModel, modelJudge } = await load('mac/executor/judge.ts')
+      judge = modelJudge(evaluationModel(settings, modelEnv))
     } catch (error) { log(`评估模型未配置：${error?.message ?? error}`) }
   }
   const inFlight = sharedInFlight()

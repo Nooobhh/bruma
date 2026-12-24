@@ -173,7 +173,8 @@ export async function candidates(settings, settingsPath = settingsFile(homedir()
   for (const dir of new Set([...dirs, ...extra])) {
     if (excluded(dir, mine)) continue
     try {
-      if (!present(join(dir, '.git'), true) || realpathSync(dir) !== dir) continue
+      const marker = lstatSync(join(dir, '.git'), { throwIfNoEntry: false })
+      if (!marker || marker.isSymbolicLink() || (!marker.isDirectory() && !marker.isFile()) || realpathSync(dir) !== dir) continue
       const item = await identity(dir, mine, extra.has(dir))
       if (item) found.push({ ...item, needsPath: !dirs.includes(dir) || !item.deliveryEligible })
     } catch (error) { found.push({ name: basename(dir), path: dir, error: error.message }) }
@@ -216,9 +217,9 @@ export function projectInfo(item, { file, config, revision }) {
     hasDelivery: lstatSync(join(item.path, LEGACY_DELIVERY_FILE), { throwIfNoEntry: false })?.isFile() ?? false }
 }
 
-export async function discoverLocal(settings, { stages = false, settingsPath } = {}) {
+export async function discoverLocal(settings, { stages = false, settingsPath, selected } = {}) {
   const projects = [], problems = []
-  for (const item of await candidates(settings, settingsPath)) {
+  for (const item of await candidates(settings, settingsPath, selected)) {
     if (item.deliveryError) { problems.push({ ...item, registered: false, error: item.deliveryError }); continue }
     try {
       const state = await checked(item)
@@ -230,52 +231,19 @@ export async function discoverLocal(settings, { stages = false, settingsPath } =
   return { projects, problems }
 }
 
-// 手动扫描异步遍历本机卷，避免阻塞常驻心跳。权限不足时保留其他目录的结果。
-async function gitDirectories(roots, mine) {
-  const prune = ['.Trash', '.Trashes', '.cache', '.npm', 'node_modules', '.worktrees', '.runtime', 'Caches']
-  const args = [...(process.platform === 'darwin' ? ['-x'] : []), ...roots, '(']
-  for (const path of ['/System', '/dev', '/private/var/vm', ...mine.exclude]) args.push('-path', path, '-o')
-  for (const name of prune) args.push('-name', name, '-o')
-  args.push('-false', ')')
-  args.push('-prune', '-o', '-name', '.git', '-print0', '-prune')
-  let output, warning
-  try {
-    const { stdout } = await run('/usr/bin/find', args, { env: childEnv(true), timeout: 120000, maxBuffer: 32 << 20, encoding: 'utf8' })
-    output = stdout
-  } catch (error) {
-    if (error.code !== 1) throw new Error(error.killed ? '扫描超时' : '无法扫描本机 Git 仓库')
-    output = error.stdout ?? ''
-    warning = '部分目录无法读取，扫描结果可能不完整'
-  }
-  return { dirs: output.split('\0').filter(Boolean).map(dirname), warning }
-}
-
-export async function scanProjects(settings, settingsPath = settingsFile(homedir()), { roots } = {}) {
+export async function inspectProject(settings, selected, settingsPath = settingsFile(homedir())) {
+  let directory = selected
+  if (!isAbsolute(directory)) throw new Error('项目路径必须是绝对路径')
+  const marker = lstatSync(join(directory, '.git'), { throwIfNoEntry: false })
+  if (!marker || marker.isSymbolicLink() || (!marker.isDirectory() && !marker.isFile())) throw new Error('所选目录不是 Git 仓库或 worktree，请选择仓库根目录')
+  if (realpathSync(directory) !== directory) throw new Error('请选择真实仓库目录，不能通过软链接登记')
+  const root = await projectRoot(directory)
+  if (directory !== root) throw new Error('请选择仓库根目录，而不是仓库内的子目录')
   const mine = parseSettings(settings)
-  const volumes = process.platform === 'darwin' && present('/Volumes', true)
-    ? readdirSync('/Volumes', { withFileTypes: true }).filter(volume => volume.isDirectory()).map(volume => join('/Volumes', volume.name))
-    : []
-  const search = roots ?? (process.platform === 'darwin' ? ['/', ...volumes] : [homedir(), mine.projects])
-  const { dirs, warning } = await gitDirectories(search, mine)
-  const queue = [...new Set([...dirs, ...savedPaths(settingsPath)])]
-  const found = [], seen = new Set()
-  async function next() {
-    while (queue.length) {
-      let dir = queue.pop()
-      if (excluded(dir, mine)) continue
-      try {
-        const marker = lstatSync(join(dir, '.git'), { throwIfNoEntry: false })
-        if (!marker || marker.isSymbolicLink()) continue
-        dir = marker.isDirectory() ? realpathSync(dir) : await projectRoot(dir)
-        if (excluded(dir, mine) || seen.has(dir)) continue
-        seen.add(dir)
-        const item = await identity(dir, mine, true)
-        const state = await inspect(dir)
-        checkTracking(state)
-        found.push(projectInfo(item, state))
-      } catch (error) { found.push({ name: basename(dir), path: dir, error: error.message }) }
-    }
-  }
-  await Promise.all(Array.from({ length: 4 }, next))
-  return { projects: conflicts(found).sort((a, b) => a.path.localeCompare(b.path)), warning }
+  if (excluded(root, mine)) throw new Error('所选项目位于排除目录，不能登记')
+  const item = (await candidates(settings, settingsPath, root)).find(project => project.path === root)
+  if (!item) throw new Error('无法读取所选仓库的 origin')
+  if (item.error) throw new Error(item.error)
+  const state = await checked(item)
+  return projectInfo(item, state)
 }

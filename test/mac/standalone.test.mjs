@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { gateOf, handoffDir, notePush } from '../../mac/hooks/handoff.mjs'
-import { localConfig, projectPathFile, scanProjects } from '../../mac/executor/local-projects.mjs'
+import { localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
 import { composeLocalProjectFile, parseProjectFile } from '../../mac/executor/project.ts'
 import { file as ciFile, item as ciItem } from './ci-fixture.mjs'
 import { workerMode } from '../../mac/hooks/settings.mjs'
@@ -395,7 +395,7 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   const config = { repo: release, worker: 'w', host: 'h', projectsRoot: root, owners: ['example'], exclude: [], log: join(home, 'log'), scanMs: 60000 }
   mkdirSync(root)
   save(path, config)
-  const worker = standalone(path, config, 'v1', 'dashboard-test', { scanRoots: [root] })
+  const worker = standalone(path, config, 'v1', 'dashboard-test')
   const stop = worker.start()
   t.after(stop)
   const health = join(home, '.local/share/bruma/worker-health.json')
@@ -409,30 +409,31 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   assert.equal(dashboard.scan.status, 'ready')
   assert.deepEqual(dashboard.cicd, { enabled: true, runnable: true, cdRunnable: true, reason: '按项目配置运行 CI/CD' })
 
-  const scanned = await call({ action: 'scan-projects', roots: [root] })
-  assert.ok(Array.isArray(scanned.projects))
-  assert.ok(scanned.projects.every(project => !project.repo || project.repo.startsWith('example/')))
-  const demo = join(home, 'Project/demo')
+  const demo = join(home, 'Elsewhere/demo')
+  mkdirSync(join(home, 'Elsewhere'), { recursive: true })
   mkdirSync(demo, { recursive: true })
-  spawnSync('git', ['init', '-q', '-b', 'trunk'], { cwd: demo, env: { ...process.env, HOME: home, GIT_ALLOW_PROTOCOL: 'file' } })
+  spawnSync('git', ['init', '-q', '--template=/dev/null', '-b', 'trunk'], { cwd: demo, env: { ...process.env, HOME: home, GIT_ALLOW_PROTOCOL: 'file' } })
   spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/example/demo.git'], { cwd: demo, env: { ...process.env, HOME: home, GIT_ALLOW_PROTOCOL: 'file' } })
   const ignore = join(home, '.config/git/ignore')
   mkdirSync(join(home, '.config/git'), { recursive: true })
   writeFileSync(ignore, '.bruma/\n')
   spawnSync('git', ['config', '--global', 'core.excludesFile', ignore], { cwd: demo, env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } })
+  const inspected = await call({ action: 'inspect-project', path: demo })
+  assert.equal(inspected.project.registered, false)
+  assert.equal(inspected.project.path, demo)
   const registered = await call({ action: 'register-project', path: demo, description: '示例项目', integration: 'none' })
   assert.equal(registered.project.registered, true)
   assert.equal(readFileSync(join(demo, '.bruma/project.yml'), 'utf8'), 'description: 示例项目\nintegration: none\n')
-  assert.equal(existsSync(projectPathFile(path, demo)), false)
-  const afterRegister = await call({ action: 'scan-projects', roots: [root] })
-  assert.equal(afterRegister.projects.find(project => project.path === demo)?.registered, true)
-  assert.equal(afterRegister.projects.find(project => project.path === demo)?.cd, false)
+  assert.equal(readFileSync(projectPathFile(path, demo), 'utf8'), demo)
+  const afterRegister = await call({ action: 'inspect-project', path: demo })
+  assert.equal(afterRegister.project.registered, true)
+  assert.equal(afterRegister.project.cd, false)
   const existing = composeLocalProjectFile({ description: '示例项目', integration: 'full', boxci: 'stages: { test: npm test }\n', publish: './deploy.sh' })
   writeFileSync(join(demo, '.bruma/project.yml'), existing)
   const disabledAgain = await call({ action: 'register-project', path: demo, description: '示例项目', integration: 'none' })
   assert.equal(disabledAgain.project.registered, true)
-  const paused = await call({ action: 'scan-projects', roots: [root] })
-  const pausedProject = paused.projects.find(project => project.path === demo)
+  const paused = await call({ action: 'inspect-project', path: demo })
+  const pausedProject = paused.project
   assert.equal(pausedProject?.deliveryEligible, true)
   assert.equal(pausedProject?.cd, false)
   assert.equal(pausedProject?.configuredCI, true)
@@ -730,20 +731,6 @@ test('项目登记向导保留 CI/CD 配置并按所选能力启停', () => {
   assert.equal(localConfig(ciOnly).cd, undefined)
   assert.equal(localConfig(cdOnly).ci, undefined)
   assert.equal(localConfig(cdOnly).cd.publish, './deploy.sh')
-})
-
-test('扫描设置根外的已登记项目并保留 CI/CD 选择', async t => {
-  const { home, settings, repo, env } = projects(t)
-  const outside = repo('outside')
-  const config = read(settings)
-  const result = await scanProjects(config, settings, { roots: [home] })
-  assert.equal(result.projects.find(project => project.path === outside)?.deliveryEligible, true)
-  const completed = composeLocalProjectFile({ description: 'demo', integration: 'full', boxci: 'stages: { test: test }\n', delivery: 'publish: ./deploy.sh\n' })
-  const cdOnly = composeLocalProjectFile({ description: 'demo', integration: 'cd', project: completed })
-  assert.equal(localConfig(cdOnly).ci, undefined)
-  assert.equal(localConfig(cdOnly).cd.publish, './deploy.sh')
-  assert.equal(result.projects.some(project => project.path === home), false)
-  assert.equal(env.HOME, home)
 })
 
 test('登记并导入现有 .boxci.yml，允许深层仓库加入 Worker 发现', t => {

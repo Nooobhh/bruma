@@ -11,6 +11,7 @@ const labels = {
   success: '已完成', cancelled: '已取消', review: '待审查', delivery: '投递异常', answer: '待回复'
 }
 const attention = new Set(['paused', 'manual', 'verify', 'blocked', 'repair', 'failed', 'answer', 'delivery'])
+let settingsData
 const active = new Set(['queued', 'running', 'retry', 'waiting', 'review'])
 const priority = task => attention.has(task.state) ? 0 : active.has(task.state) ? 1 : 2
 
@@ -56,11 +57,12 @@ function projectRow(project, hub) {
   return row
 }
 
-let selectedProject, scanned, control
-let changing = false, scanning = false
+let selectedProject, control
+let changing = false
 let projects = []
+let canEdit = false
 
-function scannedProjectRow(project) {
+function projectManagementRow(project) {
   const row = element('article', 'row scanned-project')
   const heading = element('div', 'project-heading')
   const copy = element('div', 'copy')
@@ -69,29 +71,37 @@ function scannedProjectRow(project) {
   row.title = [project.path, project.repo, project.description].filter(Boolean).join('\n')
   heading.append(element('span', 'avatar', name.slice(0, 1).toUpperCase()), copy)
   const badges = element('div', 'project-badges')
-  badges.append(element('span', project.registered ? 'badge on' : 'badge', project.registered ? '已登记' : project.disabled ? '已注销' : '未登记'))
+  badges.append(element('span', project.registered ? 'badge on' : 'badge', project.registered ? '已登记' : '已注销'))
   const activeCI = !!project.ci, activeCD = !!project.cd
   const configuredCI = project.configuredCI ?? activeCI
   const configuredCD = project.configuredCD ?? activeCD
   badges.append(element('span', activeCI ? 'badge on' : 'badge', configuredCI ? activeCI ? 'CI 已接入' : 'CI 已暂停' : 'CI 未配置'))
   badges.append(element('span', activeCD ? 'badge on' : 'badge', configuredCD ? activeCD ? 'CD 已接入' : 'CD 已暂停' : 'CD 未配置'))
-  const problem = project.error || project.deliveryError
-  const status = element('small', 'project-status', problem || (project.deliveryEligible ? project.repo : '仅限本机登记'))
+  const status = element('small', 'project-status', project.error || project.deliveryError || (project.deliveryEligible ? project.repo : '仅限本机登记'))
   const actions = element('div', 'project-actions')
-  const button = (label, disabled, handler) => {
-    const control = element('button', 'project-register', label)
-    control.disabled = disabled || changing || !canEdit
-    control.addEventListener('click', handler)
-    actions.append(control)
-  }
+  const edit = element('button', 'project-register', project.registered ? '编辑接入' : '恢复登记')
+  edit.disabled = !!project.error || !!project.deliveryError || changing || !canEdit
+  edit.addEventListener('click', () => openRegister(project))
+  actions.append(edit)
   if (project.registered) {
-    button('编辑接入', !!project.error || !!project.deliveryError, () => openRegister(project))
-    button('注销项目', !!project.error, () => unregisterProject(project))
-  } else if (!project.error) {
-    button(project.disabled ? '恢复登记' : '登记项目', false, () => openRegister(project))
+    const unregister = element('button', 'project-register', '注销项目')
+    unregister.disabled = !!project.error || changing || !canEdit
+    unregister.addEventListener('click', () => unregisterProject(project))
+    actions.append(unregister)
   }
   row.append(heading, badges, status, actions)
   return row
+}
+
+async function registerNewProject() {
+  if (changing || !canEdit) return
+  try {
+    const path = await service('SelectProjectDirectory')
+    if (!path) return
+    const project = await service('InspectProject', path)
+    if (project.registered) return showError(new Error('这个项目已经登记'))
+    openRegister(project)
+  } catch (error) { showError(error) }
 }
 
 function openRegister(project) {
@@ -144,7 +154,7 @@ function unregisterProject(project) {
 }
 
 async function saveProject(project, integration, description, check, publish) {
-  if (changing || scanning) return
+  if (changing) return
   changing = true
   byId('register-submit').disabled = true
   byId('register-cancel').disabled = true
@@ -166,43 +176,79 @@ async function saveProject(project, integration, description, check, publish) {
   }
 }
 
-let scanError = '', scanWarning = '', canEdit = false
-async function refreshProjects() {
-  if (changing || scanning) return
-  scanning = true
-  scanError = ''
-  renderProjectList()
-  try {
-    const result = await service('ScanProjects')
-    scanned = result?.projects || []
-    scanWarning = result?.warning || ''
-  }
-  catch (error) { scanError = '扫描失败，请重试'; showError(error) }
-  finally { scanning = false; renderProjectList() }
-}
-
 function renderProjectList() {
   const query = byId('project-filter').value.trim().toLowerCase()
-  const results = scanned ?? projects
-  const filtered = results.filter(project => [project.name, project.repo, project.path, project.description].some(value => value?.toLowerCase().includes(query)))
-  byId('scan-projects').disabled = !canEdit || scanning || changing
+  const filtered = projects.filter(project => project.registered || project.disabled).filter(project => [project.name, project.repo, project.path, project.description].some(value => value?.toLowerCase().includes(query)))
+  byId('register-new-project').disabled = !canEdit || changing
   byId('cicd-toggle').disabled = changing || !!control?.error
-  const summary = scanned ? '已扫描 ' + results.length + ' 个仓库' : 'Worker 发现 ' + results.length + ' 个项目'
-  byId('scan-summary').textContent = scanning ? '正在扫描本机 Git 仓库…' : scanError || summary + (query ? '，匹配 ' + filtered.length + ' 个' : '') + (scanWarning ? '。' + scanWarning : '')
-  list('projects-list', filtered.map(scannedProjectRow), query ? '没有匹配的项目' : '没有发现 Git 仓库')
+  list('projects-list', filtered.map(projectManagementRow), query ? '没有匹配的已登记项目' : '还没有登记项目，点击“登记新项目”选择目录。')
 }
 
 function list(id, rows, empty) {
   byId(id).replaceChildren(...(rows.length ? rows : [element('p', 'empty', empty)]))
 }
 
+function lines(value) {
+  return (value || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+}
+
+function settingsInput() {
+  const name = byId('setting-model-name').value.trim()
+  const current = settingsData?.evaluate?.[0]
+  return {
+    mode: byId('setting-mode').value, worker: byId('setting-worker').value.trim(), host: byId('setting-host').value.trim(),
+    hub: byId('setting-hub').value.trim(), tunnel: byId('setting-tunnel-host').value.trim() ? { host: byId('setting-tunnel-host').value.trim(), local: Number(byId('setting-tunnel-local').value), remote: Number(byId('setting-tunnel-remote').value) } : null,
+    workRoot: byId('setting-work-root').value.trim(), projectsRoot: byId('setting-projects-root').value.trim(),
+    owners: lines(byId('setting-owners').value), exclude: lines(byId('setting-exclude').value), production: lines(byId('setting-production').value),
+    confirmPaths: lines(byId('setting-confirm-paths').value), modelBaseURL: byId('setting-model-url').value.trim(),
+    evaluate: name ? [{ env: current?.env || 'EVAL_MODEL_KEY', model: name, ...(current?.reasoning ? { reasoning: true } : {}) }] : [],
+    evaluationBox: byId('setting-evaluation-box').value.trim(), cicdEnabled: byId('setting-cicd-enabled').checked,
+  }
+}
+
+function settingsDirty() {
+  return settingsData && JSON.stringify(settingsInput()) !== JSON.stringify({
+    mode: settingsData.mode, worker: settingsData.worker, host: settingsData.host, hub: settingsData.hub || '',
+    tunnel: settingsData.tunnel || null, workRoot: settingsData.workRoot, projectsRoot: settingsData.projectsRoot,
+    owners: settingsData.owners || [], exclude: settingsData.exclude || [], production: settingsData.production || [],
+    confirmPaths: settingsData.confirmPaths || [], modelBaseURL: settingsData.modelBaseURL || '',
+    evaluate: settingsData.evaluate || [], evaluationBox: settingsData.evaluationBox || 'worker', cicdEnabled: !!settingsData.cicdEnabled,
+  })
+}
+
+function renderSettings(data) {
+  settingsData = data
+  for (const [id, value] of [['setting-mode', data.mode], ['setting-worker', data.worker], ['setting-host', data.host], ['setting-hub', data.hub],
+    ['setting-tunnel-host', data.tunnel?.host], ['setting-tunnel-local', data.tunnel?.local], ['setting-tunnel-remote', data.tunnel?.remote],
+    ['setting-work-root', data.workRoot], ['setting-projects-root', data.projectsRoot], ['setting-model-url', data.modelBaseURL],
+    ['setting-model-name', data.evaluate?.[0]?.model], ['setting-model-key', ''],
+    ['setting-evaluation-box', data.evaluationBox]]) byId(id).value = value || ''
+  for (const [id, value] of [['setting-owners', data.owners], ['setting-exclude', data.exclude], ['setting-production', data.production], ['setting-confirm-paths', data.confirmPaths]]) byId(id).value = (value || []).join('\n')
+  byId('model-secret-status').textContent = data.evaluate?.[0]?.env && data.secrets?.models?.[data.evaluate[0].env] ? 'API Key 已配置（存于 macOS 钥匙串）' : 'API Key 未配置'
+  const hub = data.mode === 'hub'
+  byId('setting-hub-field').hidden = !hub
+  byId('setting-tunnel-field').hidden = !hub
+  byId('setting-jev-key-field').hidden = !hub
+  byId('save-jev-api-key').hidden = !hub
+  byId('save-jev-api-key').hidden = !hub
+  byId('setting-cicd-enabled').checked = !!data.cicdEnabled
+  byId('secret-status').textContent = data.secrets?.jevApiKey ? '评估网关 API Key：已配置（存于 macOS 钥匙串）' : '评估网关 API Key：未配置'
+  byId('settings-restart').hidden = !data.needsRestart
+}
+
+async function refreshSettings() {
+  if (settingsDirty()) return
+  try { renderSettings(await service('GetSettings')) } catch (error) { showError(error) }
+}
+
 function render(data) {
   const { status, worker, detail, problem, cicd } = data
   const hub = data.mode === 'hub'
   const mode = hub ? '中台 Worker' : data.mode === 'standalone' ? '本机独立 Worker' : 'Mac Worker'
-  projects = data.projects || []
+  projects = data.mode === 'hub' ? data.projects || [] : (data.projects || []).filter(project => project.registered || project.disabled)
   const tasks = (data.tasks || []).sort((a, b) => priority(a) - priority(b))
-  const registered = projects.filter(project => project.registered).length
+  const visibleProjects = projects
+  const registered = visibleProjects.filter(project => project.registered).length
   const unavailable = status.level === 0 || (hub && status.level !== 2)
   const message = problem || (unavailable ? status.text : '')
   const count = number => message ? '—' : number
@@ -227,23 +273,21 @@ function render(data) {
   byId('problem').hidden = !message
   byId('problem').textContent = message
   byId('updated').textContent = new Date().toLocaleTimeString('zh-CN') + ' 更新'
-  byId('project-count').textContent = byId('projects-total').textContent = count(projects.length)
+  byId('project-count').textContent = byId('projects-total').textContent = count(visibleProjects.length)
   byId('task-count').textContent = count(tasks.length)
   byId('active').textContent = busy
   byId('attention').textContent = pending
   byId('active-info').textContent = hub ? '分配给这台 Mac 的工单' : 'PR 与发布任务'
   byId('registered').textContent = message ? '' : registered + ' 个已登记'
-  byId('project-summary').textContent = message ? '项目登记' : '已登记 ' + registered + ' / ' + projects.length + ' 个项目'
+  byId('project-summary').textContent = message ? '项目登记' : '已登记 ' + registered + ' 个项目'
   byId('task-summary').textContent = hub ? '这台 Mac 的未结束工单' : '本机 PR 与发布任务'
   list('overview-tasks', tasks.slice(0, 4).map(taskRow), message || '当前没有交付任务')
   list('deliveries-list', tasks.map(taskRow), message || '当前没有交付任务')
-  list('overview-projects', projects.slice(0, 4).map(project => projectRow(project, hub)), message || '尚未发现项目')
-  byId('scan-projects').hidden = hub
+  list('overview-projects', visibleProjects.slice(0, 4).map(project => projectRow(project, hub)), message || '尚未发现项目')
   byId('project-filter-row').hidden = hub
   byId('project-problems').replaceChildren(...(data.problems || []).map(item =>
     element('p', 'warning', [item.name || item.repo, item.error].filter(Boolean).join(' · '))))
   control = cicd
-  if (control) control.evaluateConfigured = !!data.evaluateConfigured
   canEdit = !hub && !!control
   if (hub) list('projects-list', projects.map(project => projectRow(project, true)), message || '尚未发现项目')
   else renderProjectList()
@@ -299,7 +343,7 @@ Events.On('common:WindowHide', () => {
   timer = undefined
 })
 byId('refresh').addEventListener('click', refresh)
-byId('scan-projects').addEventListener('click', refreshProjects)
+byId('register-new-project').addEventListener('click', () => void registerNewProject())
 byId('register-integration').addEventListener('change', updateRegisterForm)
 byId('register-cancel').addEventListener('click', () => byId('register-dialog').close())
 byId('register-dialog').addEventListener('cancel', event => { if (changing) event.preventDefault() })
@@ -321,10 +365,55 @@ for (const button of document.querySelectorAll('[data-route]')) {
       item.classList.toggle('active', item.dataset.route === route)
     }
     for (const page of document.querySelectorAll('.scroll > section')) page.hidden = page.id !== route
-    byId('page-title').textContent = { overview: '概览', projects: '项目', deliveries: '交付' }[route]
+    byId('page-title').textContent = { overview: '概览', projects: '项目', deliveries: '交付', settings: '设置' }[route]
+    if (route === 'settings') void refreshSettings()
     document.querySelector('.scroll').scrollTop = 0
   })
 }
+byId('settings-refresh').addEventListener('click', refreshSettings)
+byId('setting-mode').addEventListener('change', event => {
+  const hub = event.target.value === 'hub'
+  byId('setting-hub-field').hidden = !hub
+  byId('setting-tunnel-field').hidden = !hub
+  byId('setting-jev-key-field').hidden = !hub
+  byId('save-jev-api-key').hidden = !hub
+})
+byId('settings-form').addEventListener('submit', async event => {
+  event.preventDefault()
+  try {
+    const saved = await service('SaveSettings', settingsInput())
+    renderSettings(saved)
+    showError({ message: '设置已保存，重启 Bruma.app 后生效' })
+  } catch (error) { showError(error) }
+})
+byId('save-model-api-key').addEventListener('click', async () => {
+  const value = byId('setting-model-key').value
+  if (!value) return showError(new Error('请输入评估模型 API Key'))
+  try {
+    const input = settingsInput()
+    if (!input.evaluate.length) throw new Error('请先填写模型名称')
+    const saved = await service('SaveSettings', input)
+    const account = saved.evaluate[0].env
+    await service('SetSecret', account, value)
+    byId('setting-model-key').value = ''
+    renderSettings({ ...saved, secrets: { ...saved.secrets, models: { ...saved.secrets?.models, [account]: true } }, needsRestart: true })
+    showError({ message: '评估模型 API Key 已保存到 macOS 钥匙串' })
+  } catch (error) { showError(error) }
+})
+byId('save-jev-api-key').addEventListener('click', async () => {
+  const value = byId('setting-jev-api-key').value
+  if (!value) return showError(new Error('请输入 API Key'))
+  try {
+    await service('SetSecret', 'JEV_API_KEY', value)
+    byId('setting-jev-api-key').value = ''
+    if (settingsData) {
+      settingsData.secrets.jevApiKey = true
+      settingsData.needsRestart = true
+    }
+    byId('settings-restart').hidden = false
+    showError({ message: '中台评估 API Key 已保存到 macOS 钥匙串' })
+  } catch (error) { showError(error) }
+})
 byId('cicd-toggle').addEventListener('click', async () => {
   changing = true
   renderProjectList()

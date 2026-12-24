@@ -6,7 +6,7 @@ import { parseEvaluatorReply } from './evaluator.ts'
 import { evaluationBlocks } from './evidence.ts'
 import { EvaluationMergeConflict } from './merged.ts'
 import { codeDiff, isDoc } from './lanes.ts'
-import { evaluationModels, modelJudge } from './judge.ts'
+import { evaluationModel, modelJudge } from './judge.ts'
 
 const metadata = '.bruma-evaluation.json'
 const verify = reason => ({ state: 'verify', reason })
@@ -154,11 +154,11 @@ async function runCI(ctx) {
 }
 
 class ModelMissing extends Error {}
-export function ciShip(settings, overrides = {}, delivery) {
+export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
   const judge = async input => {
     if (!settings.evaluate?.length) throw new ModelMissing()
     let config
-    try { config = evaluationModels(settings) } catch { throw new ModelMissing() }
+    try { config = evaluationModel(settings, modelEnv) } catch { throw new ModelMissing() }
     return modelJudge(config)(input)
   }
   const ship = context => {

@@ -11,21 +11,24 @@ import (
 
 // Settings 是 ~/.local/share/bruma/executor.json：执行方进程（bin/executor.mjs）读同一份，Bruma.app 只用其中几项。
 type Settings struct {
-	Mode          string   `json:"mode"`
-	Repo          string   `json:"repo"`   // 发布目录，执行方从这里加载
-	Hub           string   `json:"hub"`    // 执行方连的中台地址，经通道时是本机端口
-	Worker        string   `json:"worker"` // 执行方在中台上的名字
-	Host          string   `json:"host"`
-	Log           string   `json:"log"`  // 执行方自己的日志
-	Node          string   `json:"node"` // 跑执行方的 node
-	Tunnel        *Tunnel  `json:"tunnel,omitempty"`
-	EvaluationBox string   `json:"evaluationBox,omitempty"`
-	ConfirmPaths  []string `json:"confirmPaths,omitempty"`
-	Evaluate      []struct {
-		Env       string `json:"env"`
-		Model     string `json:"model"`
-		Reasoning bool   `json:"reasoning,omitempty"`
-	} `json:"evaluate,omitempty"`
+	Mode          string            `json:"mode"`
+	Repo          string            `json:"repo"`   // 发布目录，执行方从这里加载
+	Hub           string            `json:"hub"`    // 执行方连的中台地址，经通道时是本机端口
+	Worker        string            `json:"worker"` // 执行方在中台上的名字
+	Host          string            `json:"host"`
+	Log           string            `json:"log"`  // 执行方自己的日志
+	Node          string            `json:"node"` // 跑执行方的 node
+	Tunnel        *Tunnel           `json:"tunnel,omitempty"`
+	source        json.RawMessage   // 应用启动时的完整配置，子进程自动重起时仍用同一份
+	EvaluationBox string            `json:"evaluationBox,omitempty"`
+	ConfirmPaths  []string          `json:"confirmPaths,omitempty"`
+	Evaluate      []EvaluationModel `json:"evaluate,omitempty"`
+}
+
+type EvaluationModel struct {
+	Env       string `json:"env"`
+	Model     string `json:"model"`
+	Reasoning bool   `json:"reasoning,omitempty"`
 }
 
 // Tunnel：中台在别的机器上时，起 SSH 端口转发，执行方照旧连本机端口。
@@ -64,6 +67,7 @@ func Load(path string) (Settings, error) {
 	if s.Tunnel != nil && (s.Tunnel.Host == "" || s.Tunnel.Local <= 0 || s.Tunnel.Remote <= 0) {
 		return s, fmt.Errorf("%s 的 tunnel 要写 host、local、remote", path)
 	}
+	s.source = raw
 	return s, nil
 }
 

@@ -68,14 +68,14 @@ func TestDashboardUsesOnlyCurrentAnswerAndMapsProjectName(t *testing.T) {
 	}
 }
 
-func TestStandaloneDashboardScanRequiresStandaloneMode(t *testing.T) {
+func TestStandaloneProjectDirectorySelectionRequiresStandaloneMode(t *testing.T) {
 	service := &DashboardService{Settings: Settings{Mode: "hub"}}
-	if _, err := service.ScanProjects(); err == nil || err.Error() != "中台模式不能扫描本机项目" {
-		t.Fatalf("中台模式必须阻止本机扫描：%v", err)
+	if _, err := service.SelectProjectDirectory(); err == nil || err.Error() != "中台模式不能登记本机项目" {
+		t.Fatalf("中台模式必须阻止本机登记：%v", err)
 	}
 }
 
-func TestStandaloneDashboardScanReturnsWorkerResults(t *testing.T) {
+func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 	generation := "11111111-1111-4111-8111-111111111111"
 	directory := filepath.Join("/tmp", "bruma-"+generation)
 	if err := os.Mkdir(directory, 0700); err != nil {
@@ -94,10 +94,10 @@ func TestStandaloneDashboardScanReturnsWorkerResults(t *testing.T) {
 		}
 		defer connection.Close()
 		var request map[string]any
-		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "scan-projects" {
+		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "inspect-project" || request["path"] != "/projects/demo" {
 			return
 		}
-		_, _ = io.WriteString(connection, `{"ok":true,"projects":[{"name":"demo","path":"/projects/demo"}],"warning":"部分目录不可读"}`)
+		_, _ = io.WriteString(connection, `{"ok":true,"project":{"name":"demo","path":"/projects/demo"}}`)
 	}()
 
 	settingsPath := write(t, `{"repo":"/repo","worker":"worker","host":"host","log":"/log","node":"/node","mode":"standalone"}`)
@@ -114,9 +114,9 @@ func TestStandaloneDashboardScanReturnsWorkerResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := &DashboardService{SettingsPath: settingsPath, Settings: settings, Children: []*Child{child}, Visible: func(bool) bool { return true }}
-	scan, err := service.ScanProjects()
-	if err != nil || scan.Warning != "部分目录不可读" || len(scan.Projects) != 1 || scan.Projects[0].Name != "demo" {
-		t.Fatalf("扫描结果：%+v %v", scan, err)
+	project, err := service.InspectProject("/projects/demo")
+	if err != nil || project.Name != "demo" || project.Path != "/projects/demo" {
+		t.Fatalf("单项目检查结果：%+v %v", project, err)
 	}
 }
 

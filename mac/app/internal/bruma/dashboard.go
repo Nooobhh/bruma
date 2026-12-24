@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -59,11 +60,6 @@ type DashboardProblem struct {
 	Error string `json:"error"`
 }
 
-type DashboardScan struct {
-	Projects []DashboardProject `json:"projects"`
-	Warning  string             `json:"warning"`
-}
-
 type DashboardSnapshot struct {
 	Mode    string `json:"mode"`
 	Worker  string `json:"worker"`
@@ -80,13 +76,17 @@ type DashboardSnapshot struct {
 }
 
 type DashboardService struct {
-	SettingsPath string
-	Settings     Settings
-	Children     []*Child
-	Visible      func(bool) bool
-	Problem      error
-	ShowMain     func()
-	OpenURL      func(string) error
+	SettingsPath    string
+	Settings        Settings
+	Children        []*Child
+	Visible         func(bool) bool
+	Problem         error
+	ShowMain        func()
+	OpenURL         func(string) error
+	ChooseDirectory func() (string, error)
+	Models          ModelConfig
+	settingsMu      sync.Mutex
+	needsRestart    bool
 }
 
 func (s *DashboardService) OpenMain() { s.ShowMain() }
@@ -118,22 +118,42 @@ func (s *DashboardService) SetCICD(enabled bool) error {
 	return callWorker(status.generation, map[string]any{"action": "set-cicd", "enabled": enabled}, nil)
 }
 
-func (s *DashboardService) ScanProjects() (DashboardScan, error) {
-	var result DashboardScan
+func (s *DashboardService) SelectProjectDirectory() (string, error) {
 	if s.Problem != nil {
-		return result, s.Problem
+		return "", s.Problem
 	}
 	if s.Settings.Mode != "standalone" {
-		return result, fmt.Errorf("中台模式不能扫描本机项目")
+		return "", fmt.Errorf("中台模式不能登记本机项目")
 	}
 	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
 	if status.Level == Down {
-		return result, fmt.Errorf("本机 Worker 不在线")
+		return "", fmt.Errorf("本机 Worker 不在线")
 	}
-	if err := callWorkerTimeout(status.generation, map[string]any{"action": "scan-projects"}, &result, 160*time.Second); err != nil {
-		return DashboardScan{}, err
+	if s.ChooseDirectory == nil {
+		return "", fmt.Errorf("无法打开目录选择器")
 	}
-	return result, nil
+	return s.ChooseDirectory()
+}
+
+func (s *DashboardService) InspectProject(path string) (DashboardProject, error) {
+	var result struct {
+		Project DashboardProject `json:"project"`
+	}
+	if s.Problem != nil {
+		return result.Project, s.Problem
+	}
+	if s.Settings.Mode != "standalone" {
+		return result.Project, fmt.Errorf("中台模式不能登记本机项目")
+	}
+	if !filepath.IsAbs(path) {
+		return result.Project, fmt.Errorf("项目路径必须是绝对路径")
+	}
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	if status.Level == Down {
+		return result.Project, fmt.Errorf("本机 Worker 不在线")
+	}
+	err := callWorkerTimeout(status.generation, map[string]any{"action": "inspect-project", "path": filepath.Clean(path)}, &result, 75*time.Second)
+	return result.Project, err
 }
 
 func (s *DashboardService) RegisterProject(path, description, integration, check, publish string) (DashboardProject, error) {

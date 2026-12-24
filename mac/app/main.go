@@ -53,13 +53,19 @@ func main() {
 		problem = settings.RecordMode(share)
 	}
 
+	models := bruma.ModelConfig{Store: bruma.LoginKeychain, EnvFile: filepath.Join(home, ".config", "bruma", "jev.env"), Lookup: os.Getenv}
+	var input []byte
+	var env []string
+	if problem == nil && !check {
+		input, env, problem = models.RuntimeInput(settings, os.Environ())
+	}
 	var children []*bruma.Child
 	if problem == nil && !check {
 		if settings.Tunnel != nil {
 			children = append(children, &bruma.Child{Name: "通道", Path: "/usr/bin/ssh", Args: settings.Tunnel.Args(), Log: out})
 		}
 		executor := &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out,
-			Env: append(os.Environ(), "BRUMA_APP_MODE="+settings.Mode)}
+			Env: env, Input: input}
 		// 发布换了 Bruma.app（bruma app install）：等执行方退出（换过代码、手上的活都完了）再退出，由 launchd 用新的重起，不打断手上的活。
 		exe, _ := os.Executable()
 		born, _ := os.Stat(exe)
@@ -85,6 +91,7 @@ func main() {
 	}
 	dashboard := &bruma.DashboardService{
 		SettingsPath: path, Settings: settings, Children: children, Problem: problem,
+		Models: models,
 		Visible: func(compact bool) bool {
 			if compact {
 				return panel.IsVisible()
@@ -114,6 +121,18 @@ func main() {
 		},
 	})
 	dashboard.OpenURL = app.Browser.OpenURL
+	dashboard.ChooseDirectory = func() (string, error) {
+		return app.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
+			CanChooseDirectories: true,
+			CanChooseFiles:       false,
+			ShowHiddenFiles:      true,
+			Directory:            home,
+			Title:                "选择 Git 项目目录",
+			Message:              "选择一个 Git 仓库目录",
+			ButtonText:           "选择",
+			Window:               mainWindow,
+		}).PromptForSingleSelection()
+	}
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "bruma-main", Title: "Bruma", Width: 1120, Height: 760,
 		MinWidth: 760, MinHeight: 540, URL: "/index.html", Hidden: true,

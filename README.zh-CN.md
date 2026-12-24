@@ -24,11 +24,11 @@ ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
 ```
 
-**Mac 本机独立运行。** 首次 `bruma app install` 默认启动本机执行方，不需要中台、SSH 通道或 Alma。在 Bruma.app 的「项目」页扫描本机 Git 仓库、登记项目，并选择仅登记、接入 CI、接入 CD 或接入 CI 和 CD。登记只留本机。命令行可用 `bruma project scan` 扫描、`bruma project list` 查看。`bruma health` 显示进程、版本和心跳；`bruma worker cicd status` 显示任务和停下的原因。
+**Mac 本机独立运行。** 首次 `bruma app install` 默认启动本机执行方，不需要中台、SSH 通道或 Alma。在 Bruma.app 的「项目」页点击「登记新项目」，选择 Git 仓库目录；原生目录选择器默认从用户主目录 `~/` 开始，Worker 只检查选中的仓库。登记只留本机。`bruma project list` 查看已登记项目。`bruma health` 显示进程、版本和心跳；`bruma worker cicd status` 显示任务和停下的原因。
 
 [CI](docs/operations.md#standalone-ci) 检查合并快照，用模型生成的测试对照基线与合并结果，向 GitHub 写证据，不改作者分支。[CD](docs/operations.md#standalone-cd) 可以自动合并和发布。只开 CD 不跑 Bruma CI；两者都开时，检查和评估证据必须与当前目标匹配才能交付。先推送分支并从 GitHub 网页创建 PR，再运行 `bruma ship <owner/repo#PR>` 交给已登记项目的 Worker 排队处理。本机裁决命令尚未接入，需要裁决的任务会暂停。升级沿用原模式。以下步骤使用中台模式。
 
-**2 · 配置。** 独立模式下，在 Bruma.app 扫描并登记项目，再选择仅登记、接入 CI、接入 CD 或两者都接入。中台模式下，用一句项目说明登记项目。项目登记与自动化交付仍彼此独立：
+**2 · 配置。** 独立模式下，在 Bruma.app 点击「登记新项目」并选择项目目录，再选择仅登记、接入 CI、接入 CD 或两者都接入。目录选择器默认从 `~/` 开始，Worker 只检查选中的仓库。中台模式下，用一句项目说明登记项目。项目登记与自动化交付仍彼此独立：
 
 ```bash
 bruma init --description "一句话说这个项目"   # 生成 .bruma/project.yml
@@ -57,7 +57,7 @@ node bin/bruma.mjs health
 
 点菜单栏的 Bruma 雁群图标，查看执行方状态、项目数和任务数。面板优先展示待处理的任务，最多列出四条。点「打开 Bruma」进入主窗口，关窗后执行方继续运行。右键点图标可以打开日志或退出。
 
-独立模式下，「项目」列出本机发现的仓库，可以切换这台 Mac 的 CI/CD 总开关。「交付」列出 PR 和发布任务。中台模式下，这两页显示这台 Mac 的项目和分配给它的未结束工单。点击关联 PR 的任务可在 GitHub 打开它。
+独立模式下，「项目」只列出已登记或已注销的项目；点击「登记新项目」选择仓库并设置接入方式，原生目录选择器默认从 `~/` 开始。可以切换这台 Mac 的 CI/CD 总开关。「交付」列出 PR 和发布任务。中台模式下，这两页显示这台 Mac 的项目和分配给它的未结束工单。点击关联 PR 的任务可在 GitHub 打开它。
 
 ## 交一件事出去
 

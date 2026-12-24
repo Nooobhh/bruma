@@ -73,9 +73,13 @@ func modelAccounts(mode string, models []EvaluationModel) map[string]bool {
 
 // 只取模型需要的项，不把整份旧文件或进程环境传出去。
 func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]string, error) {
-	legacy, err := readEnvFile(m.EnvFile)
-	if err != nil {
-		return nil, err
+	var legacy map[string]string
+	if mode == "hub" {
+		var err error
+		legacy, err = readEnvFile(m.EnvFile)
+		if err != nil {
+			return nil, err
+		}
 	}
 	fallback := func(name string) string {
 		if m.Lookup != nil {
@@ -93,10 +97,11 @@ func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]s
 	for account := range modelAccounts(mode, models) {
 		var value string
 		if m.Store != nil {
-			value, err = m.Store.Get(account)
+			keychainValue, err := m.Store.Get(account)
 			if err != nil {
 				return nil, fmt.Errorf("读取模型密钥 %s 失败：%w", account, err)
 			}
+			value = keychainValue
 		}
 		if value == "" {
 			value = fallback(account)
@@ -106,7 +111,7 @@ func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]s
 	return values, nil
 }
 
-// 守护进程重启子进程时仍用应用启动时的快照。密钥只进执行方的标准输入。
+// 守护进程重启子进程时仍用应用启动时的快照。Hub 密钥通过 stdin，独立 Worker 用 Keychain 注入模型密钥。
 func (m ModelConfig) RuntimeInput(settings Settings, inherited []string) ([]byte, []string, error) {
 	values, err := m.values(settings.Mode, settings.Evaluate)
 	if err != nil {

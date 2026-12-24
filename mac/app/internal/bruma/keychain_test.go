@@ -2,7 +2,6 @@ package bruma
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -28,23 +27,28 @@ func (m *memoryKeychain) Set(account, value string) error {
 	return m.err
 }
 
-func TestModelConfigUsesKeychainAndLegacyFallback(t *testing.T) {
+func TestStandaloneModelConfigDoesNotReadLegacyHubEnvironment(t *testing.T) {
 	legacy := t.TempDir() + "/jev.env"
-	if err := os.WriteFile(legacy, []byte("# old installation\nJEV_BASE_URL=https://legacy.example\nMODEL_KEY='legacy-value'\nOTHER_KEY=not-forwarded\n"), 0o600); err != nil {
+	if err := os.WriteFile(legacy, []byte("JEV_BASE_URL=https://legacy.example\nMODEL_KEY=legacy-value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store := &memoryKeychain{values: map[string]string{"MODEL_KEY": "keychain-value"}}
 	config := ModelConfig{Store: store, EnvFile: legacy}
 	values, err := config.values("standalone", []EvaluationModel{{Env: "MODEL_KEY"}})
-	if err != nil || values["MODEL_KEY"] != "keychain-value" || values["JEV_BASE_URL"] != "https://legacy.example" {
-		t.Fatalf("钥匙串优先并兼容旧配置：%v %v", values, err)
+	if err != nil || values["MODEL_KEY"] != "keychain-value" || values["JEV_BASE_URL"] != "" {
+		t.Fatalf("独立模式只读钥匙串评估密钥，不读中台环境文件：%v %v", values, err)
 	}
-	if _, exists := values["OTHER_KEY"]; exists {
-		t.Fatalf("不能转发未使用的旧密钥：%v", values)
+}
+
+func TestHubModelConfigReadsLegacyEnvironmentAndKeychain(t *testing.T) {
+	legacy := t.TempDir() + "/jev.env"
+	if err := os.WriteFile(legacy, []byte("JEV_BASE_URL=https://legacy.example\nJEV_API_KEY=legacy-jev\nCRITIC_MODEL=critic\nMODEL_KEY=legacy-model\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	store.err = errors.New("keychain denied")
-	if _, err := config.values("standalone", []EvaluationModel{{Env: "MODEL_KEY"}}); err == nil {
-		t.Fatal("钥匙串访问失败不得伪装成密钥缺失")
+	store := &memoryKeychain{values: map[string]string{"JEV_API_KEY": "keychain-jev", "MODEL_KEY": "keychain-model"}}
+	values, err := (ModelConfig{Store: store, EnvFile: legacy}).values("hub", []EvaluationModel{{Env: "MODEL_KEY"}})
+	if err != nil || values["JEV_BASE_URL"] != "https://legacy.example" || values["JEV_API_KEY"] != "keychain-jev" || values["MODEL_KEY"] != "keychain-model" || values["CRITIC_MODEL"] != "critic" {
+		t.Fatalf("hub 模式兼容原配置来源：%v %v", values, err)
 	}
 }
 

@@ -34,10 +34,12 @@
 
 独立安装只更新已经存在的 hook 脚本，不替你挂新 hook。已加载旧脚本的后台进程不受文件替换影响；从旧版切换前要等它们退出。新版补发每批发送前都核对模式；已发出的请求不能撤回，成功确认的批次照常清理，未发的留在本机。要安装或整理挂载再运行 `bruma hooks install`；独立模式只保留本机交接和检查，不挂 Alma、不自动唤醒、不上传进度或补发旧记录。公开仓库推送保护仍会在装 hook 时查 GitHub。
 
-**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查。`bruma project list` 立即重查，`--json` 同时给出最近的进程心跳。只认 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库，不进入 `exclude` 目录。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本冲突时先排除多余的。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
+**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查，范围为 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库和从 Bruma.app 明确登记的仓库，不进入 `exclude` 目录。项目页和概览只显示已登记或已注销的项目；点击「登记新项目」后，macOS 原生目录选择器默认从用户主目录 `~/` 打开。选定目录后只检查该仓库，不遍历磁盘；取消选择不会写入配置，保存登记时才修改项目配置。`bruma project list` 可查看 Worker 范围内的发现状态。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
 
 ```sh
 bruma project register --description "一句话说明项目"  # 在仓库或其 worktree 内运行，也可以显式给目录
+bruma project register --description "项目说明" --integration ci --check test # 登记并接入 CI 的 test 阶段
+bruma project register --description "项目说明" --integration cd --publish ./deploy.sh # 登记并接入 CD
 bruma project unregister                              # 改名为 project.yml.disabled
 bruma project register                                # 校验后原样恢复
 bruma worker cicd status                              # on / off 改总开关，默认开
@@ -45,7 +47,8 @@ bruma ship owner/repo#123                             # 把已登记项目的 PR
 bruma pending                                          # 查看等待本机裁决的任务
 ```
 
-首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。实际登记还要通过 Git 检查：整个目录未跟踪且被忽略，不能只忽略单个文件。两份配置并存、配置损坏时先备份并人工修复。
+首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。私有项目配置必须未被 Git 跟踪，并确保整个 `.bruma/` 被忽略。共享的 `.bruma/review.md` 可以随代码跟踪。两份配置并存、配置损坏时先备份并人工修复。
+扫描范围外的登记仓库路径写在本机 `executor.json` 旁的 `project-paths/`，供常驻 Worker 发现。注销时从本机发现清单移除，但项目里的配置会保留为 `.disabled`。
 
 - 已有 `.boxci.yml` 或 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/boxci.yml.bak`、`.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
 - Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。根目录 `.boxci.yml` 的跟踪状态不变。
@@ -75,7 +78,7 @@ ci:
     junit: $OUT/eval.xml
 ```
 
-- `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。`executor.json` 的 `evaluate` 是模型列表，例如 `[{"env":"MODEL_KEY","model":"模型名"}]`。`JEV_BASE_URL` 和 `MODEL_KEY` 由环境或 `~/.config/bruma/jev.env` 提供，不放进项目。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
+- `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。在 Bruma.app 的「设置 → 评估模型」里填写 API 地址、模型名和 API Key，重启应用后生效。密钥保存在 macOS 钥匙串里，不放进项目。独立 Worker 只用一个模型生成行为测试，失败不切换模型，也没有批评环节。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
 - 执行方 fetch 最新默认分支和 PR，在分离检出里合成待测提交。BoxCI 的 `--config` 指向主仓库，输入是临时 HEAD 的归档。只有可信、轻量的阶段才写进 `local`：它会在本机执行项目和模型生成的测试，临时目录不是沙箱。其他阶段用远端 BoxCI；命令和环境变量中不要放密钥。评估报告放在 `$OUT` 顶层，Mac 需要 `/usr/bin/xmllint`。
 - `bruma/check` 记普通检查，`bruma/eval/…` 记逐例结果，`bruma/review` 记结论；状态在 PR 头提交上，绑定默认分支提交和配置版本。PR 评论列出对照结果和失败复现方法。原件放在 `refs/bruma/eval/<编号>`，不推作者分支、不改草稿或标签。需要 GitHub 状态、评论和创建该引用的权限。
 - 基线或配置变化重新测。`repair` 等作者推新 head；同一基线和配置下只复跑上次失败的评估文件，普通检查仍重跑。复测仍失败或有逐项争议时停在 `manual`，不自动裁决。缺原件或无法核实本轮报告时不放行，机器暂不可用时 `retry` 等下一轮。
@@ -135,13 +138,13 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 - `owners`：你的 GitHub 账号，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
 - `exclude`：项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
-- `evaluate`：评估交付配置的模型顺序；每项的 `env` 是 `jev.env` 或进程环境中的密钥变量名，`model` 是网关模型名。还需设置 `JEV_BASE_URL`，未配置可用模型凭据时不会启用评估器。
+- `evaluate`：只配置一个评估模型。为兼容旧配置仍使用数组，只读取第一项，保存设置时只保留这一项。`model` 是网关模型名，`env` 是钥匙串账户名，旧安装也可从同名环境变量或 `jev.env` 读取密钥。API 地址使用 `modelBaseURL`，未设置时读取 `JEV_BASE_URL`。
 - `evaluationBox`：评估检查使用的执行目标，默认 `worker`。
 - `confirmPaths`：评估结果需要人工确认的路径模式，默认空列表。
 
 hook 每次现读，改了马上生效；执行方起来时读，改了要重起 Bruma.app 才认。
 
-审查意见的批评用哪个模型写在 `~/.config/bruma/jev.env`（或环境变量）：`CRITIC_MODEL` 不写是 `claude-sonnet-5-5`；`CRITIC_FALLBACK` 是主模型没线路时换用的，不写就不换。两个都要和审查用的 Codex 不是同一家。
+仅中台模式保留审查意见的批评环节。批评模型写在 `~/.config/bruma/jev.env`（或环境变量）：`CRITIC_MODEL` 不写是 `claude-sonnet-5-5`；`CRITIC_FALLBACK` 是主模型没线路时换用的，不写就不换。两个都要和审查用的 Codex 不是同一家。
 
 ## 通知和回答
 

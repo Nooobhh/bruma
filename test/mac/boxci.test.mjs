@@ -26,7 +26,7 @@ test('配置：写错的地方直接报出来', () => {
   for (const [raw, pattern] of bad) assert.throws(() => validateConfig(raw), error => error instanceof UsageError && pattern.test(error.message))
 })
 
-test('配置文件：project.yml 写了 stages 就读它，只取 name、box、env、stages；没写 stages 时读旧的 .boxci.yml', () => {
+test('配置文件：project.yml 用 stages 或 ci 声明 BoxCI 阶段', () => {
   const root = mkdtempSync(join(tmpdir(), 'boxci-project-'))
   try {
     writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test: old\n')
@@ -37,6 +37,9 @@ test('配置文件：project.yml 写了 stages 就读它，只取 name、box、e
     writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nname: demo\nenv:\n  N: 1\nstages:\n  test: new\ndelivery:\n  check: test\n')
     assert.equal(configFile(root), join(root, '.bruma', 'project.yml'))
     assert.deepEqual(loadConfig(configFile(root)), { name: 'demo', env: { N: '1' }, stages: { test: ['new'] }, local: [] })
+    writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nname: demo\nci:\n  stages: { test: npm test }\n')
+    assert.equal(configFile(root), join(root, '.bruma', 'project.yml'))
+    assert.deepEqual(loadConfig(configFile(root)), { name: 'demo', env: {}, stages: { test: ['npm test'] }, local: [] })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -179,7 +182,7 @@ test('在 worktree 里跑：项目名按主仓库的目录认，不按 worktree 
   const git = (cwd, ...args) => { const out = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }); assert.equal(out.status, 0, out.stderr) }
   mkdirSync(join(root, '.bruma'))
   writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 没写 name\nlocal: [test]\nstages:\n  test: [echo ok]\n')
-  git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'init')
+  git(root, 'init', '-q'); git(root, 'add', '-f', '.bruma/project.yml'); git(root, 'commit', '-q', '-m', 'init')
   git(root, 'worktree', 'add', '-q', '-b', 'feat/x', '.worktrees/some-topic')
   const ran = spawnSync(process.execPath, [CLI, 'run', 'test'], { cwd: join(root, '.worktrees', 'some-topic'), encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home, BOXCI_HOME: join(home, 'cache') } })
   assert.equal(ran.status, 0, ran.stdout + ran.stderr)

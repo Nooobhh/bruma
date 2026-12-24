@@ -41,7 +41,8 @@ const USAGE = `用法:
   bruma health                                 独立模式看本机进程、版本、心跳和扫描状态；中台模式核对双方版本
 
   本机独立模式：
-  bruma project register [目录] [--description <说明>]  首次登记只写说明，注销后原样恢复
+  bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--check <阶段名或命令>] [--publish <命令>]
+                                                登记项目并选择 CI/CD 能力
   bruma project unregister [目录]               注销，保留配置
   bruma project migrate [目录] [--description <说明>] [--untrack]  备份并迁移旧配置，取消跟踪需显式确认
   bruma project list                           本机发现、登记状态和配置问题
@@ -99,6 +100,7 @@ const { values: flags, positionals } = (() => {
         mode: { type: 'string' }, worker: { type: 'string' }, host: { type: 'string' }, session: { type: 'string' }, branch: { type: 'string' }, directory: { type: 'string' },
         question: { type: 'string' }, option: { type: 'string', multiple: true }, default: { type: 'string' }, reason: { type: 'string' }, agent: { type: 'string' }, 'work-root': { type: 'string' }, 'projects-root': { type: 'string' }, tunnel: { type: 'string' },
         project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' }, untrack: { type: 'boolean' },
+        integration: { type: 'string' }, check: { type: 'string' }, publish: { type: 'string' },
         full: { type: 'boolean' }, dry: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
         head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' },
       },
@@ -495,6 +497,7 @@ async function localCommand() {
   const [action, arg] = rest
   const allowed = ['json']
   if (command === 'project' && ['register', 'migrate'].includes(action)) allowed.push('description')
+  if (command === 'project' && action === 'register') allowed.push('integration', 'check', 'publish')
   if (command === 'project' && action === 'migrate') allowed.push('untrack')
   const invalid = Object.keys(flags).find(key => !allowed.includes(key))
   if (invalid) throw new UsageError(`bruma ${command} ${action} 不接受 --${invalid}`)
@@ -503,9 +506,9 @@ async function localCommand() {
     if (arg !== 'status') setWorkerEnabled(arg === 'on', SETTINGS)
   } else if (action !== 'list') {
     if (rest.length > 2 || !['register', 'unregister', 'migrate'].includes(action)) throw new UsageError('用法：bruma project register|unregister|migrate [目录]')
-    const result = await changeProject(settings, action, arg ?? process.cwd(), flags)
+    const result = await changeProject(settings, action, arg ?? process.cwd(), { ...flags, settingsPath: SETTINGS })
     writeFileSync(join(dirname(SETTINGS), 'projects.changed'), '', { mode: 0o600 })
-    return show(result, `${result.repo}：${result.message}（${result.path}）`)
+    return show(result, `${result.repo ?? result.name}：${result.message}（${result.path}）`)
   } else if (rest.length !== 1) throw new UsageError('用法：bruma project list')
   const control = cicd(SETTINGS), health = localHealth(SETTINGS, settings)
   const lines = [`本机执行方${health.online ? '在线' : '离线'}，CI/CD 总开关${control.error ? '异常' : control.enabled ? '开' : '关'}，${control.reason}`]
@@ -526,7 +529,7 @@ async function localCommand() {
       p.runnable = !!(p.runnable && control.enabled && health.online && health.cicd.runnable)
       p.cdRunnable = !!(p.cdRunnable && control.enabled && health.online && health.cicd.cdRunnable)
     }
-    for (const p of projects) lines.push(`${p.repo}（${p.name}，默认分支 ${p.defaultBranch ?? '未知'}） ${p.registered ? '已登记' : p.state === 'disabled' ? '已注销' : '未登记'}，CI ${p.runnable ? '可运行' : p.ci ? '已配置，暂停' : '无'}，CD ${p.cdRunnable ? '可运行' : p.cd ? '已配置，暂停' : '无'} · ${p.path}`)
+    for (const p of projects) lines.push(`${p.repo ?? '本机'}（${p.name}，默认分支 ${p.defaultBranch ?? '未知'}） ${p.registered ? '已登记' : p.state === 'disabled' ? '已注销' : '未登记'}，CI ${p.runnable ? '可运行' : p.ci ? '已配置，暂停' : '无'}，CD ${p.cdRunnable ? '可运行' : p.cd ? '已配置，暂停' : '无'} · ${p.path}`)
     for (const p of problems) lines.push(`配置错误 ${p.path}：${p.error}`)
     Object.assign(data, { projects, problems })
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseEvaluatorReply } from '../../mac/executor/evaluator.ts'
-import { evaluationModels, modelJudge } from '../../mac/executor/judge.ts'
+import { evaluationModel, modelJudge } from '../../mac/executor/judge.ts'
 import { junitResults } from '../../mac/executor/junit.ts'
 import { parseSettings } from '../../mac/hooks/settings.mjs'
 
@@ -25,7 +25,7 @@ describe('independent evaluator', () => {
   })
 
   it('requires a configured model credential and has no tool interface', async () => {
-    const config = evaluationModels({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model' }] },
+    const config = evaluationModel({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model' }] },
       { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent')
     let request: any
     const judge = modelJudge(config, async (url, init) => {
@@ -36,61 +36,37 @@ describe('independent evaluator', () => {
     expect(request.url).toBe('https://model.invalid/v1/chat/completions')
     expect(JSON.parse(request.body).messages).toHaveLength(2)
     expect(JSON.parse(request.body)).not.toHaveProperty('tools')
-    expect(() => evaluationModels({}, { JEV_BASE_URL: 'https://model.invalid' }, '/absent')).toThrow('at least one evaluate model')
+    expect(() => evaluationModel({}, { JEV_BASE_URL: 'https://model.invalid' }, '/absent')).toThrow('executor.json must configure an evaluate model')
   })
 
-  it('continues to the next configured model when a response contains no usable tests', async () => {
-    const config = { baseUrl: 'https://model.invalid', models: [{ model: 'empty', apiKey: 'a' }, { model: 'usable', apiKey: 'b' }] }
-    const requested: string[] = []
-    const judge = modelJudge(config, async (_url, init) => {
-      const model = JSON.parse(String(init?.body)).model
-      requested.push(model)
-      const content = model === 'empty' ? '{"files":[],"cases":[],"gaps":[]}' : JSON.stringify({ files: [{ path: 'tests/eval/test_pr19_login.spec.ts', content: 'test(1)' }], cases: [{ file: 'tests/eval/test_pr19_login.spec.ts', name: 'login', kind: 'acceptance', scenario: 'login', expect: 'ok' }], gaps: [] })
-      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
-    })
-    const result = await judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 })
-    expect(requested).toEqual(['empty', 'usable'])
-    expect(result).toContain('login')
-  })
+  const legacy = { evaluate: [{ env: 'EVAL_KEY', model: 'only-model' }, { env: 'OTHER_KEY', model: 'ignored' }] }
+  const env = { JEV_BASE_URL: 'https://model.invalid', OTHER_KEY: 'unused' }
 
-  it('merges usable tests from every configured model', async () => {
-    const config = { baseUrl: 'https://model.invalid', models: [{ model: 'one', apiKey: 'a' }, { model: 'two', apiKey: 'b' }] }
-    const requested: string[] = []
-    const judge = modelJudge(config, async (_url, init) => {
-      const model = JSON.parse(String(init?.body)).model
-      requested.push(model)
-      const name = model === 'one' ? 'login' : 'logout'
-      const path = 'tests/eval/test_pr19_' + name + '.spec.ts'
-      const content = JSON.stringify({ files: [{ path, content: 'test(1)' }], cases: [{ file: path, name, kind: 'acceptance', scenario: name, expect: 'ok' }], gaps: [] })
-      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
-    })
-    const result = await judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 })
-    expect(requested).toEqual(['one', 'two'])
-    expect(result).toContain('login')
-    expect(result).toContain('logout')
+  it('首个模型缺少密钥时不使用旧配置中的其他模型', () => {
+    expect(() => evaluationModel(legacy, env, '/absent')).toThrow('no credentials')
   })
 
   it.each([
-    ['different generated content', (test: string) => `test('${test}', () => {})`],
-    ['different cases in the same source', () => 'test cases are shared'],
-  ])('rejects %s at the same file path', async (_description, sourceFor) => {
-    const config = { baseUrl: 'https://model.invalid', models: [{ model: 'one', apiKey: 'a' }, { model: 'two', apiKey: 'b' }] }
+    [503, {}, 'HTTP 503'],
+    [200, {}, 'No text response'],
+    [200, { choices: [{ message: { content: '{"files":[],"cases":[],"gaps":[]}' } }] }, 'No usable evaluator tests'],
+  ] as const)('评估失败不切换模型：%s %j', async (status, body, error) => {
+    const config = evaluationModel(legacy, { ...env, EVAL_KEY: 'fake-secret' }, '/absent')
+    const requested: string[] = []
     const judge = modelJudge(config, async (_url, init) => {
-      const model = JSON.parse(String(init?.body)).model
-      const test = model === 'one' ? 'login' : 'logout'
-      const source = sourceFor(test)
-      const content = JSON.stringify({ files: [{ path: 'tests/eval/test_pr19_auth.spec.ts', content: source }], cases: [{ file: 'tests/eval/test_pr19_auth.spec.ts', name: test, kind: 'acceptance', scenario: test, expect: 'works' }], gaps: [] })
-      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
+      requested.push(JSON.parse(String(init?.body)).model)
+      return new Response(JSON.stringify(body), { status })
     })
-
     await expect(judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 }))
-      .rejects.toThrow(/Conflicting evaluator test (file|cases)/)
+      .rejects.toThrow('only-model: ' + error)
+    expect(requested).toEqual(['only-model'])
   })
 
-  it('passes models through the production executor settings parser', () => {
-    const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }] })
-    expect(evaluationModels(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent').models)
-      .toEqual([{ model: 'independent-model', apiKey: 'fake-secret', reasoning: true }])
+  it('passes the single model through the production executor settings parser', () => {
+    const settings = parseSettings({ evaluate: [{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }, { env: 'OTHER_KEY', model: 'ignored-model' }] })
+    expect(settings.evaluate).toEqual([{ env: 'EVAL_KEY', model: 'independent-model', reasoning: true }])
+    expect(evaluationModel(settings, { JEV_BASE_URL: 'https://model.invalid', EVAL_KEY: 'fake-secret' }, '/absent'))
+      .toEqual({ baseUrl: 'https://model.invalid', model: 'independent-model', apiKey: 'fake-secret', reasoning: true })
   })
 
   it('classifies assertion failures and non-runnable cases from JUnit', () => {

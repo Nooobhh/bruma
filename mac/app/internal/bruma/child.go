@@ -1,6 +1,7 @@
 package bruma
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -16,12 +17,13 @@ const quick = 5 * time.Second
 // Child 守着一个子进程：退出了就等一会儿重起，直到 Stop。
 // 子进程和 Bruma.app 在同一个进程组：Bruma.app 不管怎么退出，launchd 都会把这一组剩下的进程收掉，不留没人管的执行方。
 type Child struct {
-	Name string
-	Path string
-	Args []string
-	Env  []string  // 空着就继承 Bruma.app 的
-	Log  io.Writer // 子进程的输出和守护记录
-	Wait time.Duration
+	Name  string
+	Path  string
+	Args  []string
+	Env   []string  // 空着就继承 Bruma.app 的
+	Input []byte    // 每次重起都从头传入启动配置，不用命令行或环境变量带密钥
+	Log   io.Writer // 子进程的输出和守护记录
+	Wait  time.Duration
 	// Exited 在子进程每次退出后、重起之前调用。
 	Exited func()
 
@@ -64,6 +66,9 @@ func (c *Child) Run() {
 		}
 		cmd := exec.Command(c.Path, c.Args...)
 		cmd.Env, cmd.Stdout, cmd.Stderr = c.Env, c.Log, c.Log
+		if c.Input != nil {
+			cmd.Stdin = bytes.NewReader(c.Input)
+		}
 		started := time.Now()
 		err := cmd.Start()
 		exited := make(chan struct{})

@@ -32,9 +32,11 @@ export function workerMode(settings) {
 }
 
 const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : []
-const evaluationModels = value => Array.isArray(value) ? value.flatMap(item =>
-  item && typeof item.env === 'string' && item.env.trim() && typeof item.model === 'string' && item.model.trim()
-    ? [{ env: item.env.trim(), model: item.model.trim(), ...(item.reasoning === true ? { reasoning: true } : {}) }] : []) : []
+const evaluationModel = value => {
+  const item = Array.isArray(value) ? value[0] : undefined
+  return item && typeof item.env === 'string' && item.env.trim() && typeof item.model === 'string' && item.model.trim()
+    ? [{ env: item.env.trim(), model: item.model.trim(), ...(item.reasoning === true ? { reasoning: true } : {}) }] : []
+}
 const expand = (path, home) => path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path
 const real = path => { try { return realpathSync(path) } catch { return path } }
 
@@ -47,7 +49,7 @@ export function projectsRoot(value, home = homedir()) {
 export function parseSettings(raw, home = homedir()) {
   const given = raw && typeof raw === 'object' ? raw : {}
   const root = real(projectsRoot(given.projectsRoot, home))
-  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluate: evaluationModels(given.evaluate), evaluationBox: typeof given.evaluationBox === 'string' && given.evaluationBox.trim() ? given.evaluationBox.trim() : 'worker', confirmPaths: list(given.confirmPaths) }
+  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluate: evaluationModel(given.evaluate), evaluationBox: typeof given.evaluationBox === 'string' && given.evaluationBox.trim() ? given.evaluationBox.trim() : 'worker', confirmPaths: list(given.confirmPaths) }
 }
 
 export function localSettings(home = homedir()) {

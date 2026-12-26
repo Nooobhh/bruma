@@ -1249,7 +1249,7 @@ test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估�
   // 1. 启动 Worker（列表扫描返回 []），用 bruma ship 即时交接 PR #1 -> 评估通过，停在高风险路径确认
   const firstWorker = start([entry, '--settings', settings])
   await until(() => existsSync(health) && read(health).scan.status === 'ready')
-  const shipped = ok('ship', 'example/demo#1')
+  const shipped = ok('ship', 'example/demo#1', '--wait')
   assert.equal(shipped.task.state, 'manual')
   assert.match(shipped.task.reason, /value\.mjs/)
   assert.equal(read(ghState).merges, 0)
@@ -1282,7 +1282,7 @@ test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估�
   firstWorker.kill('SIGTERM'); await firstWorker.done
   const secondWorker = start([entry, '--settings', settings])
   await until(() => existsSync(health) && read(health).scan.status === 'ready')
-  const afterRestart = ok('ship', 'example/demo#1')
+  const afterRestart = ok('ship', 'example/demo#1', '--wait')
   assert.equal(afterRestart.task.state, 'manual')
   assert.match(afterRestart.task.reason, /value\.mjs/)
   assert.equal(read(ghState).merges, 0)

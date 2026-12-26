@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
-import { planSteps } from '../cli/boxci.mjs'
+import { evaluationCommand, nodeJUnit, planSteps } from '../cli/boxci.mjs'
 import { shipCheck } from '../cli/ship.ts'
 import { failedTest } from './failure.ts'
 import { junitCases } from './junit.ts'
@@ -114,12 +114,16 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
     if (digest(xml) !== matches[0].sha256 || xml.length !== matches[0].bytes) throw Error('JUnit 校验不符')
     const rows = await reportRows(xml.toString('utf8')).catch(error => {
       if (error.code === 'ENOENT') throw error
-      throw failure(error.message)
+      const invalid = failure(error.message)
+      if (error instanceof EvalTestRunError && exit === 1 && result.steps.at(-1).code === 1) {
+        invalid.diagnostic = error.message + '\n' + logTail
+      }
+      throw invalid
     })
     if (rows.some(r => r.state === 'invalid') || result.ok === rows.some(r => r.state === 'failed') ||
         result.steps.some((step, i) => step.code !== 0 && (i !== steps.length - 1 || step.code !== 1))) throw failure('评估未正常运行或报告与退出状态不符')
     if (rows.length === files.length && rows.every(row => !row.file && row.classname === 'test') &&
-        result.steps.at(-1)?.command === steps.at(-1)?.command &&
+        result.steps.at(-1)?.command === evaluationCommand(steps.at(-1).command) &&
         steps.slice(0, -1).every((step, i) => result.steps[i]?.code === 0 && !/\$OUT\b/.test(step.command)) &&
         await nodeInputsMatch(tree, commit, steps.at(-1).command, name, files)) {
       const inputs = new Set(files.map(file => file.path))
@@ -132,7 +136,7 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
 // Node 内置 JUnit 只有 classname="test"。只认直接运行选定文件并输出本报告的命令；
 // 通配符必须在本轮 Git 树里恰好展开为这些文件，不能混入项目已有测试。
 async function nodeInputsMatch(tree, commit, command, report, files) {
-  const match = /^(?:test ! -e [\w./-]+ && )*node --test --test-reporter=junit ([\w./*-]+)\s*>\s*"?\$OUT\/([\w.-]+)"?$/.exec(command.trim())
+  const match = nodeJUnit.exec(command.trim())
   if (!match || match[2] !== report) return false
   const pattern = match[1].replace(/^\.\//, '')
   if (!pattern.includes('*')) return files.length === 1 && files[0].path === pattern

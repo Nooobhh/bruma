@@ -5,8 +5,9 @@ import { FULL_LABEL, LANE_NAME, LANE_STATUS, laneOf, matches } from './lanes.ts'
 
 export const evalRef = task => `refs/bruma/eval/${task.number}`
 export const caseId = item => `${item.file}::${item.name}`
-const mark = task => `#${task.number} ${task.head.slice(0, 12)} ${task.base} ${task.revision}`
-const bound = (task, ref) => `${mark(task)} ${createHash('sha256').update(ref).digest('hex').slice(0, 16)}`
+const tuple = task => `${task.head}\0${task.base}\0${task.revision}`
+const mark = task => `#${task.number} ${createHash('sha256').update(tuple(task)).digest('hex').slice(0, 24)}`
+const bound = (task, ref) => `${mark(task)} ${createHash('sha256').update(ref).digest('hex').slice(0, 12)}`
 const prefix = '<!-- bruma:eval -->\n'
 const dispute = '<!-- bruma:dispute -->'
 const stop = (state, reason) => ({ state, reason })

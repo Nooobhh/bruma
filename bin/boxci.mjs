@@ -6,7 +6,7 @@ import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSyn
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { UsageError, configFile, loadConfig, parseResult, planSteps, renderRoom, renderScript, runsLocally, summarize } from '../mac/cli/boxci.mjs'
+import { UsageError, configFile, evaluationCommand, loadConfig, parseResult, planSteps, renderRoom, renderScript, runsLocally, summarize } from '../mac/cli/boxci.mjs'
 
 const HOME = process.env.BOXCI_HOME ?? join(homedir(), '.cache', 'boxci')
 const DEFAULT_BOX = process.env.BOXCI_BOX ?? '4c8g'
@@ -268,6 +268,10 @@ async function runLocal({ root, config, name, steps, commit, version, options })
 async function run(options) {
   const { root, config, name } = project(options)
   const steps = planSteps(config, options.stages)
+  if (workerDir && JSON.parse(process.env.BRUMA_TEST_FILES ?? '[]').length) {
+    const last = steps.at(-1)
+    last.command = evaluationCommand(last.command)
+  }
   snapshot = git(root, ['rev-parse', 'HEAD'])
   const commit = git(root, ['rev-parse', '--short', snapshot])
   const version = git(root, ['describe', '--tags', '--always'])

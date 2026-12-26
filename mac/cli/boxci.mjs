@@ -71,6 +71,16 @@ export function validateConfig(raw, where = '配置') {
   return { ...(raw.name ? { name: raw.name } : {}), ...(raw.box ? { box: raw.box } : {}), env, stages, local }
 }
 
+export const nodeJUnit = /^(?:test ! -e [\w./-]+ && )*node --test --test-reporter=junit ([\w./*-]+)\s*>\s*"?\$OUT\/([\w.-]+)"?$/
+
+// Node 的 JUnit 对顶层导入失败只写 test failed；把 JUnit 直接写入 OUT，同时把 spec 诊断送进 run.log。
+export function evaluationCommand(command) {
+  const match = nodeJUnit.exec(command.trim())
+  if (!match) return command
+  const prefix = command.slice(0, command.indexOf('node --test'))
+  return `${prefix}node --test --test-reporter=junit --test-reporter-destination=\"$OUT/${match[2]}\" --test-reporter=spec --test-reporter-destination=stderr ${match[1]}`
+}
+
 /** 按给出的阶段顺序排出步骤；同一阶段写两次只跑一次。 */
 export function planSteps(config, stageNames) {
   if (!stageNames.length) throw new UsageError(`要指定至少一个阶段，可选：${Object.keys(config.stages).join('、')}`)

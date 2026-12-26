@@ -61,7 +61,8 @@ async function original(ctx, tree, ref) {
     const repair = JSON.stringify({ ...data, diagnostic: error.message })
     const fixed = await generate({ ...input, repair })
     // 只修执行问题，不允许换掉用例、改预期或把验收降为疑点。
-    if (JSON.stringify(fixed.cases) !== JSON.stringify(data.cases)) throw Error('自修改变了评估用例')
+    const orderedCases = cases => [...cases].sort((a, b) => caseId(a).localeCompare(caseId(b)))
+    if (JSON.stringify(orderedCases(fixed.cases)) !== JSON.stringify(orderedCases(data.cases))) throw Error('自修改变了评估用例')
     if (fixed.files.length !== data.files.length || fixed.files.some(file => {
       const before = data.files.find(item => item.path === file.path)
       return !before || weakenedExpectation(before.content, file.content)
@@ -111,8 +112,31 @@ function weakenedExpectation(before, after) {
 async function runCases(ctx, tree, data, cases = data.cases) {
   const { stage } = ctx.project.config.ci.evaluate
   const files = data.files.filter(file => cases.some(c => c.file === file.path))
-  const run = async parent => matchCases(cases, await boxRun(ctx, tree, parent, [stage], files))
-  return { merged: await run(tree.merged), baseline: await run(ctx.task.base) }
+  const run = async (parent, selected = files, items = cases) => matchCases(items, await boxRun(ctx, tree, parent, [stage], selected))
+  const merged = await run(tree.merged)
+  try { return { merged, baseline: await run(ctx.task.base) } }
+  catch (error) {
+    if (!(error instanceof EvalTestRunError) || merged.some(row => row.state !== 'passed')) throw error
+    const changes = (await tree.run(['diff', '--name-status', '-z', ctx.task.base, tree.merged])).split('\0').filter(Boolean)
+    const changed = []
+    for (let i = 0; i < changes.length;) {
+      const status = changes[i++], path = changes[i++]
+      if (/^[AM]$/.test(status)) changed.push(path)
+    }
+    const baseline = []
+    for (const item of cases) {
+      const file = files.find(candidate => candidate.path === item.file)
+      try { baseline.push(...await run(ctx.task.base, [file], [item])) }
+      catch (caseError) {
+        const detail = caseError.message
+        const absent = changed.some(path => detail.includes(path) || detail.includes(path.split('/').at(-1)))
+        const missingModule = /ERR_MODULE_NOT_FOUND|Cannot find module|Cannot find package|does not provide an export named/i.test(detail)
+        if (!absent || !missingModule) throw caseError
+        baseline.push({ ...item, id: caseId(item), state: 'failed', detail })
+      }
+    }
+    return { merged, baseline }
+  }
 }
 
 async function evaluate(ctx, tree, io, saved, past) {

@@ -399,6 +399,34 @@ test('文档双亲合并的没单独发布成功标记不遮住第一父的代�
   assert.equal(unknown.merge, base); assert.equal(unknown.state, 'verify'); assert.deepEqual(writes, [code])
 })
 
+test('即时 shipPull queued 只在核验 PR 并进入队列后完成，done 保留完整执行等待', testOptions, async t => {
+  const { make, project, source, state } = fixture(t)
+  state.pulls = [pr(9)]
+  const entered = wait(), release = wait(), executing = wait(), finish = wait()
+  const queue = make({ source: (p, validate) => {
+    const remote = source(p, validate)
+    return { ...remote, async pull(...args) { entered.resolve(); await release.promise; return remote.pull(...args) } }
+  }, ship: () => [step('等待', async () => { executing.resolve(); await finish.promise }, 'ci')] })
+  const handle = queue.shipPull(project, 9)
+  let queued = false
+  void handle.queued.then(() => { queued = true })
+  await entered.promise
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(queued, false)
+  release.resolve()
+  const accepted = await handle.queued
+  assert.equal(accepted.queued, true)
+  assert.equal(accepted.task.number, 9)
+  await executing.promise
+  assert.equal(handle.task.state, 'running')
+  let done = false
+  void handle.done.then(() => { done = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(done, false)
+  finish.resolve()
+  assert.equal((await handle.done).state, 'success')
+})
+
 test('即时 shipPull：不依赖预先扫描，并发去重并与定时扫描共用同仓队列不死锁不重跑', testOptions, async t => {
   const { make, project, source, state } = fixture(t)
   state.pulls = [pr(9)]

@@ -1141,9 +1141,12 @@ test('即时 bruma ship：无需等待定时扫描先建单，支持大小写仓
   writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
   await until(() => read(health).scan.registered === 1 && !read(health).tasks?.some(task => task.number === 202))
   const shipped = ok('ship', 'Example/Demo#202')
+  assert.equal(shipped.queued, true)
   assert.equal(shipped.task.repo, 'example/demo')
   assert.equal(shipped.task.number, 202)
-  assert.equal(shipped.task.state, 'failed')
+  await until(() => read(health).tasks?.some(task => task.number === 202 && task.state === 'failed'))
+  const waited = ok('ship', 'Example/Demo#202', '--wait')
+  assert.equal(waited.task.state, 'failed')
   child.kill('SIGTERM'); await child.done; quiet()
 })
 

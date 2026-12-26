@@ -6,10 +6,27 @@ import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
 import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
 import { ciShip } from '../../mac/executor/ci-plan.mjs'
 import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
-import { evaluatorStatus } from '../../mac/executor/evidence.ts'
+import { evaluatorStatus, REVIEW_STATUS } from '../../mac/executor/evidence.ts'
+import { reconcileCI } from '../../mac/executor/ci-evidence.mjs'
+import { EVALUATOR_SYSTEM, evaluatorMessage } from '../../mac/executor/evaluator.ts'
 import { digest, fixture, file, item } from './ci-fixture.mjs'
 
 const ref = 'refs/bruma/eval/1'
+
+test('verify error 按 head、base、revision 绑定停止重跑，并提示双快照和原样保留 cases', () => {
+  const task = { number: 1, head: 'a'.repeat(40), base: 'b'.repeat(40), revision: 'one' }
+  const project = { config: { ci: { check: ['test'], evaluate: { stage: 'eval' } } } }
+  const current = { state: 'error', description: `#1 ${task.base} ${task.revision} 模型未配置` }
+  const statuses = new Map([[REVIEW_STATUS, current]])
+  assert.deepEqual(reconcileCI(task, project, { statuses }), { state: 'verify', reason: '模型未配置' })
+  for (const changed of [{ ...task, head: 'c'.repeat(40) }, { ...task, base: 'd'.repeat(40) }, { ...task, revision: 'two' }]) {
+    assert.equal(reconcileCI(changed, project, { statuses }), undefined)
+  }
+  assert.match(EVALUATOR_SYSTEM, /goalRelated/)
+  assert.match(EVALUATOR_SYSTEM, /base commit.*merged PR/)
+  const prompt = evaluatorMessage({ description: '', goal: '', diff: '', paths: [], dir: 'tests', examples: [], pr: 1, repair: '{}' })
+  assert.match(prompt, /cases array exactly/)
+})
 const other = { path: '.bruma/tests/pr1-other.test.mjs', content: file.content.replace("test('value'", "test('other'").replace('value, 2', 'value, 3') }
 const second = { ...item, file: other.path, name: 'other', expect: '取值是 3' }
 function setup(t, options = {}) {
@@ -132,6 +149,30 @@ test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化�
 })
 
 const broken = { ...file, content: file.content.replace('../../value.mjs', '../../missing.mjs') }
+
+test('自修只调整 cases 顺序时接受修复结果', async t => {
+  const f = setup(t)
+  f.state.answer = { files: [file, other], cases: [item, second], gaps: [] }
+  f.state.repaired = { files: [file, other], cases: [second, item], gaps: [] }
+  assert.equal((await f.run()).state, 'success')
+  assert.equal(f.inputs.length, 2)
+})
+
+test('新增文件缺失与修改模块新增 export 在基线算失败，候选通过才放行，断言失败不放行', async t => {
+  for (const [source, importPath] of [['export const added = 7\\n', '../../new.mjs'], ['export const added = 7\\n', '../../value.mjs']]) {
+    for (const candidatePasses of [true, false]) {
+      const f = setup(t)
+      if (importPath === '../../new.mjs') f.put('new.mjs', source)
+      else f.put('value.mjs', source)
+      f.task.head = f.commit('add export')
+      f.publish()
+      const addedFile = { ...file, content: file.content.replace('../../value.mjs', importPath).replace('value, 2', `added, ${candidatePasses ? 7 : 8}`) }
+      f.state.answer = { files: [addedFile], cases: [item], gaps: [] }
+      const result = await f.run()
+      assert.equal(result.state, candidatePasses ? 'success' : 'repair')
+    }
+  }
+})
 
 test('错误 import 只自修一轮，合并和基线都跑通才保存修好的原件', async t => {
   const f = setup(t), { state, inputs, writes, g } = f

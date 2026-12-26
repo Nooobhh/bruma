@@ -154,7 +154,7 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       }
       return task
     })
-    const handle = { task, done, token, stopped: () => stopped }
+    const handle = { task, queued: Promise.resolve({ task, queued: true }), done, token, stopped: () => stopped }
     active.set(key, handle)
     tasks.set(key, task)
     lanes.set(repo, done)
@@ -239,52 +239,63 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
     const remote = source(project, () => valid(project, token))
     const prev = lanes.get(repo) ?? Promise.resolve()
     let task
+    let resolveQueued, rejectQueued
+    const queued = new Promise((resolve, reject) => { resolveQueued = resolve; rejectQueued = reject })
+    queued.catch(() => {})
     const run = prev.catch(() => {}).then(async () => {
-      valid(project, token)
-      const current = await check(project, token)
-      const target = await remote.base()
-      await remote.remember(target.branch, async () => {
-        const latest = await remote.base()
-        if (latest.branch !== target.branch || latest.base !== target.base) throw new Error('默认分支已变化，等待重查')
-        await check(project, token)
-      })
-      const candidate = await remote.pull(target, number)
-      valid(project, token)
-      branches.set(repo, { ...target, token, revision: current.revision, path: current.path })
-      const key = taskKey({ ...candidate, repo })
-      // 如果排队读取期间定时扫描已把同一目标排在后面，直接释放当前占位并复用那个任务，避免死锁或重复执行。
-      const activeExisting = active.get(key)
-      if (activeExisting && activeExisting.token === token && activeExisting.task.revision === revision && !activeExisting.stopped()) {
-        return { joined: activeExisting }
-      }
-      const previous = tasks.get(key)
-      task = { ...candidate, repo, revision, key, url: `https://github.com/${repo}/pull/${candidate.number}`,
-        state: 'queued', reason: '等候同仓任务', completed: [], remaining: [], writes: [] }
-      active.set(key, handle)
-      tasks.set(key, task)
-      changed()
       try {
-        const result = await execute(task, current, remote, token, false, previous)
-        if (result.state === 'success') task.succeeded = result.reason
-        else if (!['retry', 'paused'].includes(result.state)) delete task.succeeded
-        update(task, result)
+        valid(project, token)
+        const current = await check(project, token)
+        const target = await remote.base()
+        await remote.remember(target.branch, async () => {
+          const latest = await remote.base()
+          if (latest.branch !== target.branch || latest.base !== target.base) throw new Error('默认分支已变化，等待重查')
+          await check(project, token)
+        })
+        const candidate = await remote.pull(target, number)
+        valid(project, token)
+        branches.set(repo, { ...target, token, revision: current.revision, path: current.path })
+        const key = taskKey({ ...candidate, repo })
+        // 如果排队读取期间定时扫描已把同一目标排在后面，直接释放当前占位并复用那个任务，避免死锁或重复执行。
+        const activeExisting = active.get(key)
+        if (activeExisting && activeExisting.token === token && activeExisting.task.revision === revision && !activeExisting.stopped()) {
+          resolveQueued({ task: activeExisting.task, queued: true })
+          return { joined: activeExisting }
+        }
+        const previous = tasks.get(key)
+        task = { ...candidate, repo, revision, key, url: `https://github.com/${repo}/pull/${candidate.number}`,
+          state: 'queued', reason: '等候同仓任务', completed: [], remaining: [], writes: [] }
+        active.set(key, handle)
+        tasks.set(key, task)
+        changed()
+        resolveQueued({ task, queued: true })
+        try {
+          const result = await execute(task, current, remote, token, false, previous)
+          if (result.state === 'success') task.succeeded = result.reason
+          else if (!['retry', 'paused'].includes(result.state)) delete task.succeeded
+          update(task, result)
+        } catch (error) {
+          if (task.succeeded && !task.uncertain && ['paused', 'retry'].includes(error.result?.state ?? 'retry')) {
+            scanned.delete(repo)
+            update(task, { state: 'success', reason: task.succeeded, pending: error.message })
+          } else update(task, error.result ?? { state: task.state === 'running' ? 'verify' : 'retry', reason: error.message })
+        } finally {
+          delete task.stopping
+          if (active.get(key) === handle) active.delete(key)
+        }
+        return { task }
       } catch (error) {
-        if (task.succeeded && !task.uncertain && ['paused', 'retry'].includes(error.result?.state ?? 'retry')) {
-          scanned.delete(repo)
-          update(task, { state: 'success', reason: task.succeeded, pending: error.message })
-        } else update(task, error.result ?? { state: task.state === 'running' ? 'verify' : 'retry', reason: error.message })
-      } finally {
-        delete task.stopping
-        if (active.get(key) === handle) active.delete(key)
+        rejectQueued(error)
+        throw error
       }
-      return { task }
     })
     const laneTail = run.catch(() => {}).finally(() => {
       if (lookups.get(lookupKey) === handle) lookups.delete(lookupKey)
       if (lanes.get(repo) === laneTail) lanes.delete(repo)
     })
     const done = run.then(outcome => outcome.joined ? outcome.joined.done : outcome.task)
-    const handle = { get task() { return task }, done, token, stopped: () => stopped }
+    done.catch(() => {})
+    const handle = { get task() { return task }, queued, done, token, stopped: () => stopped }
     lookups.set(lookupKey, handle)
     lanes.set(repo, laneTail)
     return handle

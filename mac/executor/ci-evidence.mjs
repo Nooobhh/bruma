@@ -5,7 +5,7 @@ import { FULL_LABEL, LANE_NAME, LANE_STATUS, laneOf, matches } from './lanes.ts'
 
 export const evalRef = task => `refs/bruma/eval/${task.number}`
 export const caseId = item => `${item.file}::${item.name}`
-const mark = task => `#${task.number} ${task.base} ${task.revision}`
+const mark = task => `#${task.number} ${task.head.slice(0, 12)} ${task.base} ${task.revision}`
 const bound = (task, ref) => `${mark(task)} ${createHash('sha256').update(ref).digest('hex').slice(0, 16)}`
 const prefix = '<!-- bruma:eval -->\n'
 const dispute = '<!-- bruma:dispute -->'
@@ -35,6 +35,8 @@ export function reconcileCI(task, project, { statuses, result }) {
   if (!project.config.ci.check.length) return stop('paused', '请指定 ci.check 或定义 test 阶段')
   const check = statuses.get(CHECK_STATUS)
   if (check?.state === 'failure' && check.description?.startsWith(mark(task) + ' ')) return stop('repair', check.description.slice(mark(task).length + 1))
+  const review = statuses.get(REVIEW_STATUS)
+  if (review?.state === 'error' && review.description?.startsWith(mark(task) + ' ')) return stop('verify', review.description.slice(mark(task).length + 1))
   if (!project.config.ci.evaluate && checkPassed(task, statuses)) return stop('verify', '普通检查已通过，未配置 ci.evaluate，没有评估证据')
 }
 export const checkPassed = (task, statuses) => statuses.get(CHECK_STATUS)?.state === 'success' && statuses.get(CHECK_STATUS).description === `${mark(task)} 检查通过`

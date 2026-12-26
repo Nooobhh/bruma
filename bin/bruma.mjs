@@ -47,7 +47,7 @@ const USAGE = `用法:
   bruma project migrate [目录] [--description <说明>] [--untrack]  备份并迁移旧配置，取消跟踪需显式确认
   bruma project list                           本机发现、登记状态和配置问题
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
-  bruma ship <owner/repo#PR>                   将已有 PR 立即交给本机 Worker（无需等待定时扫描）
+  bruma ship <owner/repo#PR> [--wait]          将已有 PR 交给本机 Worker；--wait 等待执行完成
   bruma pending                                查看需本机人工裁决的任务及裁决编号
   bruma approve <裁决编号|owner/repo#PR> [--reject]  批准或拒绝本机待裁决项
   bruma dispute <owner/repo#PR> --head <提交> --eval-ref <引用> --test-id <测试 ID> --kind <类型> --scenario <场景> --expect <预期> --failure <失败输出> --evidence-file <证据文件>
@@ -106,7 +106,7 @@ const { values: flags, positionals } = (() => {
         question: { type: 'string' }, option: { type: 'string', multiple: true }, default: { type: 'string' }, reason: { type: 'string' }, agent: { type: 'string' }, 'work-root': { type: 'string' }, 'projects-root': { type: 'string' }, tunnel: { type: 'string' },
         project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' }, untrack: { type: 'boolean' },
         integration: { type: 'string' }, check: { type: 'string' }, publish: { type: 'string' },
-        full: { type: 'boolean' }, dry: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
+        full: { type: 'boolean' }, dry: { type: 'boolean' }, wait: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
         head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' }, reject: { type: 'boolean' },
       },
     })
@@ -504,6 +504,7 @@ async function localCommand() {
   if (command === 'project' && ['register', 'migrate'].includes(action)) allowed.push('description')
   if (command === 'project' && action === 'register') allowed.push('integration', 'check', 'publish')
   if (command === 'project' && action === 'migrate') allowed.push('untrack')
+  if (command === 'ship') allowed.push('wait')
   const invalid = Object.keys(flags).find(key => !allowed.includes(key))
   if (invalid) throw new UsageError(`bruma ${command} ${action} 不接受 --${invalid}`)
   if (command === 'worker') {
@@ -910,8 +911,8 @@ try {
       const project = (await discoverLocal(settings)).projects.find(item => item.repo === repo && item.registered)
       if (!project) throw new UsageError(`${match[1]} 未登记或配置无效；先运行 bruma project list`)
       if (!project.ci && !project.cd) throw new UsageError(`${match[1]} 仅登记，未启用 CI/CD`)
-      const result = await callWorker(health, { action: 'ship', repo: project.repo, number })
-      show(result, `${target}：${result.task.state}，${result.task.reason}`)
+      const result = await callWorker(health, { action: 'ship', repo: project.repo, number, wait: flags.wait === true })
+      show(result, flags.wait ? `${target}：${result.task.state}，${result.task.reason}` : `${target} 已交给本机 Worker 排队执行。运行 bruma worker cicd status 查看进度。`)
       process.exit(0)
     }
     throw new UsageError(`本机独立模式不支持 bruma ${command}，不会调用中台`)

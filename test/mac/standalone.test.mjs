@@ -2,13 +2,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { gateOf, handoffDir, notePush } from '../../mac/hooks/handoff.mjs'
-import { localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
+import { approvedConfigsFile, approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../../mac/executor/config-approval.mjs'
+import { admission, localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
 import { composeLocalProjectFile, parseProjectFile } from '../../mac/executor/project.ts'
 import { file as ciFile, item as ciItem } from './ci-fixture.mjs'
 import { workerMode } from '../../mac/hooks/settings.mjs'
@@ -449,6 +450,13 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   assert.equal(pausedProject?.configuredCD, true)
   assert.equal(localConfig(readFileSync(join(demo, '.bruma/project.yml'), 'utf8')).integration, 'none')
   await call({ action: 'set-cicd', enabled: false })
+  const draft = await call({ action: 'register-project', path: demo, integration: 'full', draft: true })
+  assert.equal(draft.project.configState, 'draft')
+  assert.match(readFileSync(join(demo, '.bruma/project.yml'), 'utf8'), /npm test/)
+  save(join(demo, '.bruma/project.yml'), { description: 'demo', cd: { merge: 'merge' } })
+  const pending = (await call({ action: 'inspect-project', path: demo })).project
+  assert.equal(pending.configState, 'pending-confirm')
+  assert.equal((await call({ action: 'confirm-project', path: demo, revision: pending.revision, repo: pending.repo })).project.configState, 'approved')
   assert.deepEqual(await call({ action: 'dashboard' }).then(result => result.cicd), { enabled: false, runnable: false, cdRunnable: false, reason: '总开关关闭' })
   assert.deepEqual(read(join(home, '.local/share/bruma/worker.json')), { enabled: false })
 })
@@ -843,6 +851,7 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   assert.ok(!existsSync(routes))
   ok('worker', 'cicd', 'off'); fail(/总开关关闭/, 'ship')
   writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  ok('project', 'confirm', dir)
   await scanned(h => !h.cicd.enabled)
   assert.ok(!existsSync(routes))
   ok('worker', 'cicd', 'on'); await has('failed')
@@ -870,6 +879,7 @@ test('常驻 ship 注入：真实登记准入、手动和自动同一把锁，�
   const dir = repo('demo')
   ok('project', 'register', dir, '--description', 'demo')
   writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  ok('project', 'confirm', dir)
   save(settings, { ...read(settings), scanMs: 90000 })
   fakeDiscovery(home)
   const entry = join(release, 'inject.mjs')
@@ -924,6 +934,7 @@ test('项目常驻发现与列表一致：关闭、损坏和修复不影响发�
   save(control, { enabled: false })
   writeFileSync(file, 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\ncd: { publish: never-run }\n')
   assert.deepEqual(toggle('on'), { enabled: true, runnable: true, cdRunnable: true, reason: '按项目配置运行 CI/CD' })
+  ok('project', 'confirm', dir)
   await scanned(h => h.scan.status === 'ready' && h.scan.registered === 1 && h.cicd.enabled && h.cicd.runnable && h.cicd.cdRunnable && h.tasks.some(task => task.number === 101 && task.state === 'failed'))
   const result = list()
   assert.equal(result.projects[0].runnable, true); assert.equal(result.health.online, true)
@@ -1007,6 +1018,7 @@ test('常驻 CD-only 生产入口：只写合并意图和指定 head 的 PUT，�
   git(dir, 'push', '-q', origin, 'trunk', 'topic', 'topic:refs/pull/1/head')
   ok('project', 'register', dir, '--description', 'demo')
   save(join(dir, '.bruma/project.yml'), { description: 'demo', cd: { merge: 'merge' } })
+  ok('project', 'confirm', dir)
   const pr = { number: 1, state: 'open', head: { ref: 'topic', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
   appendFileSync(join(home, 'trap.cjs'), `
     const fs = require('node:fs'), root = process.env.HOME, original = cp.execFile, statuses = []
@@ -1059,6 +1071,7 @@ test('常驻生产入口：真实合并和本机 BoxCI，模型无工具，只�
   save(join(dir, '.bruma/project.yml'), { description: 'demo', lanes: { critical: ['value.mjs'] }, ci: { local: ['test', 'eval'], stages: {
     test: ['test -z "$MODEL_TOKEN" && test ! -e .bruma/project.yml'], eval: ['node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"'],
   }, evaluate: { dir: '.bruma/tests', stage: 'eval', junit: 'eval.xml' } } })
+  ok('project', 'confirm', dir)
   const pr = { number: 1, title: '取值', body: '应为 2', state: 'open', head: { ref: 'topic', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
   // 保留本机发现要核实的 GitHub 身份；所有 Git 传输都指向临时裸库，进程还只允许 file 协议。
   appendFileSync(join(home, 'trap.cjs'), `
@@ -1139,6 +1152,7 @@ test('即时 bruma ship：无需等待定时扫描先建单，支持大小写仓
   fail(/仅登记，未启用 CI\/CD/, 'ship', 'Example/Demo#202')
   // 启用有效 CI 后，即便列表扫描返回 []（尚未发现 PR #202），ship 仍可立即交接。
   writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  ok('project', 'confirm', dir)
   await until(() => read(health).scan.registered === 1 && !read(health).tasks?.some(task => task.number === 202))
   const shipped = ok('ship', 'Example/Demo#202')
   assert.equal(shipped.queued, true)
@@ -1183,6 +1197,7 @@ test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估�
     },
     cd: { merge: 'squash' },
   })
+  ok('project', 'confirm', dir)
   // 安装 Hook，验证放行开 PR、拦截合并和直推
   mkdirSync(join(home, '.claude'), { recursive: true })
   ok('hooks', 'install')
@@ -1293,4 +1308,72 @@ test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估�
   assert.equal(read(ghState).merges, 1)
   secondWorker.kill('SIGTERM'); await secondWorker.done
   quiet()
+})
+
+test('配置批准记录损坏、格式非法时拒绝读取和改写', t => {
+  const { settings } = projects(t), file = approvedConfigsFile(settings)
+  const entry = { revision: 'a'.repeat(64), repo: 'example/demo', integration: 'ci' }
+  for (const text of ['{', '{}', '{"version":1,"approved":[]}', JSON.stringify({ version: 1, approved: { '/demo': entry } })]) {
+    writeFileSync(file, text)
+    for (const op of [readApprovedConfig, approveProjectConfig, clearApprovedConfig]) {
+      assert.throws(() => op(settings, '/demo', entry), /配置确认记录/)
+      assert.equal(readFileSync(file, 'utf8'), text)
+    }
+  }
+})
+
+test('骨架可开发不可交付；补全、确认、改动、换仓库与注销均重验', { timeout: 30000 }, async t => {
+  const { home, share, cli, settings, run, repo, git, ok, fail, list } = projects(t)
+  const dir = repo('demo'), file = join(dir, '.bruma/project.yml'), approvals = approvedConfigsFile(settings)
+  const guard = (command, reason) => {
+    const result = run([join(share, 'guard.mjs')], { tool_name: 'Bash', tool_input: { command }, cwd: dir })
+    assert.equal(result.status, reason ? 2 : 0, `${command}: ${result.stderr}`)
+    if (reason) assert.match(result.stderr, reason)
+  }
+  mkdirSync(join(home, '.claude')); ok('hooks', 'install')
+  fail(/未登记/, 'project', 'confirm', dir)
+  writeFileSync(join(dir, '.boxci.yml'), '[')
+  const draft = ok('project', 'register', dir, '--description', 'demo', '--integration', 'full', '--draft')
+  assert.equal(draft.intendedIntegration, 'full')
+  assert.equal(draft.configState, 'draft'); assert.equal(draft.runnable, false)
+  assert.equal(existsSync(approvals), false)
+  const skeleton = readFileSync(file, 'utf8')
+  for (const field of ['status: draft', 'critical:', 'test:', 'eval:', 'evaluate:', 'cd:']) assert.ok(skeleton.includes(field))
+  assert.throws(() => localConfig(skeleton.replace(/^status: draft$/m, 'status: approved')), /status/)
+  assert.match(run([cli, 'project', 'list']).stdout, /配置待补全（骨架）/)
+  assert.deepEqual(list().problems, [])
+  const admit = () => admission(read(settings), dir, settings)
+  await assert.rejects(admit(), /补全/)
+  fail(/补全/, 'project', 'confirm', dir); fail(/补全/, 'ship', 'example/demo#1')
+  for (const cmd of ['git commit -m "feat: add test"', 'git push origin topic', 'gh pr create']) guard(cmd)
+  for (const cmd of ['gh pr merge 1', 'git push origin HEAD:main']) guard(cmd, /只修改.*JUnit/)
+  guard('bruma project confirm', /用户/); guard(`node ${cli} project confirm`, /用户/)
+  const config = { description: 'demo', integration: 'full', lanes: { critical: ['src/**'] },
+    ci: { env: { SAMPLE: 'never-show' }, stages: { test: ['npm test'], eval: ['npm run evaluate'] }, check: ['test'] },
+    cd: { merge: 'merge', publish: './publish.sh' } }
+  save(file, config); fail(/ci.evaluate/, 'project', 'confirm', dir)
+  config.ci.evaluate = { stage: 'eval', dir: 'tests', junit: 'eval.xml' }
+  save(file, config)
+  const pending = list().projects[0]
+  assert.equal(pending.configState, 'pending-confirm'); assert.equal(pending.cdRunnable, false)
+  assert.equal(pending.pendingSummary.evaluateJunit, '$OUT/eval.xml')
+  assert.deepEqual(pending.pendingSummary.criticalPaths, ['src/**'])
+  assert.doesNotMatch(JSON.stringify(pending), /never-show/)
+  assert.match(run([cli, 'project', 'list']).stdout, /配置待人工确认.*npm test.*eval.xml.*publish.sh/)
+  await assert.rejects(admit(), /人工确认/); fail(/人工确认/, 'ship', 'example/demo#1')
+  guard('gh pr merge 1', /确认启用/); guard('git push origin HEAD:main', /确认启用/); guard('gh pr create')
+  ok('worker', 'cicd', 'off'); guard('gh pr merge 1'); guard('bruma project confirm', /用户/); ok('worker', 'cicd', 'on')
+  const approved = ok('project', 'confirm', dir)
+  assert.equal(approved.configState, 'approved'); assert.ok(approved.runnable && approved.cdRunnable)
+  assert.equal((await admit()).revision, approved.revision)
+  assert.equal(statSync(approvals).mode & 0o777, 0o600)
+  assert.equal(readApprovedConfig(settings, dir).revision, approved.revision)
+  guard('gh pr merge 1', /bruma ship/)
+  config.lanes.critical = []; save(file, config)
+  await assert.rejects(admit(), /人工确认/); guard('gh pr merge 1', /确认启用/)
+  assert.equal(ok('project', 'register', dir).configState, 'approved')
+  git(dir, 'remote', 'set-url', 'origin', 'https://github.com/example/changed.git')
+  await assert.rejects(admit(), /人工确认/)
+  ok('project', 'unregister', dir)
+  assert.equal(readApprovedConfig(settings, dir), undefined)
 })

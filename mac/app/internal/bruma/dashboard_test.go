@@ -88,16 +88,26 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 	}
 	defer listener.Close()
 	go func() {
-		connection, err := listener.Accept()
-		if err != nil {
-			return
+		for i, action := range []string{"inspect-project", "register-project", "confirm-project"} {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var request map[string]any
+			if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != action || request["path"] != "/projects/demo" ||
+				(i == 1 && request["draft"] != true) || (i == 2 && (request["revision"] != "sha" || request["repo"] != "example/demo")) {
+				connection.Close()
+				return
+			}
+			if i == 0 {
+				_, _ = io.WriteString(connection, `{"ok":true,"project":{"name":"demo","path":"/projects/demo","repo":"example/demo","revision":"sha","configState":"pending-confirm","intendedIntegration":"full","pendingSummary":{"checkStages":["test"],"evaluateStage":"eval","evaluateJunit":"$OUT/eval.xml","criticalPaths":["src/**"],"merge":"merge","publish":"./deploy.sh"}}}`)
+			} else if i == 1 {
+				_, _ = io.WriteString(connection, `{"ok":true,"project":{"configState":"draft"}}`)
+			} else {
+				_, _ = io.WriteString(connection, `{"ok":true,"project":{"configState":"approved"}}`)
+			}
+			connection.Close()
 		}
-		defer connection.Close()
-		var request map[string]any
-		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "inspect-project" || request["path"] != "/projects/demo" {
-			return
-		}
-		_, _ = io.WriteString(connection, `{"ok":true,"project":{"name":"demo","path":"/projects/demo"}}`)
 	}()
 
 	settingsPath := write(t, `{"repo":"/repo","worker":"worker","host":"host","log":"/log","node":"/node","mode":"standalone"}`)
@@ -117,6 +127,18 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 	project, err := service.InspectProject("/projects/demo")
 	if err != nil || project.Name != "demo" || project.Path != "/projects/demo" {
 		t.Fatalf("单项目检查结果：%+v %v", project, err)
+	}
+	summary := project.PendingSummary
+	if project.ConfigState != "pending-confirm" || project.IntendedIntegration != "full" || summary == nil || summary.EvaluateStage != "eval" || summary.EvaluateJunit != "$OUT/eval.xml" || summary.Merge != "merge" || summary.Publish != "./deploy.sh" || len(summary.CriticalPaths) != 1 || len(summary.CheckStages) != 1 {
+		t.Fatalf("配置摘要：%+v", project)
+	}
+	draft, err := service.RegisterProject(project.Path, "demo", "full", "", "", true)
+	if err != nil || draft.ConfigState != "draft" {
+		t.Fatalf("骨架：%+v %v", draft, err)
+	}
+	approved, err := service.ConfirmProject(project.Path, project.Revision, project.Repo)
+	if err != nil || approved.ConfigState != "approved" {
+		t.Fatalf("确认摘要版本：%+v %v", approved, err)
 	}
 }
 

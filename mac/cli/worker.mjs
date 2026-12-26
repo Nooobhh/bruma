@@ -3,8 +3,9 @@ import { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSy
 import { homedir } from 'node:os'
 import { settingsFile } from '../hooks/settings.mjs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { canRegister, candidates, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectPathFile, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
-import { LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
+import { canRegister, candidates, checked, configHint, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectPathFile, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
+import { approveProjectConfig, clearApprovedConfig } from '../executor/config-approval.mjs'
+import { composeDraftProjectFile, LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
 
 export function setWorkerEnabled(enabled, settingsPath) {
   const file = switchFile(settingsPath)
@@ -77,6 +78,11 @@ async function migrate(root, state, { description, untrack }) {
 
 function registration(root, state, options) {
   const { description, integration, check, publish } = options
+  if (options.draft === true) {
+    if (!description?.trim() && !state.config?.description) throw new Error('首次登记需要 --description "一句话说明项目"')
+    if (check || publish) throw new Error('骨架登记不接受 --check 或 --publish')
+    return composeDraftProjectFile({ description: description?.trim() || state.config.description, integration, project: state.source })
+  }
   if (integration === undefined) {
     if (check || publish) throw new Error('请用 --integration 选择接入方式')
     if (state.file) return
@@ -87,6 +93,7 @@ function registration(root, state, options) {
   const summary = description?.trim() || state.config?.description
   if (!summary) throw new Error('首次登记需要 --description "一句话说明项目"')
   if (integration === undefined) return composeProjectFile({ description: summary })
+  if (state.config?.draft) throw new Error('请先补全 .bruma/project.yml 并移除 status: draft，再由用户确认启用')
   const read = name => present(join(root, name)) ? readFileSync(join(root, name), 'utf8') : undefined
   const ci = integration === 'ci' || integration === 'full'
   const cd = integration === 'cd' || integration === 'full'
@@ -113,7 +120,7 @@ export async function changeProject(settings, action, cwd, options = {}) {
   const state = await inspect(root)
   if (action !== 'migrate') checkTracking(state)
   if (action === 'unregister' && state.file !== PROJECT_FILE) throw new Error('项目未登记')
-  const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.integration ?? 'none'
+  const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.intendedIntegration ?? state.config?.integration ?? 'none'
   const eligible = await canRegister(root, settings)
   if (action !== 'unregister' && (action === 'migrate' || integration !== 'none')) {
     if (!item.repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
@@ -131,6 +138,7 @@ export async function changeProject(settings, action, cwd, options = {}) {
   let message
   if (action === 'migrate') message = await migrate(root, state, options)
   else if (action === 'unregister') {
+    clearApprovedConfig(settingsPath, root)
     move(active, saved)
     message = `已注销，保留 ${disabled}`
   } else if (text) {
@@ -159,5 +167,28 @@ export async function changeProject(settings, action, cwd, options = {}) {
   } else message = '已登记，原配置未改动'
   if (remember) replaceFile(pathFile, root)
   else if (present(pathFile)) unlinkSync(pathFile)
-  return { ...projectInfo({ ...item, deliveryEligible: eligible }, await inspect(root)), message }
+  const current = await checked(item)
+  if (action === 'register' && (current.config.ci || current.config.cd)) {
+    if (current.source !== (text || state.source)) throw new Error('项目配置已变化，请刷新后重试')
+    if (!options.noApprove) approveProjectConfig(settingsPath, root, { repo: item.repo, revision: current.revision, integration: current.config.integration })
+  }
+  const project = projectInfo(item, current, settingsPath)
+  return { ...project, message: options.draft ? configHint(project) : message }
+}
+
+export async function confirmProject(settings, cwd, options = {}) {
+  const settingsPath = options.settingsPath ?? settingsFile(homedir())
+  const root = await projectRoot(cwd)
+  const item = (await candidates(settings, settingsPath)).find(p => p.path === root)
+  if (!item) throw new Error('项目未登记或不在本机发现范围')
+  if (item.error || item.deliveryError) throw new Error(item.error || item.deliveryError)
+  const state = await checked(item)
+  if (state.file !== PROJECT_FILE) throw new Error('项目未登记或已注销')
+  if (state.config.draft) throw new Error('请先补全 .bruma/project.yml 并移除 status: draft，再由用户确认启用')
+  if (!state.config.ci && !state.config.cd) throw new Error('项目仅登记，未配置 CI/CD')
+  if (options.revision !== undefined && (options.revision !== state.revision || options.repo !== item.repo)) {
+    throw new Error('项目配置或仓库已变化，请刷新并重新核对摘要')
+  }
+  approveProjectConfig(settingsPath, root, { repo: item.repo, revision: state.revision, integration: state.config.integration })
+  return { ...projectInfo(item, state, settingsPath), message: '已确认启用 ' + integrationName(state.config.integration) }
 }

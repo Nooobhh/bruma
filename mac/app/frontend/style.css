@@ -90,6 +90,9 @@ main .stats b { margin-top: 8px; }
 .section-title button { color: var(--accent); padding: 6px 8px; font-size: 12px; }
 #cicd-toggle { background: var(--tint); padding: 8px 12px; }
 .project-actions { display: flex; gap: 8px; }
+.config-summary { grid-column: 1 / -1; white-space: pre-line; overflow-wrap: anywhere; user-select: text; color: var(--muted); }
+.badge.config-warning { color: var(--amber); }
+.project-actions .confirm-project { background: var(--accent); color: var(--surface); }
 .project-actions > button { padding: 7px 10px; }
 .project-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
 #scan-summary { margin: 0; }

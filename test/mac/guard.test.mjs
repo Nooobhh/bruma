@@ -778,3 +778,16 @@ test('作为 hook 运行：Alma 的项目线程真的去问 Alma，拦下时改�
     assert.deepEqual(asked, [])
   } finally { server.close() }
 })
+
+
+test('独立模式：配置确认只能由用户执行，允许起草和查询', () => {
+  const local = Object.assign(() => null, { standalone: true })
+  for (const command of ['bruma project confirm', 'node /tmp/bruma.mjs project confirm /work',
+    'env A=1 /bin/bruma --json project confirm', 'bruma project register /work --integration full']) {
+    assert.match(verdict(command, '/work', local), /不能自行确认启用/)
+  }
+  for (const command of ['bruma project list', 'bruma project register --draft --integration ci', 'printf "bruma project confirm"']) {
+    assert.equal(verdict(command, '/work', local), null)
+  }
+  assert.equal(verdict('bruma project confirm', '/work', look), null)
+})

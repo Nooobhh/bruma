@@ -31,7 +31,7 @@ export interface ProjectFile {
 }
 
 const KEYS = ['name', 'description', 'agent', 'box', 'env', 'stages', 'local', 'lanes', 'delivery']
-const LOCAL_KEYS = ['integration', 'ci', 'cd']
+const LOCAL_KEYS = ['status', 'integration', 'ci', 'cd']
 const isMap = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** 读出顶层的键值对；`where` 用在出错的说法里。 */
@@ -87,6 +87,39 @@ export function composeProjectFile(input: { description: string; boxci?: string 
   const text = doc.toString({ lineWidth: 0 })
   projectRaw(text, PROJECT_FILE, local)
   return text
+}
+
+// 仅填缺项：从仅登记或部分配置切到骨架时，保留已有命令和注释。
+export function composeDraftProjectFile({ description, integration, project }: {
+  description: string; integration: 'ci' | 'cd' | 'full'; project?: string
+}): string {
+  if (!['ci', 'cd', 'full'].includes(integration)) throw new ProjectError('骨架需要指定 --integration ci、cd 或 full')
+  const doc = project ? parseDocument(project) : new Document({})
+  if (doc.errors.length) throw new ProjectError(doc.errors[0]!.message)
+  doc.set('status', 'draft')
+  doc.set('description', description.trim())
+  doc.set('integration', integration)
+  doc.commentBefore = ' 补全配置并验证后删除 status: draft，交给用户确认启用。'
+  const fill = (path: string[], value: unknown, hint: string) => {
+    if (doc.getIn(path) != null) return
+    const node = doc.createNode(value)
+    node.commentBefore = ' ' + hint
+    doc.setIn(path, node)
+  }
+  fill(['lanes', 'critical'], [], '列出必须完整评估的核心路径，如 src/core/**')
+  if (integration !== 'cd') {
+    for (const key of ['box', 'env', 'stages', 'local']) {
+      if (!doc.has(key)) continue
+      doc.setIn(['ci', key], doc.get(key, true))
+      doc.delete(key)
+    }
+    fill(['ci', 'stages', 'test'], [], '填项目检查命令；无测试时先做编译、类型或语法检查')
+    fill(['ci', 'stages', 'eval'], [], '运行评估目录下的测试，输出 JUnit 到 $OUT/eval.xml')
+    fill(['ci', 'check'], ['test'], '普通检查阶段')
+    fill(['ci', 'evaluate'], { stage: 'eval', dir: '.bruma/tests', junit: 'eval.xml' }, '按项目测试框架调整评估目录与报告名')
+  }
+  if (integration !== 'ci' && !doc.has('delivery')) fill(['cd'], { merge: 'squash' }, '核对合并方式，按需填写 publish 和 health')
+  return doc.toString({ lineWidth: 0 })
 }
 
 // 本机接入选择独立于已保存的命令。切换能力只补缺少的部分，原有阶段、发布和注释留在原处。

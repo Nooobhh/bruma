@@ -152,7 +152,7 @@ async function reportRows(xml) {
   if (invalid) throw Error(`JUnit 中存在未运行的测试：${xml.slice(invalid.index, invalid.index + 800)}`)
   const rows = junitCases(xml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, value) => value.replaceAll('<', '&lt;')))
   for (const row of rows) {
-    if (row.state === 'failed' && !/\b(?:AssertionError|ERR_ASSERTION|assert(?:_eq|Equal|ionError)|to(?:Equal|Be|StrictEqual|Match|Throw|Have\w+)|expect\s*\()/i.test(row.detail)) {
+    if (row.state === 'failed' && !/\b(?:AssertionError|ERR_ASSERTION|assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*|ionError)|to(?:Equal|Be|StrictEqual|Match|Throw|Have\w+)|expect\s*\()/i.test(row.detail)) {
       throw new EvalTestRunError(`JUnit 无法确认断言失败：${row.name} ${row.detail}`)
     }
   }

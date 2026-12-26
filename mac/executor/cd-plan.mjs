@@ -1,26 +1,23 @@
 import { ciShip, confirmCI, refAt } from './ci-plan.mjs'
 import { publicationSteps, resumeDelivery } from './cd-publish.mjs'
-import { reconcileCI } from './ci-evidence.mjs'
+import { checkPassed, deliveryLane, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { ciGit, withSnapshot } from './ci-snapshot.mjs'
-import { CONFIRM_STATUS, HANDED, MERGE_STATUS, REVIEW_STATUS } from './evidence.ts'
-import { LANE_STATUS, laneFromStatus, laneOf, matches, parseNumstat } from './lanes.ts'
+import { CONFIRM_STATUS, MERGE_STATUS } from './evidence.ts'
+import { LANE_STATUS, laneFromStatus, parseNumstat } from './lanes.ts'
 import { decisions, fingerprint, recorded } from './local-decision.mjs'
 import { parseSettings } from '../hooks/settings.mjs'
 import { resumePull } from './task-github.mjs'
 
+export { deliveryLane }
+
 // 本机门禁只处理自己负责的那一项，不能遮住其他失败。
-function otherFailures(statuses, handed) {
+function otherFailures(statuses) {
   const rest = new Map(statuses)
   if (rest.get(CONFIRM_STATUS)?.description?.startsWith('#')) rest.delete(CONFIRM_STATUS)
-  if (handed && rest.get(REVIEW_STATUS)?.description === handed) rest.delete(REVIEW_STATUS)
   return resumePull(rest)
 }
 
 const verify = reason => ({ state: 'verify', reason })
-export function deliveryLane(rules, changes, confirmPaths) {
-  const risk = confirmPaths.filter(pattern => changes.some(c => matches(pattern, c.path)))
-  return { ...laneOf({ ...rules, critical: [...rules.critical, ...risk] }, changes), risk }
-}
 
 // GitHub 的 merge API 只能锁 head。合入前再核 base；续发时还要核首父和实际合入树。
 export function mergeProof(task, tree, ref, paths) {
@@ -30,18 +27,13 @@ export function mergeProof(task, tree, ref, paths) {
 
 async function merge(ctx, paths) {
   const { task, project, evidence, cd, remote, write, gate, git = ciGit } = ctx
-  const ref = evidence.original?.ref
   const run = args => git(project.path, args)
   const tree = await withSnapshot(ctx, async ({ run, merged }) => (await run(['rev-parse', `${merged}^{tree}`])).trim())
   const changes = parseNumstat(await run(['diff', '--numstat', '--no-renames', '-z', task.base, tree]))
-  const { risk, lane } = deliveryLane(project.config.lanes, changes, paths)
   const pr = await remote.pull()
   if (pr.draft) return { state: 'paused', reason: '等待作者将打回的草稿转为正式 PR' }
-  const original = evidence.statuses.get(REVIEW_STATUS)
-  if (evidence.handed) {
-    const pending = await gate('审查超限', undefined, 'review', evidence.handed)
-    if (pending) return pending
-  }
+  const { risk, lane } = deliveryLane(project.config.lanes, changes, paths, pr.labels)
+  const ref = lane === 'full' ? evidence.original?.ref : undefined
   const required = risk.length && `不可逆路径：${risk.join('、')}`
   if (required) {
     const pending = await gate(required, ref)
@@ -53,19 +45,25 @@ async function merge(ctx, paths) {
     await write(() => remote.status({ context: MERGE_STATUS, state: 'pending', description }), MERGE_STATUS)
   }
   if (project.config.ci) {
-    const blocked = await confirmCI(ctx, ref, evidence.original)
-    if (blocked) return blocked
+    if (lane === 'docs') {
+      evidence.statuses = await remote.statusesOf(task.head)
+      if (!lanePassed(task, evidence.statuses, 'docs')) return verify('缺少文档免评估核验记录')
+    } else if (lane === 'direct') {
+      evidence.statuses = await remote.statusesOf(task.head)
+      if (!checkPassed(task, evidence.statuses) || !lanePassed(task, evidence.statuses, 'direct')) return verify('缺少小改动检查或免评估核验记录')
+    } else {
+      const blocked = await confirmCI(ctx, ref, evidence.original)
+      if (blocked) return blocked
+    }
   } else {
     evidence.statuses = await remote.statusesOf(task.head)
-    const blocked = otherFailures(evidence.statuses, evidence.handed)
+    const blocked = otherFailures(evidence.statuses)
     if (blocked) return blocked
   }
   if (required) {
     const pending = await gate(required, ref)
     if (pending) return pending
   }
-  const latestReview = evidence.statuses.get(REVIEW_STATUS)
-  if (!project.config.ci && (latestReview?.state !== original?.state || latestReview?.description !== original?.description)) return verify('审查结论已变化')
   const latest = evidence.statuses.get(MERGE_STATUS)
   if (latest?.state !== 'pending' || latest.description !== description) return verify('合并意图未核实')
   const result = await write(cd.merge)
@@ -82,11 +80,11 @@ async function authorize(ctx, paths) {
   const commit = await cd.commit(), tree = commit.commit?.tree?.sha
   let base = commit.parents?.[0]?.sha
   if (commit.sha !== task.merge || !base || !tree) return verify('缺少合入提交和父提交')
-  const routeOf = async () => {
+  const routeOf = async (labels = []) => {
     await ctx.guard()
     await git(project.path, ['fetch', '--no-tags', '--no-write-fetch-head', 'origin', `refs/heads/${task.branch}`])
     const changes = parseNumstat(await git(project.path, ['diff', '--numstat', '--no-renames', '-z', base, task.merge]))
-    return deliveryLane(project.config.lanes, changes, paths)
+    return deliveryLane(project.config.lanes, changes, paths, labels)
   }
   if (!pull) {
     const lane = statuses.get(LANE_STATUS)
@@ -109,23 +107,24 @@ async function authorize(ctx, paths) {
     base = start
   }
   const source = { ...task, kind: 'pr', number, head, base }
-  const ref = project.config.ci && await refAt({ ...ctx, task: source })
+  const route = project.config.ci || paths.length ? await routeOf(pull.labels) : undefined
+  const ref = project.config.ci && route.lane === 'full' ? await refAt({ ...ctx, task: source }) : undefined
   if (proof?.state !== 'pending' || proof.description !== mergeProof(source, tree, ref, paths)) return verify('合入树、首父、配置或合并证据不符')
   const gate = recorded(source, rows)
   if (!project.config.ci) {
-    const review = rows.get(REVIEW_STATUS)
-    const handed = review?.state === 'failure' && review.description?.endsWith(HANDED) && review.description
-    const blocked = (handed && gate('审查超限', undefined, 'review', handed)) || otherFailures(rows, handed)
+    const blocked = otherFailures(rows)
     if (blocked) return verify(blocked.reason)
   }
-  if (paths.length) {
-    const { risk } = await routeOf()
-    if (risk.length) {
-      const missing = gate(`不可逆路径：${risk.join('、')}`, ref)
-      if (missing) return missing
-    }
+  if (route?.risk.length) {
+    const missing = gate(`不可逆路径：${route.risk.join('、')}`, ref)
+    if (missing) return missing
   }
   if (project.config.ci) {
+    if (route.lane === 'docs') return verify('纯文档合并无需发布')
+    if (route.lane === 'direct') {
+      if (!checkPassed(source, rows) || !lanePassed(source, rows, 'direct')) return verify('小改动合入缺少检查或免评估核验记录')
+      return
+    }
     if (!ref) return verify('评估原件缺失')
     const run = args => git(project.path, args)
     await ctx.guard()
@@ -140,16 +139,15 @@ async function authorize(ctx, paths) {
 export function workerShip(settings, overrides = {}) {
   const paths = parseSettings(settings).confirmPaths
   return ciShip(settings, overrides, {
-    ...decisions(overrides.now ?? Date.now),
+    ...decisions(overrides.now ?? Date.now, overrides.decisionsPath),
     reconcileCD(task, project, evidence, fresh) {
       if (task.kind !== 'pr') return resumeDelivery(task, project, evidence, fresh, overrides.now?.() ?? Date.now())
       const { statuses, result } = evidence
-      const confirm = statuses.get(CONFIRM_STATUS), review = statuses.get(REVIEW_STATUS)
+      const confirm = statuses.get(CONFIRM_STATUS)
       if (confirm && confirm.state !== 'success' && !confirm.description?.startsWith('#')) return result
-      if (review?.state === 'failure' && review.description?.endsWith(HANDED) && !review.description.startsWith('#')) evidence.handed = review.description
       if (result?.state === 'failed') return result
       if (project.config.ci) return reconcileCI(task, project, { statuses })
-      return otherFailures(statuses, evidence.handed)
+      return otherFailures(statuses)
     },
     steps(ctx, step) {
       return ctx.task.kind === 'pr' ? { merge: step(input => merge(input, paths)) }

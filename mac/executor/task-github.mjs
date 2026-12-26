@@ -115,6 +115,19 @@ export function taskSource(project, request = github, validate) {
       yield { ...target, kind: 'pr', number: pr.number, head: pr.head.sha }
     }
   }
+  async function pull(target, number) {
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('PR 编号必须是正整数')
+    const pr = await get(`/pulls/${number}`)
+    if (pr.number !== number) throw new Error(`找不到 PR #${number}`)
+    if (pr.state !== 'open' || pr.merged) throw new Error(`PR #${number} 已关闭或已合并`)
+    if (!ownBranch(repo, pr)) throw new Error(`PR #${number} 来自外部 fork，本机 Worker 不接管`)
+    if (pr.base?.ref !== target.branch) throw new Error(`PR #${number} 的目标分支是 ${pr.base?.ref ?? '未知'}，不是默认分支 ${target.branch}`)
+    if (/^bruma\/[0-9a-f]{8}$/i.test(pr.head?.ref ?? '')) throw new Error(`PR #${number} 是中台工单分支，本机独立 Worker 不接管`)
+    if (pr.draft && !returnedLabel(pr)) throw new Error(`PR #${number} 是草稿，请先转为正式 PR 再交接`)
+    if (!id(pr.head?.sha) || !pr.head?.ref) throw new Error(`无法确认 PR #${number} 的头提交`)
+    if (pr.base?.sha !== target.base) throw new Error(`PR #${number} 的基准提交与默认分支 ${target.branch} 不一致，请同步或稍后重试`)
+    return { ...target, kind: 'pr', number, head: pr.head.sha }
+  }
   // 不按关闭时间猜最近合入。只沿默认分支第一父链越过已确认的文档和版本提交，遇到其他提交绝不回头发旧版。
   async function publication(target, config) {
     let sha = target.base
@@ -186,5 +199,5 @@ export function taskSource(project, request = github, validate) {
     }
     return { merge: () => request(`repos/${repo}/pulls/${task.number}/merge`, { sha: task.head, merge_method: config.cd.merge }, 'PUT') }
   }
-  return { base, remember, pulls, publication, current, evidence, ci, cd }
+  return { base, remember, pulls, pull, publication, current, evidence, ci, cd }
 }

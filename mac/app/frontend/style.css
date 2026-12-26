@@ -125,6 +125,13 @@ dialog input, dialog select { width: 100%; padding: 9px 10px; border: 1px solid 
 #overview-projects .branch { display: none; }
 #overview-tasks { margin-bottom: 26px; }
 .reason { max-width: 48%; overflow-wrap: anywhere; }
+.task-manual { flex-wrap: wrap; }
+.task-link { padding: 0; font-weight: 700; text-align: left; }
+.decision-evidence { overflow-wrap: anywhere; white-space: normal !important; }
+.decision-actions { display: flex; gap: 6px; margin-left: auto; }
+.decision-actions button { padding: 6px 10px; font-size: 12px; }
+.decision-approve { color: var(--green); background: var(--mint); }
+.decision-reject { color: var(--amber); background: var(--sand); }
 .avatar { display: grid; place-items: center; width: 32px; height: 32px; color: var(--accent); background: var(--tint); border-radius: 8px; font-weight: 600; }
 @media (max-width: 760px) { .project-toolbar { align-items: stretch; flex-direction: column; } .toolbar-actions { flex-wrap: wrap; } .project-filter-row { align-items: stretch; flex-direction: column; } #project-filter { width: 100%; } .project-badges { justify-content: flex-start; } .scanned-project > .project-actions { grid-column: 1 / -1; grid-row: auto; flex-wrap: wrap; }
   .tunnel-fields { grid-template-columns: 1fr; } }

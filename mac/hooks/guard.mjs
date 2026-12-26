@@ -659,9 +659,9 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   }
   if (found.kind === 'commit') {
     if (!project?.workspace || project.excluded) return null
-    // 项目根下的开发项目第一次提交前要建好 GitHub 私有仓库。
+    // 项目根下的开发项目第一次提交前要建好 GitHub 私有仓库（独立模式允许纯本地 Git 项目正常提交）。
     const origin = project.remote?.()
-    if (origin === '') {
+    if (origin === '' && !project.standalone && !look.standalone) {
       // 建在 gh 登录的账号下，不替你挑账号；只提醒它要在设置的 owners 里。
       const owners = project.owners?.length ? `（gh 登录的账号要是 ${project.owners.join('、')} 之一，不然同步和交付不认这个仓库）` : ''
       return `bruma 拦下了：\`${found.what}\`。${basename(project.root)} 还没有 origin：开发项目第一次提交前，先在仓库根目录跑 \`gh repo create ${basename(project.root)} --private --source . --remote origin\``
@@ -687,13 +687,17 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
       + `在 ${home} 里运行 \`git worktree add .worktrees/${basename(target)} ...\`。做完、PR 合并后用 \`git worktree remove\` 清掉。`
   }
   if (found.kind === 'create' && (project?.standalone || look.standalone)) {
-    const enabled = found.repo ? remote(found.repo) : project?.delivery()
-    return enabled ? `bruma 拦下了：\`${found.what}\`。先推送分支并从 GitHub 网页创建 PR，再运行 \`bruma ship <owner/repo#PR>\` 交给本机 Worker。` : null
+    // 独立模式由 Coding Agent 负责创建或复用 PR，Hook 不拦截开 PR。
+    return null
   }
   if (found.kind === 'merge') {
-    // 独立模式点名的仓库也只查本机登记。
+    const standalone = !!(project?.standalone || look.standalone)
     const shipped = found.repo && found.repo.toLowerCase() !== project?.origin()?.toLowerCase() ? remote(found.repo) : shippedProject(project, remote)
     if (!shipped) return null
+    if (standalone) {
+      const target = found.repo ?? project?.origin()
+      return `bruma 拦下了：\`${found.what}\`。这个项目已启用 Bruma CI/CD，请不要自行合并。${target ? `如尚未创建 PR，请先推送分支并创建 PR；已有 PR 可运行 \`bruma ship ${target}#<PR编号>\` 立即交给本机 Worker，也可以等待 Worker 定时扫描。` : '请先配置 GitHub origin 并创建 PR，再交给本机 Worker。'}`
+    }
     return `bruma 拦下了：\`${found.what}\`。接入交付的项目由交付流程审查、检查后合并，agent 不自己合并；PR 转成正式就算开发完成，没过时意见会发回来。不是交付项目、确实要合并的，请用户自己合。`
   }
   if (found.kind === 'push') {
@@ -705,7 +709,10 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
       : found.refspecs.length ? (spec ? target(spec, branch, found.remove) : undefined)
       : found.tags ? undefined : (guarded.has(branch) ? branch : undefined)
     if (!hit || !shippedProject(project, remote)) return null
-    if (project.standalone) return `bruma 拦下了：\`${found.what}\`。不能直推 ${hit}，请在自己的分支提交后运行 \`bruma ship\`，由本机 Worker 按项目配置交付。`
+    if (project.standalone) {
+      const origin = project.origin()
+      return `bruma 拦下了：\`${found.what}\`。接入 Bruma CI/CD 的项目不能直推 ${hit}；请先在功能分支提交、推送并创建或复用 PR，再运行 \`bruma ship ${origin ? `${origin}#<PR编号>` : '<owner/repo#PR>'}\` 交给本机 Worker（或等待 Worker 定时扫描），由 Worker 按项目规则决定免评估直通还是完整评估并合并。`
+    }
     // 只改了 README 的提交直接推 main，不走 PR；强推、删分支、--all 不算。算不出来就照旧拦。
     const source = spec ? spec.replace(/^\+/, '').split(':')[0] || null : branch
     // 同一条命令里前面先提交再推（git add ROADMAP.md && git commit … && git push）：这时提交还没生成，要推的文件按前面 add、commit 的和已暂存的算。
@@ -835,7 +842,7 @@ export function localLook(settings, read = () => JSON.parse(execFileSync(process
   }
   const look = dir => lookAt(dir, projects)
   look.standalone = true
-  return { look, remote: repo => !!projects().find(project => project.repo.toLowerCase() === repo.toLowerCase())?.delivery }
+  return { look, remote: repo => !!projects().find(project => project.repo?.toLowerCase() === repo.toLowerCase())?.delivery }
 }
 
 /** 真的去看一个目录所在的项目：往上找 .git；git 只在要判断推送或合并时才调。 */
@@ -904,7 +911,7 @@ export function lookAt(dir, projects) {
       const out = git(root, ['diff', '--name-only', `origin/${base}...${head}`])
       return out === null ? null : out.split('\n').filter(Boolean)
     },
-    /** 默认分支上的 project.yml 优先；ref 缺失时交给 shippedProject 的远端回调判断。 */
+    /** 独立 Worker 以本机登记为准；旧执行路径仍按默认分支的 GitHub 配置判断。 */
     delivery: () => {
       if (projects) return !!row()?.delivery
       const refName = git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])

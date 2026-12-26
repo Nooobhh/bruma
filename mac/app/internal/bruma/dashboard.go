@@ -42,16 +42,29 @@ type DashboardProject struct {
 	} `json:"reviewer"`
 }
 
+type DashboardDecision struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Reason   string `json:"reason"`
+	Ref      string `json:"ref,omitempty"`
+	TestID   string `json:"testId,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+	Choice   string `json:"choice,omitempty"`
+	Expires  int64  `json:"expires"`
+}
+
 type DashboardTask struct {
-	Repo    string `json:"repo"`
-	Kind    string `json:"kind"`
-	Number  int    `json:"number"`
-	Merge   string `json:"merge"`
-	Title   string `json:"title"`
-	Project string `json:"project"`
-	State   string `json:"state"`
-	Reason  string `json:"reason"`
-	URL     string `json:"url"`
+	Key      string             `json:"key"`
+	Repo     string             `json:"repo"`
+	Kind     string             `json:"kind"`
+	Number   int                `json:"number"`
+	Merge    string             `json:"merge"`
+	Title    string             `json:"title"`
+	Project  string             `json:"project"`
+	State    string             `json:"state"`
+	Reason   string             `json:"reason"`
+	URL      string             `json:"url"`
+	Decision *DashboardDecision `json:"decision,omitempty"`
 }
 
 type DashboardProblem struct {
@@ -176,6 +189,30 @@ func (s *DashboardService) RegisterProject(path, description, integration, check
 	err := callWorkerTimeout(status.generation, map[string]any{"action": "register-project", "path": filepath.Clean(path),
 		"description": description, "integration": integration, "check": check, "publish": publish}, &result, 75*time.Second)
 	return result.Project, err
+}
+
+func (s *DashboardService) Decide(repo, key, id, choice string) (DashboardTask, error) {
+	var result struct {
+		Task DashboardTask `json:"task"`
+	}
+	if s.Problem != nil {
+		return result.Task, s.Problem
+	}
+	if s.Settings.Mode != "standalone" {
+		return result.Task, fmt.Errorf("中台模式不能在本机裁决任务")
+	}
+	if choice != "approve" && choice != "reject" {
+		return result.Task, fmt.Errorf("裁决结果只能是 approve 或 reject")
+	}
+	if strings.TrimSpace(id) == "" {
+		return result.Task, fmt.Errorf("缺少裁决编号")
+	}
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	if status.Level == Down {
+		return result.Task, fmt.Errorf("本机 Worker 不在线")
+	}
+	err := callWorkerTimeout(status.generation, map[string]any{"action": "decide", "repo": repo, "key": key, "id": id, "choice": choice}, &result, 75*time.Second)
+	return result.Task, err
 }
 
 // 隐藏的 WebView 也会在启动时加载，首次查询和窗口显示事件可能先后到达。

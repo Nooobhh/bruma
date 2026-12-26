@@ -4,6 +4,7 @@ import { readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cicd, discoverLocal, inspectProject } from './local-projects.mjs'
 import { workerShip } from './cd-plan.mjs'
+import { decisionsFile } from './local-decision.mjs'
 import { scheduling, taskScheduler } from './task-scheduler.mjs'
 import { serveWorker } from '../cli/worker-ipc.mjs'
 import { changeProject, setWorkerEnabled } from '../cli/worker.mjs'
@@ -36,6 +37,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
   return {
     shared,
     ship: (project, target) => scheduler.ship(project, target),
+    shipPull: (project, number) => scheduler.shipPull(project, number),
     decide: (project, key, id, choice) => scheduler.decide(project, key, id, choice),
     start() {
       let stopped = false, next, busy = false, again = false, pending
@@ -47,7 +49,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
         writeFileSync(temp, JSON.stringify({ ...identity, generation, heartbeat: Date.now(), scan, cicd: cicd(path), ...scheduler.status() }), { mode: 0o600 })
         renameSync(temp, file)
       }
-      scheduler = taskScheduler(path, settings, { ship: workerShip(settings, { modelEnv }), ...io, shared, changed() {
+      scheduler = taskScheduler(path, settings, { ship: workerShip(settings, { modelEnv, decisionsPath: decisionsFile(path) }), ...io, shared, changed() {
         if (!pending && !stopped) pending = setImmediate(() => { pending = undefined; beat() })
       } })
       const closeWorker = serveWorker(generation, async request => {
@@ -72,11 +74,29 @@ export function standalone(path, settings, version, instance, { shared = schedul
           void refresh()
           return { project }
         }
-        if (request?.action !== 'ship' || typeof request.repo !== 'string' || typeof request.key !== 'string') throw Error('Worker 请求无效')
+        if (request?.action === 'decide' && typeof request.id === 'string' && ['approve', 'reject'].includes(request.choice)) {
+          const match = scheduler.status().tasks.find(item =>
+            item.state === 'manual' && item.decision?.id === request.id &&
+            (!request.repo || item.repo === String(request.repo).toLowerCase()) &&
+            (!request.key || item.key === request.key))
+          if (!match) throw Error('找不到对应的待裁决任务或目标已变化')
+          const { projects } = await discoverLocal(settings, { settingsPath: path })
+          const project = projects.find(item => item.repo === match.repo && item.registered)
+          if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
+          return { task: await scheduler.decide(project, match.key, request.id, request.choice).done }
+        }
+        if (request?.action !== 'ship' || typeof request.repo !== 'string') throw Error('Worker 请求无效')
+        const repo = request.repo.toLowerCase()
         const { projects } = await discoverLocal(settings, { settingsPath: path })
-        const project = projects.find(item => item.repo === request.repo && item.registered)
-        if (!project) throw Error('项目未登记或已变化，请先查看 bruma project list')
-        const target = scheduler.status().tasks.find(task => task.repo === request.repo && task.key === request.key)
+        const project = projects.find(item => item.repo === repo && item.registered)
+        if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
+        if (!project.ci && !project.cd) throw Error('项目仅登记，未启用 CI/CD')
+        if (request.number !== undefined) {
+          if (!Number.isSafeInteger(request.number) || request.number <= 0) throw Error('PR 编号无效')
+          return { task: await scheduler.shipPull(project, request.number).done }
+        }
+        if (typeof request.key !== 'string') throw Error('Worker 请求无效')
+        const target = scheduler.status().tasks.find(task => task.repo === repo && task.key === request.key)
         if (!target) throw Error('没有发现这个当前任务，请查看常驻任务状态')
         return { task: await scheduler.ship(project, target).done }
       })

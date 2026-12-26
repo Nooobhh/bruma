@@ -1,6 +1,7 @@
 // 证据只归一个 PR。状态在 head 上，说明含完整 base 和配置版本；逐例证据再绑定测试原件。
 import { createHash } from 'node:crypto'
 import { CHECK_STATUS, REVIEW_STATUS, CONFIRM_STATUS, evaluatorStatus, HANDED } from './evidence.ts'
+import { FULL_LABEL, LANE_NAME, LANE_STATUS, laneOf, matches } from './lanes.ts'
 
 export const evalRef = task => `refs/bruma/eval/${task.number}`
 export const caseId = item => `${item.file}::${item.name}`
@@ -9,6 +10,23 @@ const bound = (task, ref) => `${mark(task)} ${createHash('sha256').update(ref).d
 const prefix = '<!-- bruma:eval -->\n'
 const dispute = '<!-- bruma:dispute -->'
 const stop = (state, reason) => ({ state, reason })
+
+export function deliveryLane(rules, changes, confirmPaths = [], labels = []) {
+  const risk = confirmPaths.filter(pattern => changes.some(c => matches(pattern, c.path)))
+  const base = laneOf({ ...rules, critical: [...rules.critical, ...risk] }, changes)
+  const forced = labels?.some(label => (typeof label === 'string' ? label : label?.name) === FULL_LABEL)
+  const lane = forced && base.lane !== 'full'
+    ? { ...base, lane: 'full', reason: `贴了${FULL_LABEL}标签（按规则是${LANE_NAME[base.lane]}：${base.reason}）` }
+    : base
+  return { ...lane, risk }
+}
+
+export const laneProof = (task, lane) => `${mark(task)} ${LANE_NAME[lane]}，免评估`
+export const lanePassed = (task, statuses, lane) => {
+  const expected = laneProof(task, lane)
+  return statuses.get(LANE_STATUS)?.state === 'success' && statuses.get(LANE_STATUS).description === expected &&
+    statuses.get(REVIEW_STATUS)?.state === 'success' && statuses.get(REVIEW_STATUS).description === expected
+}
 
 export function reconcileCI(task, project, { statuses, result }) {
   if (result?.state === 'manual' && !statuses.get(REVIEW_STATUS)?.description?.startsWith('#')) return result
@@ -31,6 +49,11 @@ export function evidenceIO({ task, remote, evidence: { statuses }, write }) {
   }
   return {
     check: failure => status(CHECK_STATUS, failure ? 'failure' : 'success', `${mark(task)} ${failure || '检查通过'}`),
+    async lane(kind) {
+      const description = laneProof(task, kind)
+      await status(LANE_STATUS, 'success', description)
+      await status(REVIEW_STATUS, 'success', description)
+    },
     insufficient: reason => status(REVIEW_STATUS, 'error', `${mark(task)} ${reason}`),
     async disputed(ref, ids) {
       await status(REVIEW_STATUS, 'failure', `${bound(task, ref)} 争议${HANDED}`)

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { value } from '../../value.mjs'
 test('value', () => assert.equal(value, 2))\n` }
 export const item = { file: file.path, name: 'value', kind: 'acceptance', scenario: '取值', expect: '应为 2', goalRelated: true }
-export function fixture(t, { conflict, ignored } = {}) {
+export function fixture(t, { conflict, ignored, lanes = { critical: ['value.mjs'] } } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ci-project-')), path = join(root, 'sample'), origin = join(root, 'origin.git')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(path); mkdirSync(join(path, '.bruma')); mkdirSync(join(root, 'bin'))
@@ -31,7 +31,7 @@ export function fixture(t, { conflict, ignored } = {}) {
   const head = commit('head')
   const publish = () => g('push', '-q', 'origin', 'trunk', 'author', 'author:refs/pull/1/head')
   publish()
-  const source = JSON.stringify({ description: '示例', ci: { local: ['test', 'eval'], stages: {
+  const source = JSON.stringify({ description: '示例', ...(lanes ? { lanes } : {}), ci: { local: ['test', 'eval'], stages: {
     test: ['test -f base && test -f value.mjs && test ! -e .bruma && test -z "$BRUMA_RUN_DIR"'],
     eval: ['test ! -e .bruma/project.yml && test ! -e .bruma/other && node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"'],
   }, evaluate: { stage: 'eval', dir: '.bruma/tests', junit: '$OUT/eval.xml' } } })

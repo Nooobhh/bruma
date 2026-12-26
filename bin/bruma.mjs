@@ -47,6 +47,11 @@ const USAGE = `用法:
   bruma project migrate [目录] [--description <说明>] [--untrack]  备份并迁移旧配置，取消跟踪需显式确认
   bruma project list                           本机发现、登记状态和配置问题
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
+  bruma ship <owner/repo#PR>                   将已有 PR 立即交给本机 Worker（无需等待定时扫描）
+  bruma pending                                查看需本机人工裁决的任务及裁决编号
+  bruma approve <裁决编号|owner/repo#PR> [--reject]  批准或拒绝本机待裁决项
+  bruma dispute <owner/repo#PR> --head <提交> --eval-ref <引用> --test-id <测试 ID> --kind <类型> --scenario <场景> --expect <预期> --failure <失败输出> --evidence-file <证据文件>
+                                                对评估失败的测试提出争议并立即交本机 Worker 暂停等待裁决
 
   中台模式项目:
   bruma ship [--body-file <PR 说明>] [--title <PR 标题>] [--full] [--dry] [--message <合入说明>] [--big <为什么拆不开>]
@@ -102,7 +107,7 @@ const { values: flags, positionals } = (() => {
         project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' }, untrack: { type: 'boolean' },
         integration: { type: 'string' }, check: { type: 'string' }, publish: { type: 'string' },
         full: { type: 'boolean' }, dry: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
-        head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' },
+        head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' }, reject: { type: 'boolean' },
       },
     })
   } catch (error) {
@@ -529,7 +534,7 @@ async function localCommand() {
       p.runnable = !!(p.runnable && control.enabled && health.online && health.cicd.runnable)
       p.cdRunnable = !!(p.cdRunnable && control.enabled && health.online && health.cicd.cdRunnable)
     }
-    for (const p of projects) lines.push(`${p.repo ?? '本机'}（${p.name}，默认分支 ${p.defaultBranch ?? '未知'}） ${p.registered ? '已登记' : p.state === 'disabled' ? '已注销' : '未登记'}，CI ${p.runnable ? '可运行' : p.ci ? '已配置，暂停' : '无'}，CD ${p.cdRunnable ? '可运行' : p.cd ? '已配置，暂停' : '无'} · ${p.path}`)
+    for (const p of projects) lines.push(`${p.repo ?? '本机'}（${p.name}，默认分支 ${p.defaultBranch ?? '未知'}） ${p.registered ? '已登记' : p.state === 'disabled' ? '已注销' : '未登记'}，CI ${p.runnable ? '可运行' : (p.ci || p.configuredCI) ? '已配置，暂停' : '无'}，CD ${p.cdRunnable ? '可运行' : (p.cd || p.configuredCD) ? '已配置，暂停' : '无'} · ${p.path}`)
     for (const p of problems) lines.push(`配置错误 ${p.path}：${p.error}`)
     Object.assign(data, { projects, problems })
   }
@@ -814,14 +819,77 @@ try {
     const health = localHealth(SETTINGS, settings)
     const pending = (health.tasks ?? []).filter(task => task.state === 'manual')
     const data = { pending }
-    console.log(flags.json ? JSON.stringify(data) : pending.length ? pending.map(task => `${task.repo}${task.number ? `#${task.number}` : ''}：${task.reason}`).join('\n') : '没有待裁决任务')
+    const format = task => {
+      const d = task.decision
+      const lines = [`${task.repo}${task.number ? `#${task.number}` : ''}：${task.reason}`]
+      if (d?.id) lines.push(`  裁决编号：${d.id}${d.testId ? `  测试：${d.testId}` : ''}${d.expires ? `  截止：${new Date(d.expires).toISOString()}` : ''}`)
+      if (d?.evidence) lines.push(`  证据：${oneLine(d.evidence, 180)}`)
+      if (d?.id) lines.push(`  操作：bruma approve ${d.id}  或  bruma approve ${d.id} --reject`)
+      return lines.join('\n')
+    }
+    console.log(flags.json ? JSON.stringify(data) : pending.length ? pending.map(format).join('\n') : '没有待裁决任务')
     if (!health.online) throw Object.assign(new Error('本机 Worker 不在线，请先启动 Bruma.app 或检查 bruma health'), { exit: 75 })
     process.exit(0)
   }
   if (command === 'approve' && workerMode(readExecutor()) === 'standalone') {
+    const settings = readExecutor()
+    const { shipGate } = await import('../mac/executor/task-scheduler.mjs')
+    shipGate(SETTINGS, true)
     const { localHealth } = await import('../mac/executor/standalone.mjs')
-    if (!localHealth(SETTINGS, readExecutor()).online) throw Object.assign(new Error('本机 Worker 不在线，请先启动 Bruma.app 或检查 bruma health'), { exit: 75 })
-    throw new UsageError('本机审批入口尚未接入，请用 bruma worker cicd status 查看待处理任务')
+    const health = localHealth(SETTINGS, settings)
+    if (!health.online) throw Object.assign(new Error('本机 Worker 不在线，请先启动 Bruma.app 或检查 bruma health'), { exit: 75 })
+    const [target] = need(1, '裁决编号或 owner/repo#PR')
+    const pending = (health.tasks ?? []).filter(task => task.state === 'manual' && task.decision?.id)
+    const prMatch = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(target)
+    const matches = prMatch
+      ? pending.filter(task => task.repo === prMatch[1].toLowerCase() && task.number === Number(prMatch[2]))
+      : pending.filter(task => task.decision.id === target || (target.length >= 8 && task.decision.id.startsWith(target)))
+    if (!matches.length) throw new UsageError(`没有找到匹配的待裁决项：${target}（运行 bruma pending 查看）`)
+    if (matches.length > 1) throw new UsageError(`匹配到多条待裁决项，请写完整裁决编号（运行 bruma pending 查看）`)
+    const [task] = matches
+    const choice = flags.reject ? 'reject' : 'approve'
+    const { callWorker } = await import('../mac/cli/worker-ipc.mjs')
+    const result = await callWorker(health, { action: 'decide', repo: task.repo, key: task.key, id: task.decision.id, choice })
+    show(result, `${task.repo}#${task.number}：已${choice === 'approve' ? '批准' : '拒绝'} → ${result.task.state}，${result.task.reason}`)
+    process.exit(0)
+  }
+  if (command === 'dispute' && workerMode(readExecutor()) === 'standalone') {
+    const settings = readExecutor()
+    const { shipGate } = await import('../mac/executor/task-scheduler.mjs')
+    shipGate(SETTINGS, true)
+    const { localHealth } = await import('../mac/executor/standalone.mjs')
+    const health = localHealth(SETTINGS, settings)
+    if (!health.online) throw Object.assign(new Error('本机 Worker 不在线，请先启动 Bruma.app 或检查 bruma health'), { exit: 75 })
+    const [pr] = need(1, 'owner/repo#PR')
+    const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(pr)
+    if (!match) throw new UsageError('PR 格式应为 owner/repo#编号')
+    const required = ['head', 'eval-ref', 'test-id', 'kind', 'scenario', 'expect', 'failure']
+    const missing = required.filter(name => !flags[name]?.trim())
+    if (missing.length) throw new UsageError(`bruma dispute 缺少：${missing.map(name => '--' + name).join('、')}`)
+    if (!flags['evidence-file'] && !flags.evidence) throw new UsageError('bruma dispute 需要 --evidence-file <文件> 或 --evidence <证据>')
+    let evidence = flags.evidence?.trim()
+    if (flags['evidence-file']) {
+      try { evidence = readFileSync(absolute(flags['evidence-file']), 'utf8').trim() }
+      catch (error) { throw new UsageError(`读争议证据文件失败：${error instanceof Error ? error.message : error}`) }
+    }
+    if (!evidence) throw new UsageError('争议证据文件是空的')
+    const repo = match[1].toLowerCase(), number = Number(match[2])
+    const { discoverLocal } = await import('../mac/executor/local-projects.mjs')
+    const project = (await discoverLocal(settings)).projects.find(item => item.repo === repo && item.registered)
+    if (!project) throw new UsageError(`${match[1]} 未登记或配置无效；先运行 bruma project list`)
+    if (!project.ci && !project.cd) throw new UsageError(`${match[1]} 仅登记，未启用 CI/CD`)
+    const test = { testId: flags['test-id'], kind: flags.kind, scenario: flags.scenario, expect: flags.expect, failure: flags.failure }
+    const dispute = { pr: `${project.repo}#${number}`, head: flags.head, evalRef: flags['eval-ref'], test, evidence }
+    const comment = '<!-- bruma:dispute -->\n' + JSON.stringify(dispute)
+    const { execFile } = await import('node:child_process')
+    await new Promise((resolve, reject) => execFile('gh', ['api', '--hostname', 'github.com', `repos/${project.repo}/issues/${number}/comments`, '-X', 'POST', '-f', `body=${comment}`],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new UsageError(`提交 PR 争议评论失败：${(stderr || error.message).trim()}`)) : resolve(stdout)))
+    const { callWorker } = await import('../mac/cli/worker-ipc.mjs')
+    const result = await callWorker(health, { action: 'ship', repo: project.repo, number })
+    const id = result.task?.decision?.id
+    show({ ok: true, pr: `${project.repo}#${number}`, testId: test.testId, task: result.task },
+      `已提交 ${project.repo}#${number} 的 ${test.testId} 争议评论并交给本机 Worker（${result.task.state}：${result.task.reason}）。${id ? `\n裁决编号：${id}；运行 bruma approve ${id} 或 bruma approve ${id} --reject（或在 Bruma.app 中处理）。` : ''}`)
+    process.exit(0)
   }
   if (!['app', 'health', 'hooks', 'serve', 'project', 'worker'].includes(command) && workerMode(readExecutor()) === 'standalone') {
     if (command === 'ship') {
@@ -837,12 +905,12 @@ try {
       if (!match) throw new UsageError('本机 ship 用法：bruma ship <owner/repo#PR>')
       const { callWorker } = await import('../mac/cli/worker-ipc.mjs')
       const { discoverLocal } = await import('../mac/executor/local-projects.mjs')
-      const project = (await discoverLocal(settings)).projects.find(item => item.repo === match[1] && item.registered)
-      if (!project) throw Object.assign(new Error(`${match[1]} 未登记或配置无效；先运行 bruma project list`), { exit: 75 })
-      const task = health.tasks?.find(item => item.repo === match[1] && item.kind === 'pr' && item.number === Number(match[2]))
-      if (!task) throw new UsageError(`${target} 还没有常驻任务记录，请检查 Worker 扫描状态后重试`)
-      if (task.environment) throw new UsageError('本机 ship 仅接受 owner/repo#PR；发布任务由 Worker 自动发现')
-      const result = await callWorker(health, { action: 'ship', repo: project.repo, key: task.key })
+      const repo = match[1].toLowerCase(), number = Number(match[2])
+      if (!Number.isSafeInteger(number) || number <= 0) throw new UsageError('PR 编号必须是正整数')
+      const project = (await discoverLocal(settings)).projects.find(item => item.repo === repo && item.registered)
+      if (!project) throw new UsageError(`${match[1]} 未登记或配置无效；先运行 bruma project list`)
+      if (!project.ci && !project.cd) throw new UsageError(`${match[1]} 仅登记，未启用 CI/CD`)
+      const result = await callWorker(health, { action: 'ship', repo: project.repo, number })
       show(result, `${target}：${result.task.state}，${result.task.reason}`)
       process.exit(0)
     }

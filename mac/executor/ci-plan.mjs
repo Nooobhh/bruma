@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { shipPlan } from '../cli/ship.ts'
 import { boxRun, CheckFailure, ciGit, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
-import { caseId, checkPassed, evalRef, evidenceIO, history, reconcileCI } from './ci-evidence.mjs'
+import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { parseEvaluatorReply } from './evaluator.ts'
 import { evaluationBlocks } from './evidence.ts'
 import { EvaluationMergeConflict } from './merged.ts'
-import { codeDiff, isDoc } from './lanes.ts'
+import { codeDiff, isDoc, parseNumstat } from './lanes.ts'
 import { evaluationModel, modelJudge } from './judge.ts'
+import { parseSettings } from '../hooks/settings.mjs'
 
 const metadata = '.bruma-evaluation.json'
 const verify = reason => ({ state: 'verify', reason })
@@ -42,7 +43,7 @@ async function original(ctx, tree, ref) {
   const pr = await remote.pull()
   const paths = (await run(['ls-tree', '-r', '--name-only', '-z', tree.merged])).split('\0').filter(Boolean)
   const diff = await run(['diff', '--no-ext-diff', '--no-textconv', task.base, tree.merged, '--', '.', ':(exclude).bruma'])
-  const samples = [...examples, ...(project.config.cd?.review ? [project.config.cd.review] : [])]
+  const samples = [...examples]
   const input = { goal: [pr.title, pr.body].filter(Boolean).join('\n'), description: project.config.description,
     diff: codeDiff(diff, path => isDoc(project.config.lanes, path)), paths, dir, pr: task.number,
     examples: await Promise.all(samples.map(async path => `${path}\n${(await run(['show', `${task.base}:${path}`])).slice(0, 12000)}`)) }
@@ -108,6 +109,9 @@ async function runCI(ctx) {
   let checked = checkPassed(task, evidence.statuses)
   try {
     return await withSnapshot(ctx, async tree => {
+      const pr = await ctx.remote.pull()
+      const changes = parseNumstat(await tree.run(['diff', '--numstat', '--no-renames', '-z', task.base, tree.merged]))
+      const route = deliveryLane(project.config.lanes, changes, ctx.confirmPaths, pr.labels)
       // 已有原件先核实争议和人工停点。即使换头，也不启动被暂停的检查。
       const ref = settings && await refAt(ctx)
       let saved, past
@@ -117,12 +121,20 @@ async function runCI(ctx) {
         if (past.pending) return past.pending
         if (past.disputed.length) return io.disputed(ref, past.disputed)
         evidence.original = saved
-        if (past.done) return past.done
+        if (past.done && route.lane === 'full') return past.done
+      }
+      if (route.lane === 'docs') {
+        if (!lanePassed(task, evidence.statuses, 'docs')) await io.lane('docs')
+        return { state: 'success', reason: '仅文档，免评估' }
       }
       if (!checked) {
         await boxRun(ctx, tree, tree.merged, check)
         await io.check()
         checked = true
+      }
+      if (route.lane === 'direct') {
+        if (!lanePassed(task, evidence.statuses, 'direct')) await io.lane('direct')
+        return { state: 'success', reason: '小改动，普通检查通过，免评估' }
       }
       if (!settings) {
         await io.insufficient('未配置 ci.evaluate')
@@ -155,6 +167,7 @@ async function runCI(ctx) {
 
 class ModelMissing extends Error {}
 export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
+  const confirmPaths = parseSettings(settings).confirmPaths
   const judge = async input => {
     if (!settings.evaluate?.length) throw new ModelMissing()
     let config
@@ -162,12 +175,10 @@ export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
     return modelJudge(config)(input)
   }
   const ship = context => {
-    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), judge, ...overrides, ...context }
+    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), confirmPaths, judge, ...overrides, ...context }
     const step = run => controls => {
       const input = { ...ctx, ...controls }
       input.gate = delivery?.gate(input)
-      if (run === runCI && ctx.evidence.handed) return input.gate('审查超限', undefined, 'review', ctx.evidence.handed)
-        .then(pending => pending ?? run(input))
       return run(input)
     }
     return shipPlan(ctx.task.kind, ctx.project.config.ci, step(runCI), ctx.project.config.cd && delivery?.steps(ctx, step))

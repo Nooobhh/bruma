@@ -4,7 +4,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { gateOf, handoffDir, notePush } from '../../mac/hooks/handoff.mjs'
 import { localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
@@ -14,7 +15,15 @@ import { workerMode } from '../../mac/hooks/settings.mjs'
 import { callWorker as callWorkerIPC } from '../../mac/cli/worker-ipc.mjs'
 import { standalone } from '../../mac/executor/standalone.mjs'
 
-const root = new URL('../..', import.meta.url).pathname
+const root = fileURLToPath(new URL('../..', import.meta.url))
+function resolveNodeModules(from) {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules')
+    if (existsSync(join(candidate, 'yaml'))) return candidate
+    if (dirname(dir) === dir) throw new Error(`找不到含 yaml 的 node_modules（起自 ${from}）`)
+  }
+}
+const nodeModules = resolveNodeModules(root)
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n')
 async function until(check) {
@@ -29,7 +38,7 @@ function setup(t) {
   const calls = join(home, 'calls'), preload = join(home, 'trap.cjs')
   mkdirSync(share, { recursive: true }); mkdirSync(bin)
   for (const dir of ['bin', 'mac', 'shared', 'server', 'package.json']) cpSync(join(root, dir), join(release, dir), { recursive: true })
-  symlinkSync(join(root, 'node_modules'), join(release, 'node_modules'))
+  symlinkSync(nodeModules, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v1')
   // 不只断网：任何地址的 fetch、底层连接、意外启动的命令都留下记录。
   writeFileSync(preload, `const fail = what => { require('node:fs').appendFileSync(process.env.CALLS, what + '\\n'); throw Error(what) }
@@ -136,7 +145,7 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   const result = await installing.done
   assert.equal(result.code, 0, result.errors)
   for (const name of ['listen', 'claim', 'init', 'resume']) assert.match(run([cli, name]).stderr, /本机独立模式不支持/)
-  assert.match(run([cli, 'dispute']).stderr, /本机独立模式不支持 bruma dispute/)
+  assert.match(run([cli, 'dispute']).stderr, /dispute 还需要：owner\/repo#PR/)
   assert.deepEqual(JSON.parse(run([cli, 'pending', '--json']).stdout).pending, [])
   assert.equal((await child.done).code, 0)
   assert.equal(existsSync(health), false); assert.equal(status().online, false)
@@ -540,7 +549,7 @@ test('项目身份：worktree 首登只写主仓库，非 main、注销和原样
   const { projects: [item], problems } = list()
   assert.deepEqual(problems, [])
   assert.deepEqual([item.repo, item.defaultBranch, item.registered, item.ci, item.cd, item.runnable], ['example/demo', 'trunk', true, false, false, false])
-  const source = '# 保留注释\ndescription: 示例\nci: { stages: { test: pass } }\ncd: { check: test }\n'
+  const source = '# 保留注释\ndescription: 示例\nci: { stages: { test: pass, eval: pass }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\ncd: { merge: squash }\n'
   writeFileSync(file, source)
   ok('project', 'register', dir, '--description', '不覆盖')
   ok('project', 'unregister', sub)
@@ -642,7 +651,7 @@ test('项目迁移：当前目录、旧配置损坏和空内容都不静默覆�
   assert.ok(!existsSync(active)); assert.ok(!existsSync(join(cwd, '.bruma/boxci.yml.bak')))
   writeFileSync(old, 'stages: { test: pass }')
   ok(...migrate)
-  assert.match(run('list').stdout, /已登记.*CI 已配置.*CD 无/)
+  assert.match(run('list').stdout, /已登记.*CI 已配置，暂停.*CD 无/)
   assert.equal(run('unregister', '--dry').status, 2)
   assert.equal(run('unregister').status, 0)
   assert.equal(run('register').status, 0)
@@ -680,8 +689,12 @@ test('项目迁移：先核验、先备份，取消跟踪必须显式选择且�
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), '.bruma/delivery.yml')
   assert.equal(git(dir, 'ls-files'), '.boxci.yml')
   const text = readFileSync(file, 'utf8')
-  assert.match(text, /ci:/); assert.match(text, /cd:/)
-  assert.equal(list().projects.find(project => project.path === dir).ci, true)
+  assert.match(text, /ci:/); assert.match(text, /cd:/); assert.match(text, /integration: none/)
+  const migrated = list().projects.find(project => project.path === dir)
+  assert.equal(migrated.registered, true)
+  assert.equal(migrated.configuredCI, true)
+  assert.equal(migrated.configuredCD, true)
+  assert.equal(migrated.ci, false)
   fail(/已存在，不覆盖/, ...migrate); assert.equal(readFileSync(file, 'utf8'), text)
   quiet()
 })
@@ -690,7 +703,7 @@ test('项目迁移：已跟踪的 project.yml 只备份和取消跟踪，不重�
   const { repo, git, ok, fail, list, quiet } = projects(t)
   const dir = repo('demo'), folder = join(dir, '.bruma'), file = join(folder, 'project.yml')
   mkdirSync(folder)
-  const before = 'description: demo\nstages: { check: pass }\ndelivery: { check: check }\n'
+  const before = 'description: demo\nstages: { check: pass, eval: pass }\ndelivery: { check: check, evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n'
   writeFileSync(file, before); git(dir, 'add', '-f', '.bruma'); git(dir, 'commit', '-qm', 'initial')
   writeFileSync(join(folder, 'other'), '保留'); git(dir, 'add', '-f', '.bruma/other')
   const args = ['project', 'migrate', dir, '--untrack']
@@ -733,26 +746,37 @@ test('项目登记向导保留 CI/CD 配置并按所选能力启停', () => {
   assert.equal(localConfig(cdOnly).cd.publish, './deploy.sh')
 })
 
-test('登记并导入现有 .boxci.yml，允许深层仓库加入 Worker 发现', t => {
-  const { home, repo, ok, list, quiet } = projects(t)
+test('登记并导入现有 .boxci.yml：缺评估拒启 CI，深层仓库仅登记与补评估后加入 Worker 发现', t => {
+  const { home, repo, ok, fail, list, quiet } = projects(t)
   const outside = realpathSync(repo('../external/deep/repo'))
   writeFileSync(join(outside, '.boxci.yml'), 'stages: { test: node --test }\n')
-  const result = ok('project', 'register', outside, '--description', '深层项目', '--integration', 'ci')
-  assert.equal(result.registered, true)
-  assert.deepEqual(localConfig(readFileSync(join(outside, '.bruma/project.yml'), 'utf8')).ci.stages, { test: ['node --test'] })
-  assert.equal(list().projects.find(project => project.path === outside).ci, true)
+  fail(/接入 CI 需要配置评估阶段/, 'project', 'register', outside, '--description', '深层项目', '--integration', 'ci')
+  assert.equal(existsSync(join(outside, '.bruma/project.yml')), false)
+  const none = ok('project', 'register', outside, '--description', '深层项目', '--integration', 'none')
+  assert.equal(none.registered, true)
   assert.equal(readFileSync(projectPathFile(join(home, '.local/share/bruma/executor.json'), outside), 'utf8'), outside)
+  writeFileSync(join(outside, '.bruma/project.yml'), 'description: 深层项目\nci: { stages: { test: node --test, eval: node --test }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  const result = ok('project', 'register', outside, '--integration', 'ci')
+  assert.equal(result.registered, true); assert.equal(result.ci, true)
+  assert.deepEqual(localConfig(readFileSync(join(outside, '.bruma/project.yml'), 'utf8')).ci.stages, { test: ['node --test'], eval: ['node --test'] })
+  assert.equal(list().projects.find(project => project.path === outside).ci, true)
   quiet()
 })
 
-test('完整接入沿用 CI/CD 配置并要求 CI 评估', t => {
-  const { repo, ok, fail, list, quiet } = projects(t)
+test('仅 CI 与完整接入均要求 CI 评估，且无 GitHub origin 拒绝启用 CI/CD', t => {
+  const { repo, git, ok, fail, list, quiet } = projects(t)
   const missingEvaluation = repo('missing-evaluation')
   mkdirSync(join(missingEvaluation, '.bruma'), { recursive: true })
   writeFileSync(join(missingEvaluation, '.bruma/delivery.yml'), 'publish: ./deploy.sh\n')
   writeFileSync(join(missingEvaluation, '.boxci.yml'), 'stages: { test: npm test }\n')
-  fail(/CI 和 CD 同时接入需要配置 CI 评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--integration', 'full')
+  fail(/接入 CI 需要配置评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--integration', 'ci')
+  fail(/接入 CI 需要配置评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--integration', 'full')
   assert.equal(existsSync(join(missingEvaluation, '.bruma/project.yml')), false)
+
+  const localOnly = repo('local-only')
+  git(localOnly, 'remote', 'remove', 'origin')
+  assert.equal(ok('project', 'register', localOnly, '--description', '纯本地', '--integration', 'none').registered, true)
+  fail(/未配置 GitHub origin/, 'project', 'register', localOnly, '--integration', 'cd', '--publish', './deploy.sh')
 
   const complete = repo('complete')
   mkdirSync(join(complete, '.bruma'), { recursive: true })
@@ -774,11 +798,11 @@ test('项目配置：独立 CI/CD、旧格式及逐项混用；旧模式不接�
   assert.deepEqual(parse(ci + 'delivery: { check: test }').cd.check, ['test'])
   assert.deepEqual(parse('stages: { test: pass }\ncd: { check: test }').cd.check, ['test'])
   assert.throws(() => parseProjectFile(`description: test\n${ci}`), /不认识/)
-  for (const invalid of [ci + 'stages: {}', 'delivery: {}\ncd: {}', 'ci: { stages: { x: [] } }', 'ci: { stages: { x: pass }, local: y }',
+  for (const invalid of [ci + 'stages: {}', 'delivery: {}\ncd: {}', 'cd: { review: .bruma/review.md }', 'ci: { stages: { x: [] } }', 'ci: { stages: { x: pass }, local: y }',
     'cd: { merge: bad }', 'cd: { check: missing }', 'cd: { evaluate: { stage: missing, dir: tests, junit: report } }', 'stages: { x: " " }']) assert.throws(() => parse(invalid), invalid)
 })
 
-function fakeDiscovery(home) {
+function fakeDiscovery(home, defaultStatuses = '[]') {
   const base = 'a'.repeat(40), head = 'b'.repeat(40), repo = 'example/demo'
   const script = join(home, 'bin/read-github')
   const pr = { number: 101, draft: false, state: 'open', head: { ref: 'topic', sha: head, repo: { full_name: repo } }, base: { ref: 'trunk', sha: base } }
@@ -794,7 +818,7 @@ function fakeDiscovery(home) {
       */pulls/101) printf '%s' '${JSON.stringify(pr)}' ;;
       */pulls*page=1) printf '%s' '${JSON.stringify(Array(100).fill({ ...pr, draft: true }))}' ;;
       */pulls*page=2) printf '%s' '[${JSON.stringify(pr)}]' ;;
-      */commits/${head}/statuses*) if test -f "$HOME/fail"; then printf '%s' '[{"context":"bruma/confirm","state":"pending"}]'; else printf '[]'; fi ;;
+      */commits/${head}/statuses*) if test -f "$HOME/fail"; then printf '%s' '[{"context":"bruma/confirm","state":"pending"}]'; else printf '%s' '${defaultStatuses}'; fi ;;
       */commits/${base}) printf '%s' '{"sha":"${base}","files":[{"filename":"src/app"}]}' ;;
       */commits/${base}/statuses*) printf '%s' '[{"context":"bruma/publish","state":"success"}]' ;;
       */commits/${base}/pulls*) printf '[]' ;;
@@ -810,7 +834,7 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   const ship = join(release, 'mac/cli/ship.ts')
   writeFileSync(ship, readFileSync(ship, 'utf8').replace('Promise<Shipped> {', `Promise<Shipped> { throw Error('不应调用旧 ship');`))
   ok('project', 'register', dir, '--description', 'demo')
-  fakeDiscovery(home)
+  fakeDiscovery(home, '[{"context":"bruma/merge","state":"failure"}]')
   const args = [entry, '--settings', settings], scanned = check => until(() => existsSync(health) && check(read(health)))
   const has = state => scanned(h => h.tasks?.some(task => task.number === 101 && task.state === state))
   const count = () => readFileSync(routes, 'utf8').split('\n').filter(s => s.includes('/pulls?') && s.endsWith('&page=2')).length
@@ -818,15 +842,15 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   await scanned(h => h.scan.status === 'ready')
   assert.ok(!existsSync(routes))
   ok('worker', 'cicd', 'off'); fail(/总开关关闭/, 'ship')
-  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { x: never-run } }\n')
+  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
   await scanned(h => !h.cicd.enabled)
   assert.ok(!existsSync(routes))
-  ok('worker', 'cicd', 'on'); await has('paused')
+  ok('worker', 'cicd', 'on'); await has('failed')
   const manual = ok('ship', 'example/demo#101')
   assert.equal(manual.task.key, read(health).tasks.find(task => task.number === 101).key)
   fail(/未配置发布/, 'ship', 'publish', '--directory', dir)
   assert.equal(git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD'), 'refs/remotes/origin/trunk')
-  assert.match(run([cli, 'worker', 'cicd', 'status']).stdout, /example\/demo#101.*paused/)
+  assert.match(run([cli, 'worker', 'cicd', 'status']).stdout, /example\/demo#101.*failed/)
   assert.equal(ok('project', 'list').health.branches['example/demo'].branch, 'trunk')
   ok('worker', 'cicd', 'off'); await scanned(h => !h.cicd.enabled)
   const first = count()
@@ -834,7 +858,7 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   ok('worker', 'cicd', 'on'); await has('manual'); assert.ok(count() > first)
   ok('project', 'unregister', dir); await has('cancelled')
   const second = count(); rmSync(join(home, 'fail'))
-  ok('project', 'register', dir); await has('paused'); assert.ok(count() > second)
+  ok('project', 'register', dir); await has('failed'); assert.ok(count() > second)
   child.kill('SIGTERM'); await child.done
   const third = count(); writeFileSync(join(home, 'fail'), '')
   const restart = start(args); await has('manual'); assert.ok(count() > third)
@@ -845,7 +869,7 @@ test('常驻 ship 注入：真实登记准入、手动和自动同一把锁，�
   const { home, release, settings, health, repo, git, ok, start, quiet } = projects(t)
   const dir = repo('demo')
   ok('project', 'register', dir, '--description', 'demo')
-  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run } }\n')
+  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
   save(settings, { ...read(settings), scanMs: 90000 })
   fakeDiscovery(home)
   const entry = join(release, 'inject.mjs')
@@ -880,7 +904,7 @@ test('项目常驻发现与列表一致：关闭、损坏和修复不影响发�
   const { repo, ok, fail, list, home, release, entry, share, settings, health, start, quiet } = projects(t)
   const dir = repo('demo'), file = join(dir, '.bruma/project.yml'), control = join(share, 'worker.json')
   const before = read(settings)
-  fakeDiscovery(home)
+  fakeDiscovery(home, '[{"context":"bruma/merge","state":"failure"}]')
   writeFileSync(join(release, 'mac/executor/delivery.ts'), `throw Error('不应加载旧交付')`)
   const toggle = arg => ok('worker', 'cicd', arg).cicd
   assert.equal(toggle('status').enabled, true)
@@ -898,11 +922,11 @@ test('项目常驻发现与列表一致：关闭、损坏和修复不影响发�
   fail(/损坏/, 'worker', 'cicd', 'on'); assert.equal(readFileSync(control, 'utf8'), '{')
   await scanned(h => h.cicd.error && !h.cicd.runnable)
   save(control, { enabled: false })
-  writeFileSync(file, 'description: demo\nci: { stages: { x: never-run } }\ncd: { publish: never-run }\n')
+  writeFileSync(file, 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\ncd: { publish: never-run }\n')
   assert.deepEqual(toggle('on'), { enabled: true, runnable: true, cdRunnable: true, reason: '按项目配置运行 CI/CD' })
-  await scanned(h => h.scan.status === 'ready' && h.scan.registered === 1 && h.cicd.enabled && h.cicd.runnable && h.cicd.cdRunnable && h.tasks.some(task => task.number === 101 && task.state === 'paused'))
+  await scanned(h => h.scan.status === 'ready' && h.scan.registered === 1 && h.cicd.enabled && h.cicd.runnable && h.cicd.cdRunnable && h.tasks.some(task => task.number === 101 && task.state === 'failed'))
   const result = list()
-  assert.equal(result.projects[0].runnable, false); assert.equal(result.health.online, true)
+  assert.equal(result.projects[0].runnable, true); assert.equal(result.health.online, true)
   ok('project', 'unregister', dir)
   await scanned(h => h.scan.registered === 0)
   assert.deepEqual(read(settings), before)
@@ -936,14 +960,19 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
   const command = 'git push origin HEAD:trunk'
   mkdirSync(join(work, '.bruma')); save(join(work, '.bruma/project.yml'), { description: 'fake', cd: { merge: 'merge' } })
   guard(work, command, 0)
-  const ci = { stages: { test: ['never'] } }, cd = { merge: 'merge' }
-  save(file, { description: 'demo', ci }); guard(work, 'gh pr create', 0); guard(work, 'npm test', 2)
+  const ci = { stages: { test: ['never'], eval: ['never'] }, check: ['test'], evaluate: { stage: 'eval', dir: '.bruma/tests', junit: 'eval.xml' } }, cd = { merge: 'merge' }
+  save(file, { description: 'demo', ci }); guard(work, 'gh pr create', 0); guard(work, 'gh pr merge 1', 2); guard(work, command, 2); guard(work, 'npm test', 2)
   save(file, { description: 'demo', ci, cd }); rmSync(join(work, '.bruma/project.yml'))
   for (const cwd of [dir, work]) {
-    guard(cwd, command, 2); guard(cwd, 'gh pr create --draft', 2); guard(cwd, 'gh pr merge 1', 2)
+    guard(cwd, command, 2); guard(cwd, 'gh pr create --draft', 0); guard(cwd, 'gh pr merge 1', 2)
     guard(cwd, 'gh pr create -R other/app', 0); guard(cwd, 'gh pr merge 1 -R other/app', 0)
   }
-  guard(home, 'gh pr merge 1 -R EXAMPLE/DEMO', 2); guard(home, 'gh pr create --repo=example/demo', 2)
+  guard(home, 'gh pr merge 1 -R EXAMPLE/DEMO', 2); guard(home, 'gh pr create --repo=example/demo', 0)
+  const localRepo = repo('pure-local')
+  git(localRepo, 'remote', 'remove', 'origin')
+  ok('project', 'register', localRepo, '--description', '纯本地')
+  guard(localRepo, 'git commit -m "本地提交"', 0)
+  guard(localRepo, 'git push origin HEAD:trunk', 0)
   ok('worker', 'cicd', 'off'); guard(work, command, 0); guard(work, 'gh pr merge 1', 0)
   guard(work, 'npm test', 2); guard(work, 'git commit -m bad', 2); guard(work, 'git worktree add ../../bad', 2)
   assert.match(run([cli, 'ship'], {}, {}, work).stderr, /总开关关闭/)
@@ -1027,7 +1056,7 @@ test('常驻生产入口：真实合并和本机 BoxCI，模型无工具，只�
   const head = git(dir, 'rev-parse', 'HEAD')
   git(dir, 'push', '-q', origin, 'trunk', 'topic', 'topic:refs/pull/1/head')
   ok('project', 'register', dir, '--description', 'demo')
-  save(join(dir, '.bruma/project.yml'), { description: 'demo', ci: { local: ['test', 'eval'], stages: {
+  save(join(dir, '.bruma/project.yml'), { description: 'demo', lanes: { critical: ['value.mjs'] }, ci: { local: ['test', 'eval'], stages: {
     test: ['test -z "$MODEL_TOKEN" && test ! -e .bruma/project.yml'], eval: ['node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"'],
   }, evaluate: { dir: '.bruma/tests', stage: 'eval', junit: 'eval.xml' } } })
   const pr = { number: 1, title: '取值', body: '应为 2', state: 'open', head: { ref: 'topic', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
@@ -1082,4 +1111,183 @@ test('常驻生产入口：真实合并和本机 BoxCI，模型无工具，只�
   assert.ok(git(dir, 'ls-remote', origin, 'refs/bruma/eval/1'))
   assert.equal(list().projects[0].runnable, true)
   child.kill('SIGTERM'); await child.done; quiet()
+})
+
+test('即时 bruma ship：无需等待定时扫描先建单，支持大小写仓库名并拦截仅登记项目', { timeout: 20000 }, async t => {
+  const { home, repo, entry, settings, health, start, ok, fail, quiet } = projects(t)
+  const dir = repo('demo')
+  const base = 'a'.repeat(40), head = 'b'.repeat(40)
+  const pr = { number: 202, draft: false, state: 'open', head: { ref: 'feat/instant', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
+  writeFileSync(join(home, 'bin/read-github'), `#!/bin/sh
+    if test "$4" = graphql; then printf '%s' '{}'; exit 0; fi
+    case "$4" in
+      repos/example/demo) printf '%s' '{"full_name":"example/demo","default_branch":"trunk"}' ;;
+      */branches/trunk) printf '%s' '{"commit":{"sha":"${base}"}}' ;;
+      */pulls/202) printf '%s' '${JSON.stringify(pr)}' ;;
+      */pulls*) printf '[]' ;;
+      */commits/${head}/statuses*) printf '%s' '[{"context":"bruma/merge","state":"failure"}]' ;;
+      */commits/${base}) printf '%s' '{"sha":"${base}","files":[{"filename":"src/app"}]}' ;;
+      */commits/${base}/statuses*) printf '%s' '[{"context":"bruma/publish","state":"success"}]' ;;
+      */commits/${base}/pulls*) printf '[]' ;;
+      *) printf '%s' "$4" >> "$CALLS"; exit 1 ;;
+    esac`, { mode: 0o755 })
+  save(settings, { ...read(settings), scanMs: 90000 })
+  ok('project', 'register', dir, '--description', 'demo')
+  const child = start([entry, '--settings', settings])
+  await until(() => existsSync(health) && read(health).scan.status === 'ready')
+  // 仅登记（未启 CI/CD）时拒绝 ship
+  fail(/仅登记，未启用 CI\/CD/, 'ship', 'Example/Demo#202')
+  // 启用有效 CI 后，即便列表扫描返回 []（尚未发现 PR #202），ship 仍可立即交接。
+  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  await until(() => read(health).scan.registered === 1 && !read(health).tasks?.some(task => task.number === 202))
+  const shipped = ok('ship', 'Example/Demo#202')
+  assert.equal(shipped.task.repo, 'example/demo')
+  assert.equal(shipped.task.number, 202)
+  assert.equal(shipped.task.state, 'failed')
+  child.kill('SIGTERM'); await child.done; quiet()
+})
+
+test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估争议与高风险本机落盘裁决跨重启 → Worker 合并', { timeout: 35000 }, async t => {
+  const { repo, git, ok, fail, home, share, cli, entry, health, settings, start, run, quiet } = projects(t)
+  const dir = repo('demo'), origin = join(home, 'origin.git')
+  save(settings, { ...read(settings), scanMs: 90000, confirmPaths: ['value.mjs'], evaluate: [{ env: 'MODEL_TOKEN', model: 'fake' }] })
+  mkdirSync(join(home, '.config/bruma'), { recursive: true })
+  writeFileSync(join(home, '.config/bruma/jev.env'), 'JEV_BASE_URL=https://model.invalid\nMODEL_TOKEN=dummy\n')
+  const bin = join(home, '.local/bin'); mkdirSync(bin, { recursive: true })
+  symlinkSync(process.execPath, join(bin, 'node'))
+  writeFileSync(join(bin, 'instabox'), '#!/bin/sh\necho unexpected >> "$HOME/calls"; exit 1', { mode: 0o755 })
+  git(dir, 'init', '--bare', '-q', origin)
+  writeFileSync(join(dir, 'value.mjs'), 'export const value = 1\n')
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'chore: initial')
+  const base = git(dir, 'rev-parse', 'HEAD')
+  git(dir, 'switch', '-qc', 'feat/e2e')
+  writeFileSync(join(dir, 'value.mjs'), 'export const value = 2\n')
+  git(dir, 'commit', '-qam', 'feat: bump value')
+  const head = git(dir, 'rev-parse', 'HEAD')
+  git(dir, 'push', '-q', origin, 'trunk', 'feat/e2e', 'feat/e2e:refs/pull/1/head')
+  git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+  ok('project', 'register', dir, '--description', 'demo')
+  save(join(dir, '.bruma/project.yml'), {
+    description: 'demo',
+    lanes: { critical: ['value.mjs'] },
+    ci: {
+      local: ['test', 'eval'],
+      stages: {
+        test: ['test -z "$MODEL_TOKEN" && test ! -e .bruma/project.yml'],
+        eval: ['node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"'],
+      },
+      evaluate: { dir: '.bruma/tests', stage: 'eval', junit: 'eval.xml' },
+    },
+    cd: { merge: 'squash' },
+  })
+  // 安装 Hook，验证放行开 PR、拦截合并和直推
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  ok('hooks', 'install')
+  rmSync(join(home, 'calls'), { force: true })
+  const guard = (command, code) => {
+    const res = run([join(share, 'guard.mjs')], { tool_name: 'Bash', tool_input: { command }, cwd: dir })
+    assert.equal(res.status, code, `${command}: ${res.stderr}`)
+  }
+  guard('gh pr create --fill', 0)
+  guard('gh pr merge 1', 2)
+  guard('git push origin HEAD:trunk', 2)
+
+  // 用本机 JSON 文件模拟跨进程共享的 GitHub 状态、评论与合并结果
+  const ghState = join(home, 'gh-state.json')
+  save(ghState, { statuses: [], comments: [], merged: false, merges: 0 })
+  const pr = { number: 1, title: 'feat: bump value', body: '应为 2', state: 'open', labels: [], head: { ref: 'feat/e2e', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
+  appendFileSync(join(home, 'trap.cjs'), `
+    const fs = require('node:fs'), root = process.env.HOME, stateFile = ${JSON.stringify(ghState)}
+    const previous = cp.execFile
+    const loadState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    const saveState = s => fs.writeFileSync(stateFile, JSON.stringify(s))
+    cp.execFile = (cmd, args, ...rest) => {
+      if (cmd === 'git' && args.some(x => ['fetch','ls-remote','push'].includes(x))) {
+        if (args.includes('push') && !args.at(-1).endsWith(':refs/bruma/eval/1')) fail('push')
+        args = args.map(x => x === 'origin' ? root + '/origin.git' : x)
+      }
+      if (cmd !== 'gh') return previous(cmd, args, ...rest)
+      const send = value => rest.at(-1)(null, JSON.stringify(value), '')
+      if (args[3] === 'graphql') return send({})
+      const route = args[3].split('?')[0].slice('repos/example/demo'.length)
+      const st = loadState()
+      const currentPr = { ...${JSON.stringify(pr)}, state: st.merged ? 'closed' : 'open', merged: st.merged }
+      if (args[5] === 'POST') {
+        const fields = Object.fromEntries(args.slice(6).filter((_, i) => i % 2).map(f => [f.split('=')[0], f.slice(f.indexOf('=') + 1)]))
+        if (route === '/issues/1/comments') { st.comments.push(fields); saveState(st); return send({}) }
+        if (route === '/statuses/${head}') { st.statuses.unshift(fields); saveState(st); return send({}) }
+        fail('write ' + route)
+      }
+      if (args[5] === 'PUT' && route === '/pulls/1/merge') {
+        st.merged = true; st.merges++; saveState(st)
+        return send({ merged: true, sha: '${'d'.repeat(40)}' })
+      }
+      const result = ({
+        '': { full_name: 'example/demo', default_branch: 'trunk' },
+        '/branches/trunk': { commit: { sha: '${base}' } },
+        '/pulls': [],
+        '/pulls/1': currentPr,
+        '/commits/${head}/statuses': st.statuses,
+        '/issues/1/comments': st.comments,
+        '/commits/${base}': { sha: '${base}', files: [{ filename: 'value.mjs' }] },
+        '/commits/${base}/statuses': [{ context: 'bruma/publish', state: 'success' }],
+        '/commits/${base}/pulls': [],
+      })[route]
+      if (!result) fail('read ' + route)
+      return send(result)
+    }
+    cp.execFile[require('node:util').promisify.custom] = previous[require('node:util').promisify.custom]
+    require('node:module').syncBuiltinESMExports()
+    global.fetch = async (url) => {
+      if (url !== 'https://model.invalid/v1/chat/completions') fail('fetch ' + url)
+      return { ok: true, json: async () => ({ choices: [{ message: { content: ${JSON.stringify(JSON.stringify({ files: [ciFile], cases: [ciItem], gaps: [] }))} } }] }) }
+    }`)
+
+  // 1. 启动 Worker（列表扫描返回 []），用 bruma ship 即时交接 PR #1 -> 评估通过，停在高风险路径确认
+  const firstWorker = start([entry, '--settings', settings])
+  await until(() => existsSync(health) && read(health).scan.status === 'ready')
+  const shipped = ok('ship', 'example/demo#1')
+  assert.equal(shipped.task.state, 'manual')
+  assert.match(shipped.task.reason, /value\.mjs/)
+  assert.equal(read(ghState).merges, 0)
+
+  // 2. 通过本机 bruma dispute 提交争议（零中台请求）-> 立即停在争议待裁决
+  const disputed = ok('dispute', 'example/demo#1', '--head', head, '--eval-ref', 'refs/bruma/eval/1',
+    '--test-id', `${ciFile.path}::value`, '--kind', 'acceptance', '--scenario', '取值', '--expect', '应为 2',
+    '--failure', 'mismatch', '--evidence', '本机复核有效')
+  assert.equal(disputed.task.state, 'manual')
+  assert.match(disputed.task.reason, /争议/)
+  const disputeId = disputed.task.decision.id
+  assert.ok(disputeId)
+  const pendingBefore = ok('pending')
+  assert.equal(pendingBefore.pending.length, 1)
+  assert.equal(pendingBefore.pending[0].decision.id, disputeId)
+
+  // 3. 先拒绝争议 -> 保持 manual，不合并；再批准争议 -> 落盘并前进到高风险路径确认
+  const rejected = ok('approve', disputeId, '--reject')
+  assert.equal(rejected.task.state, 'manual')
+  assert.equal(read(ghState).merges, 0)
+  const approvedDispute = ok('approve', disputeId)
+  assert.equal(approvedDispute.task.state, 'manual')
+  assert.match(approvedDispute.task.reason, /value\.mjs/)
+  assert.equal(read(ghState).merges, 0)
+  const decisionsSaved = read(join(share, 'decisions.json'))
+  assert.equal(decisionsSaved.version, 1)
+  assert.equal(decisionsSaved.decisions.find(d => d.id === disputeId)?.choice, 'approve')
+
+  // 4. 重启 Worker：已批准的争议从 decisions.json 恢复，未批准的高风险路径仍停在 manual，绝不自动合并
+  firstWorker.kill('SIGTERM'); await firstWorker.done
+  const secondWorker = start([entry, '--settings', settings])
+  await until(() => existsSync(health) && read(health).scan.status === 'ready')
+  const afterRestart = ok('ship', 'example/demo#1')
+  assert.equal(afterRestart.task.state, 'manual')
+  assert.match(afterRestart.task.reason, /value\.mjs/)
+  assert.equal(read(ghState).merges, 0)
+
+  // 5. 按 owner/repo#PR 批准高风险路径 -> Worker 执行合并
+  const merged = ok('approve', 'example/demo#1')
+  assert.equal(merged.task.state, 'success', JSON.stringify(merged.task))
+  assert.equal(read(ghState).merges, 1)
+  secondWorker.kill('SIGTERM'); await secondWorker.done
+  quiet()
 })

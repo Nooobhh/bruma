@@ -11,7 +11,7 @@ import (
 func testSettingsInput() SettingsInput {
 	return SettingsInput{
 		Mode: "standalone", Worker: "worker-2", Host: "mac-2", WorkRoot: "/work-2", ProjectsRoot: "/projects-2",
-		Owners: []string{"Nooobhh"}, Exclude: []string{"private"}, Production: []string{"prod"},
+		Owners: []string{"example"}, Exclude: []string{"private"}, Production: []string{"prod"},
 		ModelBaseURL: "https://model.example",
 		Evaluate: []EvaluationModel{{Env: "MODEL_KEY", Model: "reviewer", Reasoning: true}}, EvaluationBox: "worker", ConfirmPaths: []string{"migrations/**"}, CICDEnabled: false,
 	}

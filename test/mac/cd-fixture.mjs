@@ -8,8 +8,8 @@ import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
 import { workerShip } from '../../mac/executor/cd-plan.mjs'
 import { fixture, file, item, digest } from './ci-fixture.mjs'
 
-export function delivery(t, { ci = false, cd = { merge: 'squash' }, confirmPaths = [] } = {}) {
-  const f = fixture(t), { task, project, root, g } = f
+export function delivery(t, { ci = false, cd = { merge: 'squash' }, confirmPaths = [], lanes = { critical: ['value.mjs'] } } = {}) {
+  const f = fixture(t, { lanes }), { task, project, root, g } = f
   const settings = { repo: root, confirmPaths }, path = join(root, 'executor.json')
   const config = JSON.parse(readFileSync(join(project.path, '.bruma/project.yml')))
   if (!ci) delete config.ci
@@ -20,7 +20,7 @@ export function delivery(t, { ci = false, cd = { merge: 'squash' }, confirmPaths
     Object.assign(project, { registered: true, cd: !!config.cd, ci: !!config.ci, revision: digest(text), config: localConfig(text) })
   }
   configure()
-  const pr = () => ({ number: 1, state: state.merged ? 'closed' : 'open', title: 'feat: add value', head: { ref: 'author', sha: task.head, repo: { full_name: task.repo } },
+  const pr = () => ({ number: 1, state: state.merged ? 'closed' : 'open', title: 'feat: add value', labels: state.labels ?? [], head: { ref: 'author', sha: task.head, repo: { full_name: task.repo } },
     base: { ref: task.branch, sha: task.base }, ...(state.merged && { merged_at: 'today', merge_commit_sha: state.merged, merged: true }) })
   const state = { merges: 0, checks: 0, models: 0, answer: { files: [file], cases: [item], gaps: [] }, now: Date.now() }
   const writes = [], comments = [], statuses = {}, commands = []
@@ -75,7 +75,7 @@ export function delivery(t, { ci = false, cd = { merge: 'squash' }, confirmPaths
     throw Error('未预期读取 ' + name)
   }
   const make = () => taskScheduler(path, settings, { request, admit: async () => project, ship: workerShip(settings, {
-    entry: f.entry, judge: async () => { state.models++; return JSON.stringify(state.answer) },
+    entry: f.entry, decisionsPath: join(root, 'decisions.json'), judge: async () => { state.models++; return JSON.stringify(state.answer) },
     box: (...args) => { state.checks++; return f.box(...args) }, now: () => state.now,
     git: async (cwd, args) => {
       const result = await ciGit(cwd, args)

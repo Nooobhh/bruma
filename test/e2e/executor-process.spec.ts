@@ -2,13 +2,21 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fixedJudge, parseHubConfig, type FixedAnswer } from '../../server/hub/config.ts'
 import { Hub } from '../../server/hub/hub.ts'
 import { startServer, type Running } from '../../server/hub/server.ts'
 
-const REPO = new URL('../..', import.meta.url).pathname
+const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
+const NODE_MODULES = (() => {
+  for (let dir = REPO; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules')
+    if (existsSync(join(candidate, 'yaml'))) return candidate
+    if (dirname(dir) === dir) throw new Error(`找不到含 yaml 的 node_modules（起自 ${REPO}）`)
+  }
+})()
 let running: Running | undefined
 const children: ChildProcess[] = []
 afterEach(async () => {
@@ -21,7 +29,7 @@ async function setup(idleCheckMs = 1_000) {
   const release = join(root, 'release'), home = join(root, 'home')
   for (const dir of ['mac', 'shared', 'bin']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
   cpSync(join(REPO, 'package.json'), join(release, 'package.json'))
-  symlinkSync(join(REPO, 'node_modules'), join(release, 'node_modules'))
+  symlinkSync(NODE_MODULES, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v1\n')
   for (const dir of [home, join(root, 'projects'), join(root, 'work')]) mkdirSync(dir, { recursive: true })
 

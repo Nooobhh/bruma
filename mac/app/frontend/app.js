@@ -23,11 +23,18 @@ function element(tag, className, text = '') {
 }
 
 function taskRow(task) {
-  const row = element(task.url ? 'button' : 'article', 'row task')
+  const canDecide = !panel && task.state === 'manual' && task.decision?.id
+  const row = element(task.url && !canDecide ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
   const copy = element('div', 'copy')
   const name = task.title || (task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7))
   const origin = task.repo || [task.project, task.kind].filter(Boolean).join(' · ')
-  copy.append(element('strong', '', name), element('p', '', origin))
+  const heading = canDecide && task.url ? element('button', 'task-link', name) : element('strong', '', name)
+  if (canDecide && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  copy.append(heading, element('p', '', origin))
+  if (canDecide) {
+    const detail = [task.decision.testId && '测试：' + task.decision.testId, task.decision.evidence].filter(Boolean).join(' · ')
+    if (detail) copy.append(element('p', 'decision-evidence', detail))
+  }
   row.title = [name, task.reason].filter(Boolean).join('\n')
   row.append(copy)
   if (!panel) row.append(element('p', 'reason', task.reason))
@@ -35,7 +42,27 @@ function taskRow(task) {
   if (attention.has(task.state)) badge.classList.add('warning')
   if (task.state === 'success') badge.classList.add('on')
   row.append(badge)
-  if (task.url) row.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  if (canDecide) {
+    const actions = element('div', 'decision-actions')
+    const decide = async choice => {
+      approve.disabled = reject.disabled = true
+      try {
+        await service('Decide', task.repo, task.key, task.decision.id, choice)
+        void refresh()
+      } catch (error) {
+        approve.disabled = reject.disabled = false
+        showError(error)
+      }
+    }
+    const approve = element('button', 'decision-approve', '批准')
+    const reject = element('button', 'decision-reject', '拒绝')
+    approve.addEventListener('click', () => void decide('approve'))
+    reject.addEventListener('click', () => void decide('reject'))
+    actions.append(approve, reject)
+    row.append(actions)
+  } else if (task.url) {
+    row.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  }
   return row
 }
 
@@ -77,7 +104,7 @@ function projectManagementRow(project) {
   const configuredCD = project.configuredCD ?? activeCD
   badges.append(element('span', activeCI ? 'badge on' : 'badge', configuredCI ? activeCI ? 'CI 已接入' : 'CI 已暂停' : 'CI 未配置'))
   badges.append(element('span', activeCD ? 'badge on' : 'badge', configuredCD ? activeCD ? 'CD 已接入' : 'CD 已暂停' : 'CD 未配置'))
-  const status = element('small', 'project-status', project.error || project.deliveryError || (project.deliveryEligible ? project.repo : '仅限本机登记'))
+  const status = element('small', 'project-status', project.error || project.deliveryError || (!project.repo ? '无 GitHub origin，仅限本机登记' : project.deliveryEligible ? project.repo : '非允许的 GitHub owner，仅限本机登记'))
   const actions = element('div', 'project-actions')
   const edit = element('button', 'project-register', project.registered ? '编辑接入' : '恢复登记')
   edit.disabled = !!project.error || !!project.deliveryError || changing || !canEdit
@@ -134,16 +161,17 @@ function updateRegisterForm() {
   byId('register-check').required = !byId('check-field').hidden
   byId('register-publish').required = !byId('publish-field').hidden
   byId('register-hint').textContent = [
-    !selectedProject.deliveryEligible && '没有符合设置的 GitHub origin，只能本机登记',
+    !selectedProject.repo && '当前是纯本地仓库，未配置 GitHub origin；可登记，但不能启用 PR 型 CI/CD',
+    selectedProject.repo && !selectedProject.deliveryEligible && 'origin 不在允许的 GitHub owner 列表内，只能本机登记',
     usesCI && hasBoxci && '将导入 .boxci.yml',
     usesCD && hasDelivery && '将导入 .bruma/delivery.yml',
     usesCI && hasCI && '保留检查阶段 ' + selectedProject.checkStages.join('、'),
     usesCI && selectedProject.configuredCI && !hasCI && '填写现有 CI 检查阶段名',
     usesCI && !hasCI && !hasBoxci && !selectedProject.configuredCI && '需要填写检查命令',
+    usesCI && '启用 CI 要求项目配置包含评估阶段（ci.evaluate）与本机评估模型',
     usesCD && hasCD && '将保留 CD 配置',
     usesCD && '允许自动合并；已配置发布命令时也会发布',
     integration === 'cd' && '仅接入 CD 将跳过 Bruma CI',
-    integration === 'full' && '自动合并还要求 CI 评估阶段与本机模型',
     (usesCI || usesCD) && !control?.enabled && '本机 CI/CD 总开关已关闭',
   ].filter(Boolean).join('。')
 }

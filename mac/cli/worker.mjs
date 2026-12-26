@@ -33,7 +33,7 @@ const create = (path, data) => writeFileSync(path, data, { flag: 'wx', mode: 0o6
 const integrationName = integration => integration === 'full' ? 'CI 和 CD' : integration === 'none' ? '仅登记' : integration.toUpperCase()
 function validateIntegration(config, integration) {
   if ((integration === 'full' || integration === 'ci') && !config.ci?.check.length) throw new Error('CI 配置没有有效的检查阶段')
-  if (integration === 'full' && !config.ci.evaluate) throw new Error('CI 和 CD 同时接入需要配置 CI 评估阶段')
+  if ((integration === 'full' || integration === 'ci') && !config.ci?.evaluate) throw new Error('接入 CI 需要配置评估阶段（ci.evaluate）')
   if ((integration === 'full' || integration === 'cd') && !config.cd) throw new Error('CD 配置为空')
 }
 // rename 会覆盖目标。先排他创建硬链接；中断留下双份时下次明确报冲突。
@@ -60,6 +60,8 @@ async function migrate(root, state, { description, untrack }) {
     text = composeProjectFile({ description, boxci, delivery }, true)
     const config = localConfig(text)
     if ((boxci !== undefined && !config.ci) || (delivery !== undefined && !config.cd)) throw new Error('旧配置为空，请先核对原件')
+    // 独立模式启用 CI 必须具备评估阶段；迁移缺少 ci.evaluate 的旧配置时先保留配置并设为仅登记，待补齐评估后启用。
+    if (config.ci && !config.ci.evaluate) text = composeLocalProjectFile({ description, integration: 'none', project: text })
   }
   const backups = new Map()
   for (const [path, data] of sources) {
@@ -113,8 +115,9 @@ export async function changeProject(settings, action, cwd, options = {}) {
   if (action === 'unregister' && state.file !== PROJECT_FILE) throw new Error('项目未登记')
   const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.integration ?? 'none'
   const eligible = await canRegister(root, settings)
-  if (action !== 'unregister' && !eligible && (action === 'migrate' || integration !== 'none')) {
-    throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
+  if (action !== 'unregister' && (action === 'migrate' || integration !== 'none')) {
+    if (!item.repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
+    if (!eligible) throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
   }
   if (action !== 'unregister' && item.deliveryError && integration !== 'none') throw new Error(item.deliveryError)
   const text = action === 'register' && registration(root, state, options)

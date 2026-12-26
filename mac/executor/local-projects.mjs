@@ -72,6 +72,7 @@ export function localConfig(text, where = PROJECT_FILE) {
   const configured = value => value != null && !(typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length)
   const checks = configured(ci) ? validateConfig(boxciPart(raw), `${where} 的 ci`) : undefined
   const delivery = configured(cd) ? deliveryOf(cd, `${where} 的 cd`) : undefined
+  if (delivery?.review) throw new Error(`${where} 的 review 字段已取消：独立 Worker 不再使用 Codex 审查，请改用 ci.evaluate`)
   if (checks) {
     for (const key of ['check', 'evaluate']) {
       if (ci[key] !== undefined && cd?.[key] !== undefined) throw new Error(`${where} 不能重复指定 ci 和 cd 的 ${key}`)
@@ -190,7 +191,10 @@ async function checked(item) {
   const result = await inspect(item.path)
   checkTracking(result)
   if (result.file) await checkIgnored(item.path)
+  if (result.file === PROJECT_FILE && (result.config.ci || result.config.cd) && !item.repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
   if (result.file === PROJECT_FILE && (result.config.ci || result.config.cd) && !item.deliveryEligible) throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
+  if (result.file === PROJECT_FILE && result.config.ci && !result.config.ci.check.length) throw new Error('接入 CI 需要有效的检查阶段（ci.check 或 test 阶段）')
+  if (result.file === PROJECT_FILE && result.config.ci && !result.config.ci.evaluate) throw new Error('接入 CI 需要配置评估阶段（ci.evaluate）')
   return result
 }
 
@@ -209,7 +213,8 @@ export function projectInfo(item, { file, config, revision }) {
   const registered = file === PROJECT_FILE
   return { ...item, revision, name: config?.name ?? item.name, description: config?.description, agent: config?.agent,
     state: registered ? 'registered' : file ? 'disabled' : 'unregistered', registered, disabled: file === disabled,
-    ci: registered && !item.deliveryError && !!item.deliveryEligible && !!config.ci, cd: registered && !item.deliveryError && !!item.deliveryEligible && !!config.cd, runnable: registered && !item.deliveryError && !!item.deliveryEligible && !!config.ci?.check.length,
+    ci: registered && !item.deliveryError && !!item.deliveryEligible && !!config.ci, cd: registered && !item.deliveryError && !!item.deliveryEligible && !!config.cd,
+    runnable: registered && !item.deliveryError && !!item.deliveryEligible && !!(config.ci?.check.length && config.ci?.evaluate),
     cdRunnable: registered && !item.deliveryError && !!item.deliveryEligible && !!config.cd && (!config.ci || !!(config.ci.check.length && config.ci.evaluate)),
     integration: config?.integration ?? 'none', configuredCI: !!config?.configuredCI, configuredCD: !!config?.configuredCD,
     checkStages: config?.configuredCheck ?? [], stages: config?.stages ?? [],

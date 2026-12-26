@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { APP_LABEL, infoPlist, launchAgent, stamp } from '../../mac/cli/app.mjs'
 
 test('LaunchAgent：登录就起，崩了拉起、自己退出（菜单里点退出）不拉起；路径里的特殊字符转义', () => {
@@ -38,7 +39,14 @@ test('源码指纹：文件内容变了、多了文件都会变，原样不变',
   assert.notEqual(stamp(dir), changed)
 })
 
-const REPO = new URL('../..', import.meta.url).pathname.replace(/\/$/, '')
+const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
+const NODE_MODULES = (() => {
+  for (let dir = REPO; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules')
+    if (existsSync(join(candidate, 'yaml'))) return candidate
+    if (dirname(dir) === dir) throw new Error(`找不到含 yaml 的 node_modules（起自 ${REPO}）`)
+  }
+})()
 const fake = (dir, name, body) => { writeFileSync(join(dir, name), `#!/bin/bash\necho "${name} $*" >> "$FAKE_LOG"\n${body}\n`); chmodSync(join(dir, name), 0o755) }
 function cli(release, args, env) {
   return new Promise(resolve => {
@@ -67,7 +75,7 @@ test('app install：算装好要见到这台执行方以这份代码的版本在
   // 发布目录用一份临时的副本：要写 VERSION
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'app-home-'))), release = join(home, 'release')
   for (const dir of ['bin', 'mac', 'server', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
-  cpSync(join(REPO, 'package.json'), join(release, 'package.json')); symlinkSync(join(REPO, 'node_modules'), join(release, 'node_modules'))
+  cpSync(join(REPO, 'package.json'), join(release, 'package.json')); symlinkSync(NODE_MODULES, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v2\n')
   const bin = join(home, 'fakebin'), log = join(home, 'calls.log'), pidFile = join(home, 'app.pid'), loaded = join(home, 'loaded'), hup = join(home, 'hup')
   const share = join(home, '.local', 'share', 'bruma'), app = join(home, 'Applications', 'Bruma.app')

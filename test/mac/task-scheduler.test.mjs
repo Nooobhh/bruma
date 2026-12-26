@@ -398,3 +398,68 @@ test('文档双亲合并的没单独发布成功标记不遮住第一父的代�
   const [unknown] = await drain(queue)
   assert.equal(unknown.merge, base); assert.equal(unknown.state, 'verify'); assert.deepEqual(writes, [code])
 })
+
+test('即时 shipPull：不依赖预先扫描，并发去重并与定时扫描共用同仓队列不死锁不重跑', testOptions, async t => {
+  const { make, project, source, state } = fixture(t)
+  state.pulls = [pr(9)]
+  const pullEntered = wait(), pullRelease = wait()
+  const runs = []
+  let pullReads = 0
+  const queue = make({
+    source: (p, validate) => {
+      const remote = source(p, validate)
+      return {
+        ...remote,
+        async pull(target, number) {
+          pullReads++
+          pullEntered.resolve()
+          await pullRelease.promise
+          return remote.pull(target, number)
+        },
+      }
+    },
+    ship: ({ task }) => [step('执行', async ({ write }) => write(() => { runs.push(task.number) }), 'ci')],
+  })
+  // 未扫描时并发调用两次 shipPull，并在读取 PR 期间穿插一次定时扫描。
+  const first = queue.shipPull(project, 9)
+  const second = queue.shipPull(project, 9)
+  assert.strictEqual(first, second)
+  await pullEntered.promise
+  const scanning = queue.scan([project])
+  pullRelease.resolve()
+  const [doneA, doneB] = await Promise.all([first.done, second.done, scanning])
+  while (!queue.idle()) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(doneA.state, 'success')
+  assert.equal(doneB.key, doneA.key)
+  assert.equal(pullReads, 1)
+  assert.deepEqual(runs, [9])
+  assert.equal(queue.status().branches[repo].branch, branch)
+})
+
+test('即时 shipPull 校验 PR 状态：关闭、草稿、fork、非默认分支、工单分支和过期 base 均拒绝', testOptions, async t => {
+  const { make, project, state } = fixture(t)
+  state.pulls = [
+    { ...pr(10), state: 'closed' },
+    { ...pr(11), draft: true },
+    pr(12, 'topic', 'fork/demo'),
+    { ...pr(13), base: { ref: 'other', sha: base } },
+    pr(14, 'bruma/deadbeef'),
+    { ...pr(15), base: { ref: branch, sha: sha(999) } },
+    { ...pr(16), draft: true, labels: [{ name: '打回待修' }] },
+  ]
+  const runs = []
+  const queue = make({ ship: ({ task }) => [step('执行', () => { runs.push(task.number) }, 'ci')] })
+  for (const [number, pattern] of [
+    [10, /已关闭或已合并/],
+    [11, /草稿/],
+    [12, /外部 fork/],
+    [13, /不是默认分支/],
+    [14, /中台工单分支/],
+    [15, /基准提交/],
+    [999, /已关闭或已合并|找不到/],
+  ]) {
+    await assert.rejects(() => queue.shipPull(project, number).done, pattern)
+  }
+  assert.equal((await queue.shipPull(project, 16).done).state, 'success')
+  assert.deepEqual(runs, [16])
+})

@@ -46,7 +46,7 @@ async function prepare() {
     const { standalone } = await load('mac/executor/standalone.mjs')
     const executor = standalone(values.settings, settings, version, instance, { shared: queues, modelEnv })
     queues ??= executor.shared
-    return { executor, version, idle: () => queues.active.size === 0 }
+    return { executor, version, idle: () => queues.active.size === 0 && (queues.lookups?.size ?? 0) === 0 }
   }
   const { Executor, sharedInFlight } = await load('mac/executor/mac.ts')
   // 审查意见的批评经模型网关调另一个模型；接入信息读不到就不批评，照旧交付。

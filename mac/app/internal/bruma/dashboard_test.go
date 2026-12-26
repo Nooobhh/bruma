@@ -151,3 +151,55 @@ func TestDashboardHiddenOrDisconnected(t *testing.T) {
 		t.Fatal("失联时不应更改调度")
 	}
 }
+
+func TestStandaloneDecideUsesWorker(t *testing.T) {
+	hub := &DashboardService{Settings: Settings{Mode: "hub"}}
+	if _, err := hub.Decide("example/demo", "k", "id-1", "approve"); err == nil || err.Error() != "中台模式不能在本机裁决任务" {
+		t.Fatalf("中台模式应拒绝本机裁决：%v", err)
+	}
+	generation := "22222222-2222-4222-8222-222222222222"
+	directory := filepath.Join("/tmp", "bruma-"+generation)
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	listener, err := net.Listen("unix", filepath.Join(directory, "worker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		var request map[string]any
+		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "decide" || request["id"] != "dec-1" || request["choice"] != "approve" {
+			return
+		}
+		_, _ = io.WriteString(connection, `{"ok":true,"task":{"key":"example/demo#1:h:b","repo":"example/demo","kind":"pr","number":1,"state":"success","reason":"已合并"}}`)
+	}()
+
+	settingsPath := write(t, `{"repo":"/repo","worker":"worker","host":"host","log":"/log","node":"/node","mode":"standalone"}`)
+	settings, err := Load(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := &Child{Name: "worker", Path: "/bin/sleep", Args: []string{"30"}, Log: &lockedBuffer{}}
+	go child.Run()
+	defer child.Stop(time.Second)
+	eventually(t, "执行方启动", child.Running)
+	beat := fmt.Sprintf(`{"worker":"worker","host":"host","repo":"/repo","pid":%d,"parent":%d,"instance":"one","generation":%q,"heartbeat":%d,"version":"v1","scan":{"status":"ready","registered":1},"cicd":{"reason":"按项目配置运行 CI/CD","runnable":true}}`, child.PID(), os.Getpid(), generation, time.Now().UnixMilli())
+	if err := os.WriteFile(filepath.Join(filepath.Dir(settingsPath), "worker-health.json"), []byte(beat), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := &DashboardService{SettingsPath: settingsPath, Settings: settings, Children: []*Child{child}, Visible: func(bool) bool { return true }}
+	if _, err := service.Decide("example/demo", "k", "dec-1", "invalid"); err == nil {
+		t.Fatal("无效裁决选项应报错")
+	}
+	task, err := service.Decide("example/demo", "example/demo#1:h:b", "dec-1", "approve")
+	if err != nil || task.State != "success" || task.Number != 1 {
+		t.Fatalf("本机裁决结果：%+v %v", task, err)
+	}
+}

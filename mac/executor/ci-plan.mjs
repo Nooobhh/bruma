@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { shipPlan } from '../cli/ship.ts'
-import { boxRun, CheckFailure, ciGit, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
+import { boxRun, CheckFailure, ciGit, EvalTestRunError, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
 import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { parseEvaluatorReply } from './evaluator.ts'
 import { evaluationBlocks } from './evidence.ts'
@@ -47,9 +47,28 @@ async function original(ctx, tree, ref) {
   const input = { goal: [pr.title, pr.body].filter(Boolean).join('\n'), description: project.config.description,
     diff: codeDiff(diff, path => isDoc(project.config.lanes, path)), paths, dir, pr: task.number,
     examples: await Promise.all(samples.map(async path => `${path}\n${(await run(['show', `${task.base}:${path}`])).slice(0, 12000)}`)) }
-  await guard()
-  const data = parseEvaluatorReply(await judge(input), dir, task.number)
-  if (!data.cases.length || data.files.length !== data.cases.length) throw Error('评估没有可用测试')
+  const generate = async request => {
+    await guard()
+    const data = parseEvaluatorReply(await judge(request), dir, task.number)
+    if (!data.cases.length || data.files.length !== data.cases.length) throw Error('评估没有可用测试')
+    return data
+  }
+  let data = await generate(input), reports
+  try {
+    reports = await runCases(ctx, tree, data)
+  } catch (error) {
+    if (!(error instanceof EvalTestRunError)) throw error
+    const repair = JSON.stringify({ ...data, diagnostic: error.message })
+    const fixed = await generate({ ...input, repair })
+    // 只修执行问题，不允许换掉用例、改预期或把验收降为疑点。
+    if (JSON.stringify(fixed.cases) !== JSON.stringify(data.cases)) throw Error('自修改变了评估用例')
+    if (fixed.files.length !== data.files.length || fixed.files.some(file => {
+      const before = data.files.find(item => item.path === file.path)
+      return !before || weakenedExpectation(before.content, file.content)
+    })) throw Error('自修改弱化了可执行断言')
+    data = fixed
+    reports = await runCases(ctx, tree, data)
+  }
   const record = { head: task.head, base: task.branch, baseCommit: task.base, evaluation: data }
   const commit = await snapshot(task.head, [...data.files, { path: metadata, content: JSON.stringify(record) }])
   const name = evalRef(task)
@@ -57,17 +76,49 @@ async function original(ctx, tree, ref) {
   const url = (await run(['remote', 'get-url', 'origin'])).trim()
   if ((await run(['remote', 'get-url', '--push', '--all', 'origin'])).trim() !== url) throw Error('评估原件推送地址不一致')
   await write(() => run(['-c', 'remote.origin.mirror=false', 'push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${name}:`, 'origin', `${commit}:${name}`]), name)
-  return { ref: commit, data, originalHead: task.head }
+  return { ref: commit, data, originalHead: task.head, reports }
+}
+
+function assertionCalls(source) {
+  const calls = [], matcher = /\b(?:assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*)?|expect|toEqual|toBe|toStrictEqual|toMatch|toThrow)\s*\(/g
+  for (const match of source.matchAll(matcher)) {
+    const open = (match.index ?? 0) + match[0].lastIndexOf('(')
+    let depth = 0, quote = '', escaped = false, end = -1
+    for (let i = open; i < source.length; i++) {
+      const char = source[i]
+      if (quote) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === quote) quote = ''
+        continue
+      }
+      if (char === '\'' || char === '"' || char === '`') { quote = char; continue }
+      if (char === '(') depth++
+      else if (char === ')' && --depth === 0) { end = i + 1; break }
+    }
+    if (end > 0) calls.push(source.slice(match.index, end).replace(/\s+/g, ' '))
+  }
+  return calls
+}
+
+function weakenedExpectation(before, after) {
+  const oldCalls = assertionCalls(before), newCalls = assertionCalls(after)
+  // 生成文件可能在断言体之外就无法执行；这种情况下允许修复补回声明的断言。
+  // 一旦原件已有可执行断言，调用数量和逐调用内容都必须保持不变。
+  return oldCalls.length > 0 && (oldCalls.length !== newCalls.length || oldCalls.some((call, index) => call !== newCalls[index]))
+}
+
+async function runCases(ctx, tree, data, cases = data.cases) {
+  const { stage } = ctx.project.config.ci.evaluate
+  const files = data.files.filter(file => cases.some(c => c.file === file.path))
+  const run = async parent => matchCases(cases, await boxRun(ctx, tree, parent, [stage], files))
+  return { merged: await run(tree.merged), baseline: await run(ctx.task.base) }
 }
 
 async function evaluate(ctx, tree, io, saved, past) {
-  const { task, project } = ctx
-  const { stage } = project.config.ci.evaluate
+  const { stage } = ctx.project.config.ci.evaluate
   const { ref, data, originalHead } = saved
-  const cases = past.failed ?? data.cases
-  const files = data.files.filter(file => cases.some(c => c.file === file.path))
-  const run = async parent => matchCases(cases, await boxRun(ctx, tree, parent, [stage], files))
-  const merged = await run(tree.merged), baseline = await run(task.base)
+  const { merged, baseline } = saved.reports ?? await runCases(ctx, tree, data, past.failed)
   const results = data.cases.map(item => {
     const index = merged.findIndex(row => row.id === caseId(item))
     if (index < 0) return { ...item, id: caseId(item), code: '沿用', state: '上轮通过', baseline: '同基线' }
@@ -159,7 +210,8 @@ async function runCI(ctx) {
     }
     if (error instanceof SnapshotFailure) return verify(error.message)
     if (!checked) return retry('合并快照或评估原件未能核实')
-    const reason = error instanceof ModelMissing ? '未配置评估模型' : '评估原件、模型或报告无法核实'
+    const summary = error instanceof Error ? error.message.replace(/[\r\n\t]+/g, ' ').slice(0, 220) : String(error).slice(0, 220)
+    const reason = error instanceof ModelMissing ? '未配置评估模型' : `评估原件、模型或报告无法核实：${summary}`
     await io.insufficient(reason)
     return verify(reason)
   }

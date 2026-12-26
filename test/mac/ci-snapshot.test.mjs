@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { boxRun, Unavailable, withSnapshot, matchCases } from '../../mac/executor/ci-snapshot.mjs'
+import { boxRun, EvalTestRunError, Unavailable, withSnapshot, matchCases } from '../../mac/executor/ci-snapshot.mjs'
 import { junitCases, junitResults } from '../../mac/executor/junit.ts'
 import { digest, file, fixture, item } from './ci-fixture.mjs'
 
@@ -120,6 +120,25 @@ test('Node 多文件无 file：仅接受快照中恰好选定的文件集合', a
     const existing = await tree.snapshot(tree.merged, [second])
     const mixed = await boxRun(f, tree, existing, ['eval'], [file])
     assert.throws(() => matchCases([item], mixed), /来源/)
+  })
+})
+
+test('JUnit 运行时错误不因 Expected 关键词被误判为断言失败', async t => {
+  const f = fixture(t)
+  const broken = { ...file, content: file.content.replace("test('value'", "test('value', () => { throw new TypeError('Expected an iterable') })\n//") }
+  await assert.rejects(() => withSnapshot(f, async tree => boxRun(f, tree, tree.merged, ['eval'], [broken])), EvalTestRunError)
+})
+
+test('多步骤 eval 允许无 OUT 的准备步骤后匹配最后一步 Node JUnit', async t => {
+  const f = fixture(t)
+  const source = JSON.parse(readFileSync(join(f.project.path, '.bruma/project.yml')))
+  source.ci.stages.eval = ['test -f value.mjs', 'node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"']
+  f.project.config.ci.stages.eval = source.ci.stages.eval
+  f.project.revision = digest(JSON.stringify(source))
+  f.put('.bruma/project.yml', JSON.stringify(source))
+  await withSnapshot(f, async tree => {
+    const rows = await boxRun(f, tree, tree.merged, ['eval'], [file])
+    assert.equal(matchCases([item], rows)[0].state, 'passed')
   })
 })
 

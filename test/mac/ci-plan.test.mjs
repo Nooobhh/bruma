@@ -44,9 +44,13 @@ function setup(t, options = {}) {
     if (rows) return rows.slice(100 * (page - 1), 100 * page)
     throw Error(`意外请求 ${route}`)
   }
-  const judge = async input => { inputs.push(input); return JSON.stringify(state.answer) }
+  const judge = async input => {
+    inputs.push(input)
+    return JSON.stringify(input.repair ? state.repaired ?? state.answer : state.answer)
+  }
   const git = async (cwd, args) => {
     if (args.includes('push')) {
+      assert.ok(args.includes(`--force-with-lease=${ref}:`))
       assert.match(args.at(-1), /^[a-f0-9]{40}:refs\/bruma\/eval\/1$/)
       writes.push([ref, args.at(-1)])
     }
@@ -127,10 +131,83 @@ test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化�
   assert.equal(await scan(), 'manual'); assert.equal(writes.length, 6); assert.equal(writes.at(-1)[1].state, 'failure')
 })
 
+const broken = { ...file, content: file.content.replace('../../value.mjs', '../../missing.mjs') }
+
+test('错误 import 只自修一轮，合并和基线都跑通才保存修好的原件', async t => {
+  const f = setup(t), { state, inputs, writes, g } = f
+  state.answer.files = [broken]
+  state.repaired = { ...state.answer, files: [file] }
+  const pushes = []
+  state.afterBox = () => pushes.push(writes.some(([path]) => path === ref))
+  assert.equal((await f.run()).state, 'success')
+  assert.equal(inputs.length, 2)
+  const { repair, ...initial } = inputs[1]
+  assert.deepEqual(initial, inputs[0])
+  assert.deepEqual(JSON.parse(repair).files, [broken])
+  assert.match(repair, /JUnit.*(?:test failed|ERR_TEST_FAILURE)/)
+  assert.deepEqual(pushes, [false, false, false, false])
+  assert.deepEqual(writes.map(([path, row]) => row.context ?? path), ['bruma/check', ref, evaluatorStatus(item), '/issues/1/comments', 'bruma/review'])
+  const sha = g('ls-remote', 'origin', ref).split('\t')[0]
+  assert.equal(g('show', `${sha}:${file.path}`), file.content.trim())
+})
+
+test('自修不能把断言改成恒真或删除可执行预期', async t => {
+  for (const content of [
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.equal(value, value)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.ok(true)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace("test('value', () => assert.equal(value, 2))", "test('value', () => {})"),
+  ]) {
+    const f = setup(t)
+    f.state.answer.files = [broken]
+    f.state.repaired = { files: [{ ...file, content }], cases: [item], gaps: [] }
+    assert.equal((await f.run()).state, 'verify')
+    assert.equal(f.g('ls-remote', 'origin', ref), '')
+  }
+})
+
+test('自修后仍无法执行、没有用例或改了预期：停在 verify，不发布坏原件', { timeout: 15000 }, async t => {
+  for (const repaired of [undefined, { files: [], cases: [], gaps: [] },
+    { files: [file], cases: [{ ...item, expect: '任意值' }], gaps: [] }]) {
+    const f = setup(t)
+    f.state.answer.files = [broken]
+    f.state.repaired = repaired
+    assert.equal((await f.run()).state, 'verify')
+    assert.equal(f.inputs.length, 2)
+    assert.equal(f.g('ls-remote', 'origin', ref), '')
+    assert.deepEqual(f.writes.map(([, row]) => [row.context, row.state]), [['bruma/check', 'success'], ['bruma/review', 'error']])
+  }
+})
+
+test('基线执行出错也从合并快照重新跑；评估阶段 75 不自修', async t => {
+  const f = setup(t)
+  f.state.answer.files = [{ ...file, content: file.content.replace("test('value'", "if (value === 1) await import('./missing.mjs')\ntest('value'") }]
+  f.state.repaired = { ...f.state.answer, files: [file] }
+  assert.equal((await f.run()).state, 'success')
+  assert.equal(f.inputs.length, 2); assert.equal(f.runs.length, 5)
+  const busy = setup(t)
+  busy.state.afterBox = () => { busy.state.busy = true }
+  assert.equal((await busy.run()).state, 'retry')
+  assert.equal(busy.inputs.length, 1); assert.equal(busy.writes.length, 1)
+})
+
+test('已有原件复测时缺报告：不调模型、不重写原件', async t => {
+  const f = setup(t)
+  assert.equal((await f.run()).state, 'success')
+  const before = f.g('ls-remote', 'origin', ref)
+  f.inputs.length = f.writes.length = 0
+  f.nextHead()
+  f.project.config.ci.evaluate.junit = '$OUT/missing.xml'
+  assert.equal((await f.run(f.make())).state, 'verify')
+  assert.equal(f.inputs.length, 0); assert.equal(f.g('ls-remote', 'origin', ref), before)
+  assert.deepEqual(f.writes.map(([path, row]) => row.context ?? path), ['bruma/check', 'bruma/review'])
+  assert.equal(f.writes.at(-1)[1].state, 'error')
+})
+
 test('第一次失败等作者，换头只重跑失败的同一份文件，再失败转人工，重启和再换头也不放行', { timeout: 20000 }, async t => {
   const f = setup(t)
   f.state.answer = { files: [file, other], cases: [item, second], gaps: [] }
   assert.equal((await f.run()).state, 'repair')
+  assert.equal(f.inputs.length, 1)
   assert.match(f.comments[0].body, /场景：取值.*取值是 3.*断言/)
   assert.match(f.comments[0].body, /git fetch origin refs\/bruma\/eval\/1/)
   assert.equal((await f.run(f.make())).state, 'repair'); assert.equal(f.runs.length, 3)
@@ -175,7 +252,7 @@ test('base 在最后一遍运行中变化不留旧通过；CD-only 和手动发�
   const f = setup(t)
   f.state.afterBox = () => { if (f.runs.length === 3) f.task.base = 'c'.repeat(40) }
   assert.equal((await f.run()).state, 'cancelled')
-  assert.deepEqual(f.writes.map(([path, fields]) => fields.context ?? path), ['bruma/check', ref])
+  assert.deepEqual(f.writes.map(([path, fields]) => fields.context ?? path), ['bruma/check'])
   const idle = setup(t); idle.project.config = { cd: { check: [], publish: 'never' } }
   assert.equal((await idle.run()).state, 'paused')
   assert.deepEqual(idle.runs, []); assert.deepEqual(idle.writes, [])

@@ -1,7 +1,7 @@
 // CI 的临时检出只提供代码。配置来自主仓库，BoxCI 的输入始终是精确的提交。
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
@@ -18,6 +18,7 @@ const digest = data => createHash('sha256').update(data).digest('hex')
 export class Unavailable extends Error {}
 export class CheckFailure extends Error {}
 export class SnapshotFailure extends Error {}
+export class EvalTestRunError extends Error {}
 
 export async function ciGit(cwd, args) {
   const env = childEnv()
@@ -101,13 +102,22 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
       return true
     }
     const name = project.config.ci.evaluate.junit.replace(/^\$OUT\/(?:\.\/)?/, '')
-    const matches = result.artifacts.filter(item => item.name === name)
-    if (matches.length !== 1 || matches[0].path !== join(dir, name)) throw Error('缺少本次 JUnit 产物')
+    const matches = (result.artifacts ?? []).filter(item => item.name === name)
+    // 只把执行或报告错误交给评估模型；快照、产物校验和机器故障不靠改测试解决。
+    const exit = result.steps.find(s => s.code > 0)?.code ?? code
+    let logTail = ''
+    try { logTail = readFileSync(join(dir, 'run.log'), 'utf8').slice(-4000) } catch {}
+    const failure = reason => new EvalTestRunError(`评估退出码 ${exit}：${reason.slice(0, 1600)}${logTail ? `\nrun.log 尾段：\n${logTail}` : ''}`.slice(0, 6000))
+    if (matches.length > 1 || matches.length && matches[0].path !== join(dir, name)) throw Error('JUnit 产物路径不符')
+    if (!matches.length || !existsSync(matches[0].path)) throw failure(`缺少本次 JUnit 产物 ${name}`)
     const xml = readFileSync(matches[0].path)
     if (digest(xml) !== matches[0].sha256 || xml.length !== matches[0].bytes) throw Error('JUnit 校验不符')
-    const rows = await reportRows(xml.toString('utf8'))
+    const rows = await reportRows(xml.toString('utf8')).catch(error => {
+      if (error.code === 'ENOENT') throw error
+      throw failure(error.message)
+    })
     if (rows.some(r => r.state === 'invalid') || result.ok === rows.some(r => r.state === 'failed') ||
-        result.steps.some((step, i) => step.code !== 0 && (i !== steps.length - 1 || step.code !== 1))) throw Error('评估未正常运行或报告与退出状态不符')
+        result.steps.some((step, i) => step.code !== 0 && (i !== steps.length - 1 || step.code !== 1))) throw failure('评估未正常运行或报告与退出状态不符')
     if (rows.length === files.length && rows.every(row => !row.file && row.classname === 'test') &&
         steps.length === 1 && result.steps[0].command === steps[0].command &&
         await nodeInputsMatch(tree, commit, steps[0].command, name, files)) {
@@ -137,10 +147,11 @@ async function reportRows(xml) {
   const child = exec('/usr/bin/xmllint', ['--nonet', '--noout', '-'], { env: childEnv(true), timeout: 5000 })
   child.child.stdin.on('error', () => {}).end(xml)
   await child
-  if (/<(?:[\w.-]+:)?(?:error|skipped)\b|\berrors=["'][1-9]/.test(xml)) throw Error('JUnit 中存在未运行的测试')
+  const invalid = /<(?:[\w.-]+:)?(?:error|skipped)\b|\berrors=["'][1-9]/.exec(xml)
+  if (invalid) throw Error(`JUnit 中存在未运行的测试：${xml.slice(invalid.index, invalid.index + 800)}`)
   const rows = junitCases(xml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, value) => value.replaceAll('<', '&lt;')))
   for (const row of rows) {
-    if (row.state === 'failed' && !/\b(?:assert(?:ion(?:error)?|_\w+)?|err_assertion|expect(?:ed)?|toequal|tobe)\b/i.test(row.detail)) throw Error('JUnit 无法确认断言失败')
+    if (row.state === 'failed' && !/\b(?:assert(?:ion(?:error)?|_\w+)?|err_assertion|expect(?:ed)?|toequal|tobe)\b/i.test(row.detail)) throw Error(`JUnit 无法确认断言失败：${row.name} ${row.detail}`)
   }
   return rows
 }
@@ -159,11 +170,14 @@ export function matchCases(cases, rows) {
   const used = new Set()
   const matchesByCase = cases.map(item => {
     const matches = rows.filter(row => row.name === item.name && fromFile(row, item.file))
-    if (matches.length !== 1 || used.has(matches[0]) || matches[0].state === 'invalid') throw Error('JUnit 用例缺失、重复、未运行或来源不符')
+    if (matches.length !== 1 || used.has(matches[0]) || matches[0].state === 'invalid') {
+      throw new EvalTestRunError(`JUnit 用例缺失、重复、未运行或来源不符：${item.file}::${item.name}`)
+    }
     const [row] = matches
     used.add(row)
     return { ...item, state: row.state, detail: row.detail, id: item.file + '::' + item.name }
   })
-  if (rows.some(row => !used.has(row) && row.state !== 'passed')) throw Error('JUnit 有无法归属的失败')
+  const extra = rows.find(row => !used.has(row) && row.state !== 'passed')
+  if (extra) throw new EvalTestRunError(`JUnit 有无法归属的失败：${extra.name}`)
   return matchesByCase
 }

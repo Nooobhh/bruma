@@ -119,8 +119,9 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
     if (rows.some(r => r.state === 'invalid') || result.ok === rows.some(r => r.state === 'failed') ||
         result.steps.some((step, i) => step.code !== 0 && (i !== steps.length - 1 || step.code !== 1))) throw failure('评估未正常运行或报告与退出状态不符')
     if (rows.length === files.length && rows.every(row => !row.file && row.classname === 'test') &&
-        steps.length === 1 && result.steps[0].command === steps[0].command &&
-        await nodeInputsMatch(tree, commit, steps[0].command, name, files)) {
+        result.steps.at(-1)?.command === steps.at(-1)?.command &&
+        steps.slice(0, -1).every((step, i) => result.steps[i]?.code === 0 && !/\$OUT\b/.test(step.command)) &&
+        await nodeInputsMatch(tree, commit, steps.at(-1).command, name, files)) {
       const inputs = new Set(files.map(file => file.path))
       for (const row of rows) row.inputs = inputs
     }
@@ -151,7 +152,9 @@ async function reportRows(xml) {
   if (invalid) throw Error(`JUnit 中存在未运行的测试：${xml.slice(invalid.index, invalid.index + 800)}`)
   const rows = junitCases(xml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, value) => value.replaceAll('<', '&lt;')))
   for (const row of rows) {
-    if (row.state === 'failed' && !/\b(?:assert(?:ion(?:error)?|_\w+)?|err_assertion|expect(?:ed)?|toequal|tobe)\b/i.test(row.detail)) throw Error(`JUnit 无法确认断言失败：${row.name} ${row.detail}`)
+    if (row.state === 'failed' && !/\b(?:AssertionError|ERR_ASSERTION|assert(?:_eq|Equal|ionError)|to(?:Equal|Be|StrictEqual|Match|Throw|Have\w+)|expect\s*\()/i.test(row.detail)) {
+      throw new EvalTestRunError(`JUnit 无法确认断言失败：${row.name} ${row.detail}`)
+    }
   }
   return rows
 }

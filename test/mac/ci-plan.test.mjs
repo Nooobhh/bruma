@@ -151,6 +151,20 @@ test('错误 import 只自修一轮，合并和基线都跑通才保存修好的
   assert.equal(g('show', `${sha}:${file.path}`), file.content.trim())
 })
 
+test('自修不能把断言改成恒真或删除可执行预期', async t => {
+  for (const content of [
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.equal(value, value)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.ok(true)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace("test('value', () => assert.equal(value, 2))", "test('value', () => {})"),
+  ]) {
+    const f = setup(t)
+    f.state.answer.files = [broken]
+    f.state.repaired = { files: [{ ...file, content }], cases: [item], gaps: [] }
+    assert.equal((await f.run()).state, 'verify')
+    assert.equal(f.g('ls-remote', 'origin', ref), '')
+  }
+})
+
 test('自修后仍无法执行、没有用例或改了预期：停在 verify，不发布坏原件', { timeout: 15000 }, async t => {
   for (const repaired of [undefined, { files: [], cases: [], gaps: [] },
     { files: [file], cases: [{ ...item, expect: '任意值' }], gaps: [] }]) {

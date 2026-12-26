@@ -61,7 +61,8 @@ async function original(ctx, tree, ref) {
     const repair = JSON.stringify({ ...data, diagnostic: error.message })
     const fixed = await generate({ ...input, repair })
     // 只修执行问题，不允许换掉用例、改预期或把验收降为疑点。
-    if (JSON.stringify(fixed.cases) !== JSON.stringify(data.cases)) throw Error('自修改变了评估用例')
+    const orderedCases = cases => [...cases].sort((a, b) => caseId(a).localeCompare(caseId(b)))
+    if (JSON.stringify(orderedCases(fixed.cases)) !== JSON.stringify(orderedCases(data.cases))) throw Error('自修改变了评估用例')
     if (fixed.files.length !== data.files.length || fixed.files.some(file => {
       const before = data.files.find(item => item.path === file.path)
       return !before || weakenedExpectation(before.content, file.content)
@@ -111,8 +112,43 @@ function weakenedExpectation(before, after) {
 async function runCases(ctx, tree, data, cases = data.cases) {
   const { stage } = ctx.project.config.ci.evaluate
   const files = data.files.filter(file => cases.some(c => c.file === file.path))
-  const run = async parent => matchCases(cases, await boxRun(ctx, tree, parent, [stage], files))
-  return { merged: await run(tree.merged), baseline: await run(ctx.task.base) }
+  const run = async (parent, selected = files, items = cases) => matchCases(items, await boxRun(ctx, tree, parent, [stage], selected))
+  const merged = await run(tree.merged)
+  try { return { merged, baseline: await run(ctx.task.base) } }
+  catch (error) {
+    if (!(error instanceof EvalTestRunError) || !error.diagnostic) throw error
+    const changes = (await tree.run(['diff', '--no-renames', '--name-status', '-z', ctx.task.base, tree.merged])).split('\0')
+    const changed = new Map()
+    for (let i = 0; i + 1 < changes.length; i += 2) changed.set(changes[i + 1], changes[i])
+    // 只对照错误指向的模块，不匹配调用栈或日志里碰巧出现的其他文件。
+    const absent = detail => {
+      const module = /Cannot find (?:module|package) ['"]([^'"]+)['"]/i.exec(detail)?.[1]
+      const target = module ?? /requested module ['"]([^'"]+)['"] does not provide an export named/i.exec(detail)?.[1]
+      if (!target) return false
+      for (const [path, status] of changed) {
+        if ((status === 'A' || !module && status === 'M') && detail.includes(path) &&
+            (target === path || target.endsWith('/' + path))) return true
+      }
+      return false
+    }
+    if (!absent(error.diagnostic)) throw error
+    const baseline = []
+    for (const [index, item] of cases.entries()) {
+      // 多例合跑的诊断不能归给所有用例；单例直接复用本次失败。
+      let failure = error
+      if (cases.length > 1) {
+        const file = files.find(candidate => candidate.path === item.file)
+        try { baseline.push(...await run(ctx.task.base, [file], [item])); continue }
+        catch (cause) {
+          if (!(cause instanceof EvalTestRunError) || !absent(cause.diagnostic)) throw cause
+          failure = cause
+        }
+      }
+      // 候选断言失败时，缺符号不是“基线已有”的同一断言失败。
+      baseline.push({ ...item, id: caseId(item), state: merged[index].state === 'passed' ? 'failed' : 'missing', detail: failure.message })
+    }
+    return { merged, baseline }
+  }
 }
 
 async function evaluate(ctx, tree, io, saved, past) {

@@ -6,10 +6,27 @@ import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
 import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
 import { ciShip } from '../../mac/executor/ci-plan.mjs'
 import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
-import { evaluatorStatus } from '../../mac/executor/evidence.ts'
+import { evaluatorStatus, REVIEW_STATUS } from '../../mac/executor/evidence.ts'
+import { reconcileCI } from '../../mac/executor/ci-evidence.mjs'
+import { EVALUATOR_SYSTEM, evaluatorMessage } from '../../mac/executor/evaluator.ts'
 import { digest, fixture, file, item } from './ci-fixture.mjs'
 
 const ref = 'refs/bruma/eval/1'
+
+test('verify error 按 head、base、revision 绑定停止重跑，并提示双快照和原样保留 cases', () => {
+  const task = { number: 1, head: 'a'.repeat(40), base: 'b'.repeat(40), revision: 'one' }
+  const project = { config: { ci: { check: ['test'], evaluate: { stage: 'eval' } } } }
+  const current = { state: 'error', description: `#1 ${digest(`${task.head}\0${task.base}\0${task.revision}`).slice(0, 24)} 模型未配置` }
+  const statuses = new Map([[REVIEW_STATUS, current]])
+  assert.deepEqual(reconcileCI(task, project, { statuses }), { state: 'verify', reason: '模型未配置' })
+  for (const changed of [{ ...task, head: 'c'.repeat(40) }, { ...task, base: 'd'.repeat(40) }, { ...task, revision: 'two' }]) {
+    assert.equal(reconcileCI(changed, project, { statuses }), undefined)
+  }
+  assert.match(EVALUATOR_SYSTEM, /goalRelated/)
+  assert.match(EVALUATOR_SYSTEM, /base commit.*merged PR/)
+  const prompt = evaluatorMessage({ description: '', goal: '', diff: '', paths: [], dir: 'tests', examples: [], pr: 1, repair: '{}' })
+  assert.match(prompt, /cases array exactly/)
+})
 const other = { path: '.bruma/tests/pr1-other.test.mjs', content: file.content.replace("test('value'", "test('other'").replace('value, 2', 'value, 3') }
 const second = { ...item, file: other.path, name: 'other', expect: '取值是 3' }
 function setup(t, options = {}) {
@@ -30,7 +47,7 @@ function setup(t, options = {}) {
       assert.equal(path, `/statuses/${task.head}`)
       assert.match(fields.context, /^bruma\/(check|review|eval\/[a-f0-9]{16})$/)
       assert.ok(fields.description.length <= 140)
-      assert.ok(fields.description.includes(task.base) && fields.description.includes(project.revision))
+      assert.match(fields.description, /^#1 [a-f0-9]{24} /)
       ;(statuses[task.head] ??= []).unshift(fields)
       if (state.afterWrite) state.afterWrite(fields)
       return {}
@@ -133,6 +150,52 @@ test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化�
 
 const broken = { ...file, content: file.content.replace('../../value.mjs', '../../missing.mjs') }
 
+test('同一份 verify 证据跨重启不再调模型，换 head、base 或配置后恢复评估', async t => {
+  const f = setup(t)
+  f.state.answer = { files: [], cases: [], gaps: [] }
+  assert.equal((await f.run()).state, 'verify')
+  assert.equal((await f.run(f.make())).state, 'verify')
+  assert.equal(f.inputs.length, 1); assert.equal(f.runs.length, 1); assert.equal(f.writes.length, 2)
+  f.nextHead()
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.inputs.length, 2)
+  f.moveBase()
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.inputs.length, 3)
+  const source = readFileSync(join(f.project.path, '.bruma/project.yml'), 'utf8') + '\n'
+  f.put('.bruma/project.yml', source); f.project.revision = digest(source)
+  assert.equal((await f.run()).state, 'verify'); assert.equal(f.inputs.length, 4)
+})
+
+test('自修只调整 cases 顺序时接受修复结果', async t => {
+  const f = setup(t)
+  const another = { path: other.path, content: file.content.replace("test('value'", "test('other'") }
+  const cases = [item, { ...item, file: another.path, name: 'other' }]
+  f.state.answer = { files: [broken, another], cases, gaps: [] }
+  f.state.repaired = { files: [file, another], cases: [...cases].reverse(), gaps: [] }
+  assert.equal((await f.run()).state, 'success')
+  assert.equal(f.inputs.length, 2)
+  assert.match(f.inputs[1].repair, /missing\.mjs/)
+})
+
+test('新增文件缺失与修改模块新增 export 在基线算失败，候选通过才放行，断言失败不放行', async t => {
+  for (const path of ['new.mjs', 'value.mjs']) {
+    for (const candidatePasses of [true, false]) {
+      const f = setup(t)
+      f.put(path, (path === 'value.mjs' ? 'export const value = 2\n' : '') + 'export const added = 7\n')
+      f.task.head = f.commit('add export')
+      f.publish()
+      const expected = candidatePasses ? 7 : 8
+      const content = file.content.replace("{ value } from '../../value.mjs'", `{ added } from '../../${path}'`)
+        .replace('value, 2', `added, ${expected}`)
+      const added = { ...item, expect: `应为 ${expected}`, kind: 'suspect', goalRelated: false }
+      f.state.answer = { files: [{ ...file, content }], cases: [added], gaps: [] }
+      const result = await f.run()
+      assert.equal(result.state, candidatePasses ? 'success' : 'repair', JSON.stringify(result))
+      assert.equal(f.inputs.length, 1); assert.equal(f.runs.length, 3)
+      assert.match(f.comments[0].body, candidatePasses ? /基线 failed，合并 passed/ : /基线.*合并 failed（失败）/)
+    }
+  }
+})
+
 test('错误 import 只自修一轮，合并和基线都跑通才保存修好的原件', async t => {
   const f = setup(t), { state, inputs, writes, g } = f
   state.answer.files = [broken]
@@ -184,6 +247,7 @@ test('基线执行出错也从合并快照重新跑；评估阶段 75 不自修'
   f.state.repaired = { ...f.state.answer, files: [file] }
   assert.equal((await f.run()).state, 'success')
   assert.equal(f.inputs.length, 2); assert.equal(f.runs.length, 5)
+  assert.match(f.inputs[1].repair, /missing\.mjs/)
   const busy = setup(t)
   busy.state.afterBox = () => { busy.state.busy = true }
   assert.equal((await busy.run()).state, 'retry')
@@ -213,7 +277,8 @@ test('第一次失败等作者，换头只重跑失败的同一份文件，再�
   assert.equal((await f.run(f.make())).state, 'repair'); assert.equal(f.runs.length, 3)
   f.nextHead(); assert.equal((await f.run(f.make())).state, 'manual')
   assert.deepEqual(f.runs.slice(3), [['test'], ['eval', other.path], ['eval', other.path]])
-  assert.equal((await f.run()).state, 'manual'); assert.equal(f.inputs.length, 1)
+  const restarted = await f.run()
+  assert.equal(restarted.state, 'manual'); assert.equal(f.inputs.length, 1)
   f.nextHead(3); assert.equal((await f.run(f.make())).state, 'manual')
   assert.equal(f.comments.length, 2); assert.equal(f.inputs.length, 1)
 })

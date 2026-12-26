@@ -93,7 +93,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
         if (!project.ci && !project.cd) throw Error('项目仅登记，未启用 CI/CD')
         if (request.number !== undefined) {
           if (!Number.isSafeInteger(request.number) || request.number <= 0) throw Error('PR 编号无效')
-          return { task: await scheduler.shipPull(project, request.number).done }
+          const handle = scheduler.shipPull(project, request.number)
+          return request.wait === false ? await handle.queued : { task: await handle.done }
         }
         if (typeof request.key !== 'string') throw Error('Worker 请求无效')
         const target = scheduler.status().tasks.find(task => task.repo === repo && task.key === request.key)

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { changeProject, confirmProject } from '../../mac/cli/worker.mjs'
 import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
 import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
-import { ciShip } from '../../mac/executor/ci-plan.mjs'
+import { ciShip, weakenedExpectation } from '../../mac/executor/ci-plan.mjs'
 import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
 import { evaluatorStatus, REVIEW_STATUS } from '../../mac/executor/evidence.ts'
 import { reconcileCI } from '../../mac/executor/ci-evidence.mjs'
@@ -469,4 +469,24 @@ for (const hidden of [false, true]) test(`真实 pytest：骨架、确认、双�
   })
   await compare(f, `${dir}/test_pr1_demo.py`, 'test_value', hidden ? 'from value import added\ndef test_value(): assert added() == 2\n'
     : 'import pytest, value\ndef test_value():\n    with pytest.raises(ValueError):\n        if value.value == 2: raise ValueError()\n')
+})
+
+
+test('自修弱化检测覆盖 Python assert、pytest.raises 和 Vitest 字面量', () => {
+  const cases = [
+    ['assert added() == 2', ''],
+    ['assert True', 'assert x == x'],
+    ['assert x == 1', 'assert x == x'],
+    ['with pytest.raises(ValueError): run()', 'run()'],
+    ['expect(result).toBe(1)', 'expect(true).toBeDefined()'],
+    ['expect(result).toBe(1)', 'expect(1).toBeTruthy()'],
+  ]
+  for (const [before, after] of cases) assert.equal(weakenedExpectation(before, after), true, `${before} -> ${after}`)
+  for (const source of ['expect(result).toBeDefined()', 'expect(result).not.toBe(2)', 'expect(result).toContain(value)']) {
+    assert.equal(weakenedExpectation(source, source), false, source)
+  }
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(result).toBeDefined()'), false)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(true).toBeDefined()'), true)
+  assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(1)'), false)
+  assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(2)'), true)
 })

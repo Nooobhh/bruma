@@ -91,7 +91,7 @@ async function original(ctx, tree, ref) {
 }
 
 function assertionCalls(source) {
-  const calls = [], matcher = /\b(?:assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*Equal|strictEqual|deepEqual|deepStrictEqual|ok|expect)\s*\(/g
+  const calls = [], matcher = /\b(?:pytest\.raises|assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*Equal|strictEqual|deepEqual|deepStrictEqual|ok|expect)\s*\(/g
   for (const match of source.matchAll(matcher)) {
     const name = match[0].slice(0, match[0].indexOf('(')).trim()
     const open = (match.index ?? 0) + match[0].lastIndexOf('(')
@@ -120,10 +120,22 @@ function assertionCalls(source) {
         if (source[i] === '(') level++
         else if (source[i] === ')' && --level === 0) { close = i + 1; break }
       }
-      if (close > 0) calls.push({ name: (chain[1] + chain[2]).replaceAll('.', ''), matcher: chain[2], args: [args[0], ...splitArguments(source.slice(start + 1, close - 1))] })
+      if (close > 0) calls.push({ name: (chain[1] + chain[2]).replaceAll('.', ''), matcher: chain[2], negated: chain[1].includes('.not'), args: [args[0], ...splitArguments(source.slice(start + 1, close - 1))], raw: source.slice(match.index, close) })
       continue
     }
     calls.push({ name, args, raw })
+  }
+  return calls.concat(pythonAssertions(source))
+}
+
+function pythonAssertions(source) {
+  const calls = []
+  for (const line of source.split(/\r?\n/)) {
+    const assert = /^\s*assert\s+(.+?)(?:\s*,\s*.+)?\s*$/.exec(line)
+    if (!assert) continue
+    const expression = assert[1].trim()
+    const equal = /^(.+?)\s*(?:==|is)\s*(.+)$/.exec(expression)
+    calls.push({ name: 'pythonAssert', args: equal ? [equal[1], equal[2]] : [expression], raw: expression })
   }
   return calls
 }
@@ -150,23 +162,31 @@ function splitArguments(source) {
 function alwaysTrue(call) {
   const name = call.name.replace(/^assert\./, '')
   const args = call.args.map(value => value.replace(/\s+/g, ''))
-  const truthy = value => /^(?:true|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`])$/.test(value)
-  if (['ok', 'assert'].includes(name) && args.length === 1) return truthy(args[0])
-  if (name === 'raises' && args.length > 1 && args[0] === args[1]) return true
-  if (call.matcher === 'toBeTruthy') return truthy(args[0])
-  if (['toBeDefined', 'toBeNull', 'toBeUndefined'].includes(call.matcher)) return ({ toBeDefined: value => value !== 'undefined', toBeNull: value => value === 'null', toBeUndefined: value => value === 'undefined' })[call.matcher](args[0])
-  if (call.matcher === 'toHaveLength') return /^['"`].*['"`]$/.test(args[0]) && args[0].slice(1, -1).length === Number(args[1])
-  if (call.matcher === 'toContain') return (args[0] === args[1] && /^['"`]/.test(args[0])) || (args[0].startsWith('[') && args[0].endsWith(']') && args[0].slice(1, -1).split(',').map(v => v.trim()).includes(args[1]))
-  return (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) &&
-    args.length >= 2 && args[0] === args[1]
+  const truthy = value => /^(?:true|True|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`]|\[\]|\{\})$/.test(value)
+  let known = false, result = false
+  if (['ok', 'assert', 'pythonAssert'].includes(name) && args.length === 1) { known = true; result = truthy(args[0]) }
+  else if (name === 'pythonAssert' && args.length === 2) { known = true; result = args[0] === args[1] || /^(?:True|False|None|\d+(?:\.\d+)?|['"`][^'"`]*['"`])$/.test(args[0]) && args[0] === args[1] }
+  else if (call.matcher === 'toBeTruthy') { known = true; result = truthy(args[0]) }
+  else if (call.matcher === 'toBeDefined') { known = /^(?:true|false|null|undefined|None|\d+(?:\.\d+)?|['"`][^'"`]*['"`]|\[\]|\{\})$/i.test(args[0]); result = args[0] !== 'undefined' }
+  else if (call.matcher === 'toBeNull') { known = /^(?:null|None)$/.test(args[0]); result = known }
+  else if (call.matcher === 'toBeUndefined') { known = /^(?:undefined|None)$/.test(args[0]); result = known }
+  else if (call.matcher === 'toHaveLength') { known = /^['"`].*['"`]$/.test(args[0]); result = known && args[0].slice(1, -1).length === Number(args[1]) }
+  else if (call.matcher === 'toContain') { known = /^['"`].*['"`]$/.test(args[0]) || args[0].startsWith('[') && args[0].endsWith(']'); result = args[0] === args[1] && /^['"`]/.test(args[0]) || args[0].startsWith('[') && args[0].endsWith(']') && args[0].slice(1, -1).split(',').map(v => v.trim()).includes(args[1]) }
+  else if (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(call.matcher) || ['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) { known = args.length >= 2; result = known && args[0] === args[1] }
+  if (name === 'pythonAssert' && args.length === 2 && args[0].replace(/\s+/g, '') === args[1].replace(/\s+/g, '')) return true
+  return known && result
 }
 
 export function weakenedExpectation(before, after) {
   const oldCalls = assertionCalls(before), newCalls = assertionCalls(after)
   const exceptional = calls => calls.filter(call => /rejects|throws|toThrow|raises/.test(call.name)).length
   const oldAlways = oldCalls.filter(alwaysTrue).length
+  const equivalent = (a, b) => a.replace(/\s+/g, '') === b.replace(/\s+/g, '')
   return (oldCalls.length > 0 && newCalls.length < oldCalls.length) ||
-    exceptional(newCalls) < exceptional(oldCalls) || newCalls.filter(alwaysTrue).length > oldAlways || oldCalls.some(call => /rejects|raises/.test(call.name)) && !newCalls.some(call => /rejects|raises/.test(call.name))
+    oldCalls.some(call => alwaysTrue(call) && !newCalls.some(next => equivalent(call.raw ?? call.args.join(','), next.raw ?? next.args.join(',')))) ||
+    oldCalls.some(call => call.negated && alwaysTrue(call) && !newCalls.some(next => equivalent(call.raw ?? call.args.join(','), next.raw ?? next.args.join(',')))) ||
+    newCalls.filter(alwaysTrue).length > oldAlways ||
+    exceptional(newCalls) < exceptional(oldCalls) || oldCalls.some(call => /rejects|raises/.test(call.name)) && !newCalls.some(call => /rejects|raises/.test(call.name))
 }
 
 function diagnostic(pr, reason) {
@@ -184,23 +204,38 @@ async function baselineMissingAddition({ diagnostic = '', source }, files, chang
   if (file?.path.endsWith('.py')) {
     const message = collection ? diagnostic.match(/(?:ImportError|ModuleNotFoundError):[^\n]+/g)?.at(-1) ?? '' : diagnostic
     const module = /^ModuleNotFoundError: No module named '([\w.]+)'/.exec(message)?.[1]
-    const missing = /^(?:ImportError: cannot import name '\w+' from '([\w.]+)'|AttributeError: module '([\w.]+)' has no attribute '\w+')/.exec(message)
-    const name = module ?? missing?.[1] ?? missing?.[2]
+    const missing = /^(?:ImportError: cannot import name ['\"]?(\w+)['\"]? from ['\"]([\w.]+)|AttributeError: module ['\"]([\w.]+)['\"] has no attribute ['\"](\w+))/.exec(message)
+    const name = module ?? missing?.[2] ?? missing?.[3]
+    const symbol = missing?.[1] ?? missing?.[4]
     if (!name) return false
     const stem = name.replaceAll('.', '/')
-    return module ? [stem + '.py', stem + '/__init__.py'].some(path => changed.get(path) === 'A') : [stem + '.py', stem + '/__init__.py'].some(path => changed.get(path) === 'M') && (await tree.run(['show', `${base}:${stem}.py`]).catch(() => '')) !== ''
+    const paths = [stem + '.py', stem + '/__init__.py'].filter(path => module ? changed.get(path) === 'A' : changed.get(path) === 'M')
+    if (!paths.length) return false
+    if (module) return true
+    return Promise.any(paths.map(async path => {
+      const before = await tree.run(['show', `${base}:${path}`]).catch(() => '')
+      return symbol ? !new RegExp(`^\\s*(?:async\\s+)?(?:def|class)\\s+${symbol}\\b|^\\s*${symbol}\\s*=`, 'm').test(before) : before !== ''
+    })).then(() => true, () => false)
   }
   // Vitest 的本地 ESM 导入缺失有时只报 “added is not a function”。核对导入、声明与基线。
   const symbol = /^TypeError: (?:\(intermediate value\)\.)?([a-zA-Z_$][\w$]*) is not a function$/.exec(diagnostic)?.[1]
   if (symbol && file) {
     const imports = [...file.content.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)]
-    const target = imports.find(m => m[1].split(',').some(name => name.trim() === symbol))?.[2]
-      ?? /\(await\s+import\(['"]([^'"]+)['"]\)\)\.(\w+)\(/.exec(file.content)?.[1]
+    let target = imports.find(m => m[1].split(',').some(entry => entry.trim().split(/\s+as\s+/).at(-1) === symbol))?.[2]
+    if (!target) {
+      const destructured = /\bconst\s*\{([^}]+)\}\s*=\s*await\s+import\(['"]([^'"]+)['"]\)/.exec(file.content)
+      const member = /\b(?:const\s+)?([\w$]+)\s*=\s*\(await\s+import\(['"]([^'"]+)['"]\)\)\.([\w$]+)/.exec(file.content)
+      const names = destructured?.[1].split(',').map(entry => entry.trim().split(/\s+as\s+/).at(-1))
+      if (destructured && names?.includes(symbol)) target = destructured[2]
+      else if (member && member[1] === symbol && member[3] === symbol) target = member[2]
+    }
     if (!target?.startsWith('.')) return false
     const path = posix.join(posix.dirname(file.path), target)
-    if (changed.get(path) !== 'M') return false
+    const candidates = /\.[cm]?[jt]sx?$/.test(path) ? [path] : ['', '.ts', '.mts', '.tsx', '.js', '.mjs', '.cts', '.cjs', '/index.ts', '/index.mts', '/index.tsx', '/index.js', '/index.mjs'].map(suffix => path + suffix)
+    const resolved = candidates.find(candidate => changed.get(candidate) === 'M')
+    if (!resolved) return false
     const declares = new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const|let|var)\\s+${symbol.replaceAll('$', '\\$')}\\b`, 'm')
-    return declares.test(await tree.run(['show', `${tree.merged}:${path}`])) && !declares.test(await tree.run(['show', `${base}:${path}`]))
+    return declares.test(await tree.run(['show', `${tree.merged}:${resolved}`])) && !declares.test(await tree.run(['show', `${base}:${resolved}`]))
   }
   const module = /Cannot find (?:module|package) ['"]([^'"]+)['"]/i.exec(diagnostic)?.[1]
   const target = module ?? /requested module ['"]([^'"]+)['"] does not provide an export named/i.exec(diagnostic)?.[1]

@@ -139,17 +139,19 @@ test('真实 Vitest 和 Node 原生 reporter 区分异常与断言并保留文�
   assert.equal(rows[0].type, 'testCodeFailure')
   assert.equal(rows[0].state, 'failed')
   for (const [name, xml] of [
-    ['Vitest syntax', readFileSync(join(process.env.D, 'root/syntax.xml'), 'utf8')],
-    ['Vitest TypeError', '<testsuite><testcase classname=".bruma/tests/pr1_demo.test.js" name="runtime"><failure message="Expected int" type="TypeError"/></testcase></testsuite>'],
-    ['pytest collection', readFileSync(join(process.env.D, '.bruma-tests/collection.xml'), 'utf8')],
-    ['pytest KeyError', readFileSync(join(process.env.D, '.bruma-tests/key.xml'), 'utf8')],
-    ['pytest fixture', readFileSync(join(process.env.D, '.bruma-tests/fixture.xml'), 'utf8')],
+    ['Vitest syntax', `<?xml version="1.0" encoding="UTF-8" ?><testsuites name="vitest tests" tests="1" failures="1" errors="0"><testsuite name=".bruma/tests/pr1_demo.test.js" tests="1" failures="1" errors="0"><testcase classname=".bruma/tests/pr1_demo.test.js" name=".bruma/tests/pr1_demo.test.js" time="0"><failure message="Parse failure: Unexpected token" type="Error">Parse failure: Unexpected token</failure></testcase></testsuite></testsuites>`],
+    ['Vitest TypeError', '<testsuite><testcase classname=".bruma/tests/pr1_demo.test.js" name="runtime"><failure message="Expected int" type="TypeError">TypeError: Expected int</failure></testcase></testsuite>'],
+    ['pytest collection', `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" tests="1"><testcase classname="" name=".bruma.tests.test_pr1_demo" time="0"><error message="collection failure">ImportError while importing test module\n.bruma/tests/test_pr1_demo.py:1: in &lt;module&gt;\n    from value import added\nE   ImportError: cannot import name 'added' from 'value' (/tmp/value.py)</error></testcase></testsuite></testsuites>`],
+    ['pytest KeyError', `<testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" tests="1"><testcase classname=".bruma.tests.test_pr1_demo" name="test_value" time="0"><failure message="KeyError: 'value'">def test_value():\n&gt; assert {}['value']\nE KeyError: 'value'</failure></testcase></testsuite></testsuites>`],
+    ['pytest fixture', `<testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" tests="1"><testcase classname=".bruma.tests.test_pr1_demo" name="test_value" time="0"><error message="failed on setup with fixture">fixture setup failed</error></testcase></testsuite></testsuites>`],
   ]) {
     await assert.rejects(reportRows(xml), error => error instanceof EvalTestRunError && !!error.diagnostic, name)
   }
-  const nestedXml = readFileSync(join(process.env.D, 'web/normal.xml'), 'utf8').replace(/<testcase classname="\.bruma\/tests\/pr1_demo.test.js" name="t[0-9]+"[\s\S]*?<\/testcase>/g, '')
-  const nested = (await reportRows(nestedXml, 'cd web && vitest run')).find(r => r.name === 'group > nested')
-  assert.equal(fromFile(nested, '.bruma/tests/pr1_demo.test.js'), true)
+  const nestedXml = `<?xml version="1.0" encoding="UTF-8" ?><testsuites name="vitest tests"><testsuite name=".bruma/tests/pr1_demo.test.js"><testcase classname=".bruma/tests/pr1_demo.test.js" name="group &gt; nested" time="0"/></testsuite></testsuites>`
+  const nested = (await reportRows(nestedXml, 'cd web && vitest run'))[0]
+  assert.equal(nested.classname, 'web/.bruma/tests/pr1_demo.test.js')
+  assert.equal(fromFile(nested, 'web/.bruma/tests/pr1_demo.test.js'), true)
+  assert.equal(fromFile(nested, '.bruma/tests/pr1_demo.test.js'), false)
   for (const [path, classname] of [['tests/eval/test_pr1_demo.py', 'tests.eval.test_pr1_demo'], ['.bruma/tests/test_pr1_demo.py', '.bruma.tests.test_pr1_demo']]) {
     assert.equal(fromFile({ classname, name: 'test_value' }, path), true)
     assert.equal(fromFile({ classname: `${classname}.TestValue`, name: 'test_value' }, path), true)

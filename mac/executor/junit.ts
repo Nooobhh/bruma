@@ -53,6 +53,6 @@ export function junitCases(xml: string) {
 // Vitest 明示异常类型；pytest 把异常写在 message，正文还含源码和堆栈，不能在那里搜 expect 或 assert。
 export function assertionFailure({ type, message, detail }: ReturnType<typeof junitCases>[number]): boolean {
   if (type === 'testCodeFailure') return /^\s*cause: AssertionError\b/m.test(detail)
-  if (type) return /(?:^|\.)AssertionError$/.test(type) || type === 'Failed' && /^(?:Failed: DID NOT RAISE|Failed: bad result)/.test(message)
+  if (type) return /(?:^|\.)AssertionError$/.test(type) || type === 'Failed' && /^Failed:/.test(message || detail)
   return /^(?:assert\b|AssertionError\b|Failed:)/.test(message || detail)
 }

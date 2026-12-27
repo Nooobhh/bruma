@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { changeProject, confirmProject } from '../../mac/cli/worker.mjs'
 import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
 import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
-import { ciShip } from '../../mac/executor/ci-plan.mjs'
+import { ciShip, weakenedExpectation } from '../../mac/executor/ci-plan.mjs'
 import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
 import { evaluatorStatus, REVIEW_STATUS } from '../../mac/executor/evidence.ts'
 import { reconcileCI } from '../../mac/executor/ci-evidence.mjs'
@@ -404,4 +407,125 @@ test('原件丢失不让模型改写；普通检查失败与装依赖失败有�
     assert.equal(result.state, 'repair'); assert.ok(result.reason.includes(reason), result.reason)
     assert.equal(x.inputs.length, 0); assert.equal(x.writes.length, 1)
   }
+})
+
+// 真实本地配置确认只写临时 executor.json；BoxCI 只执行临时 Git worktree 里的测试。
+async function approve(f, dir, commands, env) {
+  const path = realpathSync(f.project.path), settingsPath = join(f.root, 'executor.json')
+  const settings = { projectsRoot: f.root, owners: ['example'] }, config = '.bruma/project.yml'
+  const original = process.env
+  process.env = { ...original, HOME: f.root, XDG_CONFIG_HOME: f.root, GIT_CONFIG_GLOBAL: join(f.root, '.gitconfig'), GIT_ALLOW_PROTOCOL: 'file' }
+  try {
+    rmSync(join(path, config))
+    f.g('remote', 'set-url', 'origin', 'https://github.com/example/sample.git')
+    const draft = await changeProject(settings, 'register', path, { settingsPath, integration: 'ci', description: '示例', draft: true })
+    assert.equal(draft.configState, 'draft')
+    const source = `description: 示例\nintegration: ci\nlanes: {critical: [value.mjs]}\nci:\n  local: [test, eval]\n  env:\n${Object.entries(env).map(([key, value]) => `    ${key}: ${JSON.stringify(value)}`).join('\n')}\n  stages:\n    test: [test -f base]\n    eval:\n${commands.map(command => `      - ${JSON.stringify(command)}`).join('\n')}\n  check: [test]\n  evaluate: {stage: eval, dir: ${dir}, junit: eval.xml}\n`
+    f.put(config, source)
+    const confirmed = await confirmProject(settings, path, { settingsPath, repo: f.project.repo, revision: digest(source) })
+    assert.equal(confirmed.runnable, true)
+    const admission = (await import('../../mac/executor/local-projects.mjs')).admission
+    Object.assign(f.project, await admission(settings, path, settingsPath), { registered: true, ci: true })
+    f.put(config, source + '\n')
+    await assert.rejects(admission(settings, path, settingsPath), /确认/)
+    f.put(config, source)
+  } finally {
+    f.g('remote', 'set-url', 'origin', join(f.root, 'origin.git'))
+    process.env = original
+  }
+}
+
+async function compare(f, path, name, content) {
+  f.state.answer = { files: [{ path, content }], cases: [{ ...item, file: path, name }], gaps: [] }
+  const result = await f.run()
+  assert.equal(result.state, 'success', JSON.stringify(result))
+  assert.equal(f.inputs.length, 1)
+  assert.deepEqual(f.runs, [['test'], ['eval', path], ['eval', path]])
+  assert.match(f.comments[0].body, /基线 failed，合并 passed/)
+}
+
+for (const web of [false, true]) test(`真实 Vitest：骨架、确认、双快照（${web ? 'web 子目录新增导出' : '根目录'}）`, async t => {
+  const f = setup(t), dir = web ? 'web/.bruma/tests' : '.bruma/tests'
+  const modules = fileURLToPath(new URL('../../node_modules', import.meta.url))
+  if (web) {
+    f.put('value.mjs', 'export const value = 2\nexport function added() { return value }\n')
+    f.task.head = f.commit('add export'); f.publish()
+  }
+  await approve(f, dir, [`ln -s "$MODULES" node_modules`, `${web ? 'cd web && ' : ''}node "$MODULES/vitest/vitest.mjs" run --reporter=junit --outputFile="$OUT/eval.xml" .bruma/tests`], { MODULES: modules })
+  await compare(f, `${dir}/pr1_demo.test.js`, web ? 'group > value' : 'value', `import {test, describe, expect} from 'vitest'
+import {${web ? 'added' : 'value'}} from '${web ? '../' : ''}../../value.mjs'
+${web ? "describe('group', () => test('value', () => expect(added()).toBe(2)))" : "test('value', () => expect(value).toBe(2))"}\n`)
+})
+
+const pytestPython = spawnSync('python3', ['-IB', '-c', 'import pytest, sys; print(sys.executable)'], { encoding: 'utf8' })
+if (pytestPython.status === 0) for (const hidden of [false, true]) test(`真实 pytest：骨架、确认、双快照（${hidden ? '隐藏目录新增导出' : '普通目录'}）`, async t => {
+  const f = setup(t), dir = hidden ? '.bruma/tests' : 'tests/eval'
+  f.g('switch', '-q', 'trunk'); f.put('value.py', 'value = 1\n'); f.task.base = f.commit('python base')
+  f.g('switch', '-q', 'author'); f.g('merge', '-q', '--no-edit', 'trunk')
+  f.put('value.py', 'value = 2\ndef added(): return value\n'); f.task.head = f.commit('python head'); f.publish()
+  await approve(f, dir, [`"$PYTHON" -B -m pytest -q --junitxml="$OUT/eval.xml" ${dir}`], {
+    PYTHON: pytestPython.stdout.trim(), PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1', PYTHONNOUSERSITE: '1',
+  })
+  await compare(f, `${dir}/test_pr1_demo.py`, 'test_value', hidden ? 'from value import added\ndef test_value(): assert added() == 2\n'
+    : 'import pytest, value\ndef test_value():\n    with pytest.raises(ValueError):\n        if value.value == 2: raise ValueError()\n')
+})
+
+
+test('基线已有 Python package symbol 时不能误判为新加能力', async t => {
+  const f = setup(t)
+  f.g('switch', '-q', 'trunk')
+  mkdirSync(join(f.project.path, '.bruma/tests'), { recursive: true })
+  mkdirSync(join(f.project.path, 'pkg'), { recursive: true })
+  f.put('pkg/__init__.py', 'def added(): return 1\n')
+  f.task.base = f.commit('existing package export')
+  f.g('switch', '-q', 'author')
+  f.g('merge', '-q', '--no-edit', 'trunk')
+  f.put('pkg/__init__.py', 'def added(): return 1\ndef changed(): return 2\n')
+  f.put('.bruma/tests/test_pr1_added.py', 'from pkg import added\ndef test_added():\n    assert added() == 2\n')
+  f.task.head = f.commit('change package')
+  f.publish()
+  const candidate = { ...item, file: '.bruma/tests/test_pr1_added.py', name: 'test_added' }
+  f.state.answer = { files: [{ path: candidate.file, content: 'from pkg import added\ndef test_added():\n    assert added() == 2\n' }], cases: [candidate], gaps: [] }
+  assert.notEqual((await f.run()).state, 'success')
+})
+
+test('无后缀 TS import 可解析到改动模块，动态 import 必须绑定对应符号', async t => {
+  const f = setup(t)
+  mkdirSync(join(f.project.path, 'src'), { recursive: true })
+  f.put('src/util.ts', 'export function added() { return 7 }\n')
+  f.task.head = f.commit('add TypeScript module')
+  f.publish()
+  const probe = { ...file, content: `import test from 'node:test'\nconst { added } = await import('../../src/util')\ntest('value', () => { throw new TypeError('added is not a function') })\n` }
+  f.state.answer = { files: [probe], cases: [item], gaps: [] }
+  const result = await f.run()
+  assert.notEqual(result.state, 'success')
+})
+
+test('自修弱化检测覆盖 Python assert、pytest.raises 和 Vitest 字面量', () => {
+  const cases = [
+    ['assert added() == 2', ''],
+    ['assert True', 'assert x == x'],
+    ['assert x == 1', 'assert x == x'],
+    ['with pytest.raises(ValueError): run()', 'run()'],
+    ['expect(result).toBe(1)', 'expect(true).toBeDefined()'],
+    ['expect(result).toBe(1)', 'expect(1).not.toBe(2)'],
+    ['expect(result).toBe(1)', 'expect(false).not.toBeTruthy()'],
+    ['expect(result).toBe(1)', 'expect(undefined).not.toBeDefined()'],
+    ['expect(result).toBe(1)', 'expect(1).not.toBeNull()'],
+    ['expect(result).toBe(1)', 'expect(1).toBeTruthy()'],
+  ]
+  for (const [before, after] of cases) assert.equal(weakenedExpectation(before, after), true, `${before} -> ${after}`)
+  for (const source of ['expect(result).toBeDefined()', 'expect(result).not.toBe(2)', 'expect(result).toContain(value)']) {
+    assert.equal(weakenedExpectation(source, source), false, source)
+  }
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(result).toBeDefined()'), false)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(true).toBeDefined()'), true)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(result).not.toBeDefined()'), false)
+  assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(1)'), false)
+  assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(2)'), true)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(false).not.toBeTruthy()'), true)
+  assert.equal(weakenedExpectation('expect(false).not.toBeTruthy()', 'expect(false).not.toBeTruthy()'), false)
+  assert.equal(weakenedExpectation('assert calc(1, 2) == 3', 'assert calc(1, 2) == 4'), false)
+  assert.equal(weakenedExpectation('assert calc(1, 2) == 3', 'assert calc(1, 2) == 3'), false)
+  assert.equal(weakenedExpectation('expect(result).not.toBeDefined()', 'expect(result).not.toBeDefined()'), false)
 })

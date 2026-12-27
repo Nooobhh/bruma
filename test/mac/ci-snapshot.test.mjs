@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
-import { boxRun, EvalTestRunError, Unavailable, withSnapshot, matchCases } from '../../mac/executor/ci-snapshot.mjs'
+import { tmpdir } from 'node:os'
+import { boxRun, EvalTestRunError, Unavailable, withSnapshot, matchCases, reportRows, fromFile } from '../../mac/executor/ci-snapshot.mjs'
 import { junitCases, junitResults } from '../../mac/executor/junit.ts'
 import { digest, file, fixture, item } from './ci-fixture.mjs'
 
@@ -123,7 +124,47 @@ test('Node 多文件无 file：仅接受快照中恰好选定的文件集合', a
   })
 })
 
-test('JUnit 运行时错误不因 Expected 关键词被误判为断言失败', async t => {
+test('真实 Vitest 和 Node 原生 reporter 区分异常与断言并保留文件级原因', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'junit-real-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'node.test.mjs')
+  writeFileSync(path, `import test from 'node:test'; import assert from 'node:assert/strict'; test('runtime',()=>{throw new TypeError('Expected int')}); test('assertion',()=>assert.equal(1,2))`)
+  const child = (await import('node:child_process')).spawnSync(process.execPath,
+    ['--test', '--test-reporter=junit', path], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } })
+  const output = child.stdout
+  assert.equal(child.status, 1)
+  await assert.rejects(reportRows(output), EvalTestRunError)
+  const assertionOnly = output.replace(/<testcase name="runtime"[\s\S]*?<\/testcase>/, '')
+  const rows = await reportRows(assertionOnly)
+  assert.equal(rows[0].type, 'testCodeFailure')
+  assert.equal(rows[0].state, 'failed')
+  for (const [name, xml] of [
+    ['Vitest syntax', `<?xml version="1.0" encoding="UTF-8" ?><testsuites name="vitest tests" tests="1" failures="1" errors="0"><testsuite name=".bruma/tests/pr1_demo.test.js" tests="1" failures="1" errors="0"><testcase classname=".bruma/tests/pr1_demo.test.js" name=".bruma/tests/pr1_demo.test.js" time="0"><failure message="Parse failure: Unexpected token" type="Error">Parse failure: Unexpected token</failure></testcase></testsuite></testsuites>`],
+    ['Vitest TypeError', '<testsuite><testcase classname=".bruma/tests/pr1_demo.test.js" name="runtime"><failure message="Expected int" type="TypeError">TypeError: Expected int</failure></testcase></testsuite>'],
+    ['pytest collection', `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" tests="1"><testcase classname="" name=".bruma.tests.test_pr1_demo" time="0"><error message="collection failure">ImportError while importing test module\n.bruma/tests/test_pr1_demo.py:1: in &lt;module&gt;\n    from value import added\nE   ImportError: cannot import name 'added' from 'value' (/tmp/value.py)</error></testcase></testsuite></testsuites>`],
+    ['pytest KeyError', `<testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" tests="1"><testcase classname=".bruma.tests.test_pr1_demo" name="test_value" time="0"><failure message="KeyError: 'value'">def test_value():\n&gt; assert {}['value']\nE KeyError: 'value'</failure></testcase></testsuite></testsuites>`],
+    ['pytest fixture', `<testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" tests="1"><testcase classname=".bruma.tests.test_pr1_demo" name="test_value" time="0"><error message="failed on setup with fixture">fixture setup failed</error></testcase></testsuite></testsuites>`],
+  ]) {
+    await assert.rejects(reportRows(xml), error => error instanceof EvalTestRunError && !!error.diagnostic, name)
+  }
+  const nestedXml = `<?xml version="1.0" encoding="UTF-8" ?><testsuites name="vitest tests"><testsuite name=".bruma/tests/pr1_demo.test.js"><testcase classname=".bruma/tests/pr1_demo.test.js" name="group &gt; nested" time="0"/></testsuite></testsuites>`
+  const nested = (await reportRows(nestedXml, 'cd web && vitest run'))[0]
+  assert.equal(nested.classname, 'web/.bruma/tests/pr1_demo.test.js')
+  assert.equal(fromFile(nested, 'web/.bruma/tests/pr1_demo.test.js'), true)
+  assert.equal(fromFile(nested, '.bruma/tests/pr1_demo.test.js'), false)
+  const absoluteSibling = (await reportRows(`<testsuite><testcase classname="/repo/admin/.bruma/tests/pr1_demo.test.js" name="${item.name}"/></testsuite>`, 'cd web && vitest run'))[0]
+  assert.equal(fromFile(absoluteSibling, item.file), false)
+  const explicitRelative = (await reportRows(`<testsuite><testcase file=".bruma/tests/pr1_demo.test.js" classname=".bruma/tests/pr1_demo.test.js" name="${item.name}"/></testsuite>`, 'cd frontend && vitest run'))[0]
+  assert.equal(explicitRelative.file, 'frontend/.bruma/tests/pr1_demo.test.js')
+  assert.equal(fromFile(explicitRelative, 'frontend/.bruma/tests/pr1_demo.test.js'), true)
+  assert.equal(fromFile(explicitRelative, item.file), false)
+  for (const [path, classname] of [['tests/eval/test_pr1_demo.py', 'tests.eval.test_pr1_demo'], ['.bruma/tests/test_pr1_demo.py', '.bruma.tests.test_pr1_demo']]) {
+    assert.equal(fromFile({ classname, name: 'test_value' }, path), true)
+    assert.equal(fromFile({ classname: `${classname}.TestValue`, name: 'test_value' }, path), true)
+  }
+})
+
+test('JUnit 运行时错误不因 Expected 关键词被误判为断言失败' , async t => {
   const f = fixture(t)
   const broken = { ...file, content: file.content.replace("test('value'", "test('value', () => { throw new TypeError('Expected an iterable') })\n//") }
   await assert.rejects(() => withSnapshot(f, async tree => boxRun(f, tree, tree.merged, ['eval'], [broken])), EvalTestRunError)

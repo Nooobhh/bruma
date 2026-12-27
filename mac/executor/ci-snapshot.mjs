@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { evaluationCommand, nodeJUnit, planSteps } from '../cli/boxci.mjs'
 import { shipCheck } from '../cli/ship.ts'
 import { failedTest } from './failure.ts'
-import { junitCases } from './junit.ts'
+import { assertionFailure, junitCases } from './junit.ts'
 import { mergedHead } from './merged.ts'
 import { childEnv } from './proxy.ts'
 import { PROJECT_FILE } from './project.ts'
@@ -112,11 +112,15 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
     if (!matches.length || !existsSync(matches[0].path)) throw failure(`缺少本次 JUnit 产物 ${name}`)
     const xml = readFileSync(matches[0].path)
     if (digest(xml) !== matches[0].sha256 || xml.length !== matches[0].bytes) throw Error('JUnit 校验不符')
-    const rows = await reportRows(xml.toString('utf8')).catch(error => {
+    const command = steps.at(-1).command
+    const rows = await reportRows(xml.toString('utf8'), command).catch(error => {
       if (error.code === 'ENOENT') throw error
       const invalid = failure(error.message)
-      if (error instanceof EvalTestRunError && exit === 1 && result.steps.at(-1).code === 1) {
-        invalid.diagnostic = error.message + '\n' + logTail
+      if (error instanceof EvalTestRunError && error.diagnostic && exit === (error.collection ? 2 : 1) && result.steps.at(-1).code === exit) {
+        invalid.diagnostic = error.diagnostic
+        invalid.source = error.source
+        // Node 的文件级错误只在第二个 reporter 的日志里显示导入失败原因。
+        if (nodeJUnit.test(command.trim()) && !error.collection) invalid.diagnostic += '\n' + logTail
       }
       throw invalid
     })
@@ -147,30 +151,50 @@ async function nodeInputsMatch(tree, commit, command, report, files) {
   return paths.length === files.length && files.every(file => paths.some(name => `${dir}/${name}` === file.path))
 }
 
-async function reportRows(xml) {
+export async function reportRows(xml, command = '') {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error('不支持带外部声明的 JUnit')
   const child = exec('/usr/bin/xmllint', ['--nonet', '--noout', '-'], { env: childEnv(true), timeout: 5000 })
   child.child.stdin.on('error', () => {}).end(xml)
   await child
-  const invalid = /<(?:[\w.-]+:)?(?:error|skipped)\b|\berrors=["'][1-9]/.exec(xml)
-  if (invalid) throw Error(`JUnit 中存在未运行的测试：${xml.slice(invalid.index, invalid.index + 800)}`)
-  const rows = junitCases(xml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, value) => value.replaceAll('<', '&lt;')))
+  const clean = xml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, value) => value.replaceAll('<', '&lt;'))
+  const rows = junitCases(clean)
+  const invalid = /<(?:[\w.-]+:)?(?:error|skipped)\b|\berrors=["'][1-9]/.test(clean)
+  // Vitest 的 classname 相对于 runner 根目录。只从确定的 cd 和 --root 还原，不能任意匹配路径后缀。
+  const cd = /^\s*cd\s+([\w./-]+)\s*&&/.exec(command)?.[1]
+  const root = /\s--root(?:=|\s+)([\w./-]+)(?:\s|$)/.exec(command)?.[1]
+  const base = cd || root ? posix.join(cd ?? '.', root ?? '.') : '.'
   for (const row of rows) {
-    if (row.state === 'failed' && !/\b(?:AssertionError|ERR_ASSERTION|assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*|ionError)|to(?:Equal|Be|StrictEqual|Match|Throw|Have\w+)|expect\s*\()/i.test(row.detail)) {
-      throw new EvalTestRunError(`JUnit 无法确认断言失败：${row.name} ${row.detail}`)
+    if (base !== '.') {
+      row.root = base
+      if (!row.file && /\.[cm]?[jt]sx?$/.test(row.classname) && !posix.isAbsolute(row.classname)) {
+        row.classname = posix.join(base, row.classname)
+      }
+      if (row.file && !posix.isAbsolute(row.file)) row.file = posix.join(base, row.file)
+    }
+    if (row.state === 'invalid' || row.state === 'failed' && !assertionFailure(row)) {
+      const error = new EvalTestRunError(`JUnit ${invalid ? '中存在未运行的测试' : '无法确认断言失败'}：${row.name} ${row.detail}`)
+      error.collection = row.state === 'invalid' && row.message === 'collection failure'
+      error.diagnostic = error.collection || !row.message ? row.detail : row.type ? `${row.type}: ${row.message}` : row.message
+      error.source = row
+      throw error
     }
   }
+  if (invalid) throw new EvalTestRunError('JUnit 中存在未运行的测试')
   return rows
 }
 
-function fromFile(row, file) {
+export function fromFile(row, file) {
   const source = posix.normalize((row.file || row.classname || '').replaceAll('\\', '/'))
   const absolute = /^(?:[A-Za-z]:)?\//.test(source)
-  if (source === file || absolute && source.endsWith('/' + file)) return true
+  if (row.root && absolute) return false
+  if (row.root && row.file) return source === file
+  if (source === file || source === posix.join('.', file) || absolute && source.endsWith('/' + file)) return true
   if (row.file) return false
   if (source === 'test') return row.inputs?.has(file)
   const stem = file.replace(/\.[^.]+$/, '')
-  return [stem, stem.replace(/\.spec$/, ''), stem.replaceAll('/', '.')].includes(source)
+  const module = stem.replaceAll('/', '.')
+  if (file.endsWith('.py') && source.startsWith(module + '.') && /^[A-Za-z_]\w*$/.test(source.slice(module.length + 1))) return true
+  return [stem, stem.replace(/\.spec$/, ''), module].includes(source)
 }
 
 export function matchCases(cases, rows) {

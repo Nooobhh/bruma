@@ -921,7 +921,8 @@ try {
       if (!project) throw new UsageError(`${match[1]} 未登记或配置无效；先运行 bruma project list`)
       if (!project.ci && !project.cd) throw new UsageError(`${match[1]} 仅登记，未启用 CI/CD`)
       const result = await callWorker(health, { action: 'ship', repo: project.repo, number, wait: flags.wait === true })
-      show(result, flags.wait ? `${target}：${result.task.state}，${result.task.reason}` : `${target} 已交给本机 Worker 排队执行。运行 bruma worker cicd status 查看进度。`)
+      const progress = result.task.state === 'running' ? '本机 Worker 正在执行' : '已交给本机 Worker 排队执行'
+      show(result, flags.wait ? `${target}：${result.task.state}，${result.task.reason}` : `${target} ${progress}。运行 bruma worker cicd status 查看进度。`)
       process.exit(0)
     }
     throw new UsageError(`本机独立模式不支持 bruma ${command}，不会调用中台`)

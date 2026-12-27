@@ -464,6 +464,74 @@ test('即时 shipPull：不依赖预先扫描，并发去重并与定时扫描�
   assert.equal(queue.status().branches[repo].branch, branch)
 })
 
+test('扫描已在执行：shipPull 立即复用同一任务，另一 PR 先回执再串行校正分支和执行', testOptions, async t => {
+  const { make, source, project, state } = fixture(t)
+  const entered = wait(), release = wait(), events = []
+  state.pulls = [pr(1)]
+  const queue = make({ source: (...args) => ({ ...source(...args), async remember() { events.push('分支') } }),
+    ship: ({ task }) => [step('执行', async () => {
+      events.push(task.number)
+      if (task.number === 1) { entered.resolve(); await release.promise; events.push('收尾') }
+    })] })
+  await queue.scan([project]); await entered.promise
+  const running = queue.status().tasks.find(task => task.number === 1)
+  state.pulls.push(pr(2))
+  const same = queue.shipPull(project, 1), next = queue.shipPull(project, 2)
+  const replies = await Promise.race([Promise.all([same.queued, next.queued]), new Promise(resolve => setImmediate(resolve))])
+  assert.ok(replies, '回执不应等待同仓任务收尾')
+  assert.strictEqual(replies[0].task, running)
+  assert.strictEqual(same.task, running)
+  assert.equal(replies[1].task.state, 'queued')
+  assert.strictEqual((await queue.shipPull(project, 2).queued).task, next.task)
+  assert.deepEqual(events, ['分支', 1])
+  assert.ok(!state.calls.some(route => route.startsWith(`/commits/${sha(2)}/statuses`)))
+  release.resolve()
+  assert.strictEqual(await same.done, running)
+  assert.equal((await next.done).state, 'success')
+  assert.deepEqual(events, ['分支', 1, '收尾', '分支', 2])
+  assert.equal(queue.idle(), true)
+})
+
+for (const change of ['head', 'base']) test(`shipPull 执行期间 ${change} 改变，新快照立即入队且不复用旧查询`, testOptions, async t => {
+  const { make, project, state } = fixture(t)
+  const entered = wait(), release = wait(), runs = []
+  const queue = make({ ship: ({ task }) => [step('执行', async ({ guard }) => {
+    runs.push(task[change]); entered.resolve(); await release.promise; await guard()
+  })] })
+  const old = queue.shipPull(project, 1)
+  await entered.promise
+  if (change === 'head') state.pulls[0].head.sha = sha(901)
+  if (change === 'base') { state.pulls[0].base.sha = sha(901); state.base = sha(901) }
+  const next = queue.shipPull(project, 1)
+  const { task } = await next.queued
+  assert.equal(task[change], sha(901))
+  assert.equal(task.state, 'queued')
+  assert.deepEqual(runs, [old.task[change]])
+  release.resolve()
+  assert.equal((await old.done).state, 'cancelled')
+  assert.equal((await next.done).state, 'success')
+  assert.deepEqual(runs, [old.task[change], sha(901)])
+})
+
+for (const change of ['关闭', '注销', 'off']) test(`shipPull 排队后${change}，不校正分支也不执行`, testOptions, async t => {
+  const { make, source, project, enabled, state, file } = fixture(t)
+  const entered = wait(), release = wait(), events = []
+  const queue = make({ source: (...args) => ({ ...source(...args), async remember() { events.push('分支') } }),
+    ship: ({ task }) => [step('执行', async () => { events.push(task.number); entered.resolve(); await release.promise })] })
+  const first = queue.ship(project, target(1))
+  await entered.promise
+  const second = queue.shipPull(project, 2)
+  await second.queued
+  if (change === '关闭') state.pulls[1].state = 'closed'
+  if (change === '注销') { renameSync(file, file + '.disabled'); await queue.scan([]) }
+  if (change === 'off') { enabled(false); await queue.scan([project]) }
+  release.resolve()
+  await first.done
+  assert.equal((await second.done).state, change === 'off' ? 'paused' : 'cancelled')
+  assert.deepEqual(events, [1])
+  assert.deepEqual(queue.status().branches, {})
+})
+
 test('即时 shipPull 校验 PR 状态：关闭、草稿、fork、非默认分支、工单分支和过期 base 均拒绝', testOptions, async t => {
   const { make, project, state } = fixture(t)
   state.pulls = [

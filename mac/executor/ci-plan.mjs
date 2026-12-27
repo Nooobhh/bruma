@@ -131,9 +131,10 @@ function assertionCalls(source) {
 function pythonAssertions(source) {
   const calls = []
   for (const line of source.split(/\r?\n/)) {
-    const assert = /^\s*assert\s+(.+?)(?:\s*,\s*.+)?\s*$/.exec(line)
-    if (!assert) continue
-    const expression = assert[1].trim()
+    const rest = /^\s*assert\b(.*)$/.exec(line)?.[1]
+    if (rest === undefined || /^\s*\(/.test(rest)) continue
+    const expression = splitArguments(rest.trim())[0]
+    if (!expression) continue
     const equal = /^(.+?)\s*(?:==|is)\s*(.+)$/.exec(expression)
     calls.push({ name: 'pythonAssert', args: equal ? [equal[1], equal[2]] : [expression], raw: expression })
   }
@@ -162,19 +163,22 @@ function splitArguments(source) {
 function alwaysTrue(call) {
   const name = call.name.replace(/^assert\./, '')
   const args = call.args.map(value => value.replace(/\s+/g, ''))
-  const truthy = value => /^(?:true|True|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`]|\[\]|\{\})$/.test(value)
+  const literal = value => /^(?:true|false|null|undefined|True|False|None|\d+(?:\.\d+)?|['"`][^'"`]*['"`]|\[\]|\{\})$/.test(value)
   let known = false, result = false
-  if (['ok', 'assert', 'pythonAssert'].includes(name) && args.length === 1) { known = true; result = truthy(args[0]) }
+  if (['ok', 'assert', 'pythonAssert'].includes(name) && args.length === 1) { known = true; result = /^(?:true|True|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`]|\[\]|\{\})$/.test(args[0]) }
   else if (name === 'pythonAssert' && args.length === 2) { known = true; result = args[0] === args[1] || /^(?:True|False|None|\d+(?:\.\d+)?|['"`][^'"`]*['"`])$/.test(args[0]) && args[0] === args[1] }
-  else if (call.matcher === 'toBeTruthy') { known = true; result = truthy(args[0]) }
-  else if (call.matcher === 'toBeDefined') { known = /^(?:true|false|null|undefined|None|\d+(?:\.\d+)?|['"`][^'"`]*['"`]|\[\]|\{\})$/i.test(args[0]); result = args[0] !== 'undefined' }
-  else if (call.matcher === 'toBeNull') { known = /^(?:null|None)$/.test(args[0]); result = known }
-  else if (call.matcher === 'toBeUndefined') { known = /^(?:undefined|None)$/.test(args[0]); result = known }
+  else if (call.matcher === 'toBeTruthy') { known = literal(args[0]); result = /^(?:true|True|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`]|\[\]|\{\})$/.test(args[0]) }
+  else if (call.matcher === 'toBeDefined') { known = literal(args[0]); result = !/^(?:undefined|None)$/.test(args[0]) }
+  else if (call.matcher === 'toBeNull') { known = literal(args[0]); result = /^(?:null|None)$/.test(args[0]) }
+  else if (call.matcher === 'toBeUndefined') { known = literal(args[0]); result = /^(?:undefined|None)$/.test(args[0]) }
   else if (call.matcher === 'toHaveLength') { known = /^['"`].*['"`]$/.test(args[0]); result = known && args[0].slice(1, -1).length === Number(args[1]) }
   else if (call.matcher === 'toContain') { known = /^['"`].*['"`]$/.test(args[0]) || args[0].startsWith('[') && args[0].endsWith(']'); result = args[0] === args[1] && /^['"`]/.test(args[0]) || args[0].startsWith('[') && args[0].endsWith(']') && args[0].slice(1, -1).split(',').map(v => v.trim()).includes(args[1]) }
-  else if (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(call.matcher) || ['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) { known = args.length >= 2; result = known && args[0] === args[1] }
+  else if (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(call.matcher) || ['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) {
+    known = args.length >= 2 && (!call.negated || literal(args[0]) && literal(args[1]))
+    result = known && args[0] === args[1]
+  }
   if (name === 'pythonAssert' && args.length === 2 && args[0].replace(/\s+/g, '') === args[1].replace(/\s+/g, '')) return true
-  return known && result
+  return known && (!!call.negated !== result)
 }
 
 export function weakenedExpectation(before, after) {
@@ -184,7 +188,6 @@ export function weakenedExpectation(before, after) {
   const equivalent = (a, b) => a.replace(/\s+/g, '') === b.replace(/\s+/g, '')
   return (oldCalls.length > 0 && newCalls.length < oldCalls.length) ||
     oldCalls.some(call => alwaysTrue(call) && !newCalls.some(next => equivalent(call.raw ?? call.args.join(','), next.raw ?? next.args.join(',')))) ||
-    oldCalls.some(call => call.negated && alwaysTrue(call) && !newCalls.some(next => equivalent(call.raw ?? call.args.join(','), next.raw ?? next.args.join(',')))) ||
     newCalls.filter(alwaysTrue).length > oldAlways ||
     exceptional(newCalls) < exceptional(oldCalls) || oldCalls.some(call => /rejects|raises/.test(call.name)) && !newCalls.some(call => /rejects|raises/.test(call.name))
 }
@@ -212,10 +215,10 @@ async function baselineMissingAddition({ diagnostic = '', source }, files, chang
     const paths = [stem + '.py', stem + '/__init__.py'].filter(path => module ? changed.get(path) === 'A' : changed.get(path) === 'M')
     if (!paths.length) return false
     if (module) return true
-    return Promise.any(paths.map(async path => {
+    return (await Promise.all(paths.map(async path => {
       const before = await tree.run(['show', `${base}:${path}`]).catch(() => '')
       return symbol ? !new RegExp(`^\\s*(?:async\\s+)?(?:def|class)\\s+${symbol}\\b|^\\s*${symbol}\\s*=`, 'm').test(before) : before !== ''
-    })).then(() => true, () => false)
+    }))).some(Boolean)
   }
   // Vitest 的本地 ESM 导入缺失有时只报 “added is not a function”。核对导入、声明与基线。
   const symbol = /^TypeError: (?:\(intermediate value\)\.)?([a-zA-Z_$][\w$]*) is not a function$/.exec(diagnostic)?.[1]

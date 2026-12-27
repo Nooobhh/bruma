@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
-import { readFileSync, realpathSync, rmSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { changeProject, confirmProject } from '../../mac/cli/worker.mjs'
@@ -472,6 +472,36 @@ for (const hidden of [false, true]) test(`真实 pytest：骨架、确认、双�
 })
 
 
+test('基线已有 Python package symbol 时不能误判为新加能力', async t => {
+  const f = setup(t)
+  f.g('switch', '-q', 'trunk')
+  mkdirSync(join(f.project.path, '.bruma/tests'), { recursive: true })
+  mkdirSync(join(f.project.path, 'pkg'), { recursive: true })
+  f.put('pkg/__init__.py', 'def added(): return 1\n')
+  f.task.base = f.commit('existing package export')
+  f.g('switch', '-q', 'author')
+  f.g('merge', '-q', '--no-edit', 'trunk')
+  f.put('pkg/__init__.py', 'def added(): return 1\ndef changed(): return 2\n')
+  f.put('.bruma/tests/test_pr1_added.py', 'from pkg import added\ndef test_added():\n    assert added() == 2\n')
+  f.task.head = f.commit('change package')
+  f.publish()
+  const candidate = { ...item, file: '.bruma/tests/test_pr1_added.py', name: 'test_added' }
+  f.state.answer = { files: [{ path: candidate.file, content: 'from pkg import added\ndef test_added():\n    assert added() == 2\n' }], cases: [candidate], gaps: [] }
+  assert.notEqual((await f.run()).state, 'success')
+})
+
+test('无后缀 TS import 可解析到改动模块，动态 import 必须绑定对应符号', async t => {
+  const f = setup(t)
+  mkdirSync(join(f.project.path, 'src'), { recursive: true })
+  f.put('src/util.ts', 'export function added() { return 7 }\n')
+  f.task.head = f.commit('add TypeScript module')
+  f.publish()
+  const probe = { ...file, content: `import test from 'node:test'\nconst { added } = await import('../../src/util')\ntest('value', () => { throw new TypeError('added is not a function') })\n` }
+  f.state.answer = { files: [probe], cases: [item], gaps: [] }
+  const result = await f.run()
+  assert.notEqual(result.state, 'success')
+})
+
 test('自修弱化检测覆盖 Python assert、pytest.raises 和 Vitest 字面量', () => {
   const cases = [
     ['assert added() == 2', ''],
@@ -479,6 +509,10 @@ test('自修弱化检测覆盖 Python assert、pytest.raises 和 Vitest 字面�
     ['assert x == 1', 'assert x == x'],
     ['with pytest.raises(ValueError): run()', 'run()'],
     ['expect(result).toBe(1)', 'expect(true).toBeDefined()'],
+    ['expect(result).toBe(1)', 'expect(1).not.toBe(2)'],
+    ['expect(result).toBe(1)', 'expect(false).not.toBeTruthy()'],
+    ['expect(result).toBe(1)', 'expect(undefined).not.toBeDefined()'],
+    ['expect(result).toBe(1)', 'expect(1).not.toBeNull()'],
     ['expect(result).toBe(1)', 'expect(1).toBeTruthy()'],
   ]
   for (const [before, after] of cases) assert.equal(weakenedExpectation(before, after), true, `${before} -> ${after}`)
@@ -487,6 +521,12 @@ test('自修弱化检测覆盖 Python assert、pytest.raises 和 Vitest 字面�
   }
   assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(result).toBeDefined()'), false)
   assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(true).toBeDefined()'), true)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(result).not.toBeDefined()'), false)
   assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(1)'), false)
   assert.equal(weakenedExpectation('expect(1).not.toBe(1)', 'expect(1).not.toBe(2)'), true)
+  assert.equal(weakenedExpectation('expect(result).toBe(1)', 'expect(false).not.toBeTruthy()'), true)
+  assert.equal(weakenedExpectation('expect(false).not.toBeTruthy()', 'expect(false).not.toBeTruthy()'), false)
+  assert.equal(weakenedExpectation('assert calc(1, 2) == 3', 'assert calc(1, 2) == 4'), false)
+  assert.equal(weakenedExpectation('assert calc(1, 2) == 3', 'assert calc(1, 2) == 3'), false)
+  assert.equal(weakenedExpectation('expect(result).not.toBeDefined()', 'expect(result).not.toBeDefined()'), false)
 })

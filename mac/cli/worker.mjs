@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { settingsFile } from '../hooks/settings.mjs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { canRegister, candidates, checked, configHint, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectPathFile, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
-import { approveProjectConfig, clearApprovedConfig } from '../executor/config-approval.mjs'
+import { approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../executor/config-approval.mjs'
 import { composeDraftProjectFile, LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
 
 export function setWorkerEnabled(enabled, settingsPath) {
@@ -170,7 +170,11 @@ export async function changeProject(settings, action, cwd, options = {}) {
   const current = await checked(item)
   if (action === 'register' && (current.config.ci || current.config.cd)) {
     if (current.source !== (text || state.source)) throw new Error('项目配置已变化，请刷新后重试')
-    if (!options.noApprove) approveProjectConfig(settingsPath, root, { repo: item.repo, revision: current.revision, integration: current.config.integration })
+    const approval = readApprovedConfig(settingsPath, root)
+    const alreadyApproved = approval?.revision === current.revision && approval.repo === item.repo && approval.integration === current.config.integration
+    if (!options.noApprove && (options.integration !== undefined || alreadyApproved)) {
+      approveProjectConfig(settingsPath, root, { repo: item.repo, revision: current.revision, integration: current.config.integration })
+    }
   }
   const project = projectInfo(item, current, settingsPath)
   return { ...project, message: options.draft ? configHint(project) : message }

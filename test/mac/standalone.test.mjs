@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { gateOf, handoffDir, notePush } from '../../mac/hooks/handoff.mjs'
 import { approvedConfigsFile, approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../../mac/executor/config-approval.mjs'
-import { admission, localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
+import { admission, configHint, localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
 import { composeLocalProjectFile, parseProjectFile } from '../../mac/executor/project.ts'
 import { file as ciFile, item as ciItem } from './ci-fixture.mjs'
 import { workerMode } from '../../mac/hooks/settings.mjs'
@@ -513,6 +513,33 @@ test('项目复核：新装时显式的相对项目根也从 HOME 算', async t 
   const result = await install.done
   assert.equal(result.code, 0, result.errors)
   child.kill('SIGTERM'); await child.done
+  quiet()
+})
+
+test('CD-only draft hint never asks for CI evaluation or JUnit output', () => {
+  const hint = configHint({ configState: 'draft', intendedIntegration: 'cd' })
+  assert.doesNotMatch(hint, /JUnit|ci\\.evaluate|ci\\.stages/i)
+  assert.match(hint, /发布配置/)
+})
+
+test('registering an unchanged pending config does not approve it', t => {
+  const { repo, settings, ok, list, quiet } = projects(t)
+  const dir = repo('demo'), file = join(dir, '.bruma/project.yml')
+  const source = `description: demo
+integration: cd
+cd:
+  merge: squash
+`
+  mkdirSync(join(dir, '.bruma'), { recursive: true })
+  writeFileSync(file, source)
+  ok('project', 'register', dir, '--description', 'demo')
+  const initial = list().projects.find(project => project.path === dir)
+  assert.equal(initial.configState, 'pending-confirm')
+  const result = ok('project', 'register', dir)
+  assert.equal(readFileSync(file, 'utf8'), source)
+  assert.equal(result.configState, 'pending-confirm')
+  assert.equal(result.cdRunnable, false)
+  assert.equal(existsSync(approvedConfigsFile(settings)), false)
   quiet()
 })
 
@@ -1371,7 +1398,7 @@ test('骨架可开发不可交付；补全、确认、改动、换仓库与注�
   guard('gh pr merge 1', /bruma ship/)
   config.lanes.critical = []; save(file, config)
   await assert.rejects(admit(), /人工确认/); guard('gh pr merge 1', /确认启用/)
-  assert.equal(ok('project', 'register', dir).configState, 'approved')
+  assert.equal(ok('project', 'register', dir).configState, 'pending-confirm')
   git(dir, 'remote', 'set-url', 'origin', 'https://github.com/example/changed.git')
   await assert.rejects(admit(), /人工确认/)
   ok('project', 'unregister', dir)

@@ -215,7 +215,7 @@ function configuration(item, { file, config, revision }, settingsPath) {
 }
 
 export function configHint({ configState, intendedIntegration }) {
-  if (configState === 'draft') return `配置待补全（骨架，${intendedIntegration}）：只修改主仓库被 Git 忽略的 .bruma/project.yml，不混入业务 PR。按源码与现有测试补齐 lanes.critical、${intendedIntegration === 'cd' ? 'cd' : 'ci.stages.test、ci.stages.eval、ci.evaluate（零测试时 ci.check 可先做编译或语法检查），按需配置 cd'}，去掉 status: draft，在本机验通测试与 JUnit 输出，把摘要交给用户确认启用。`
+  if (configState === 'draft') return `配置待补全（骨架，${intendedIntegration}）：只修改主仓库被 Git 忽略的 .bruma/project.yml，不混入业务 PR。按源码与现有测试补齐 lanes.critical、${intendedIntegration === 'cd' ? 'cd' : 'ci.stages.test、ci.stages.eval、ci.evaluate（零测试时 ci.check 可先做编译或语法检查），按需配置 cd'}，去掉 status: draft，在本机验通${intendedIntegration === 'cd' ? '发布配置' : '测试与 JUnit 输出'}，把摘要交给用户确认启用。`
   if (configState === 'pending-confirm') return '仓库或配置已变更或尚未人工确认，请把配置变更摘要交给用户，在 Bruma.app 点「确认启用」或由用户在终端运行 bruma project confirm。'
 }
 

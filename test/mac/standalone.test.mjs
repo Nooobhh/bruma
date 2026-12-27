@@ -894,7 +894,11 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   ok('worker', 'cicd', 'on'); await has('manual'); assert.ok(count() > first)
   ok('project', 'unregister', dir); await has('cancelled')
   const second = count(); rmSync(join(home, 'fail'))
-  ok('project', 'register', dir); await has('failed'); assert.ok(count() > second)
+  const reRegistered = ok('project', 'register', dir)
+  assert.equal(reRegistered.configState, 'pending-confirm')
+  fail(/人工确认/, 'ship', 'example/demo#101')
+  ok('project', 'confirm', dir)
+  await has('failed'); assert.ok(count() > second)
   child.kill('SIGTERM'); await child.done
   const third = count(); writeFileSync(join(home, 'fail'), '')
   const restart = start(args); await has('manual'); assert.ok(count() > third)

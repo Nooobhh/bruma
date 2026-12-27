@@ -164,8 +164,12 @@ export async function reportRows(xml, command = '') {
   const root = /\s--root(?:=|\s+)([\w./-]+)(?:\s|$)/.exec(command)?.[1]
   const base = cd || root ? posix.join(cd ?? '.', root ?? '.') : '.'
   for (const row of rows) {
-    if (base !== '.' && !row.file && /\.[cm]?[jt]sx?$/.test(row.classname) && !posix.isAbsolute(row.classname)) {
-      row.classname = posix.join(base, row.classname)
+    if (base !== '.') {
+      row.root = base
+      if (!row.file && /\.[cm]?[jt]sx?$/.test(row.classname) && !posix.isAbsolute(row.classname)) {
+        row.classname = posix.join(base, row.classname)
+      }
+      if (row.file && !posix.isAbsolute(row.file)) row.file = posix.join(base, row.file)
     }
     if (row.state === 'invalid' || row.state === 'failed' && !assertionFailure(row)) {
       const error = new EvalTestRunError(`JUnit ${invalid ? '中存在未运行的测试' : '无法确认断言失败'}：${row.name} ${row.detail}`)
@@ -182,6 +186,8 @@ export async function reportRows(xml, command = '') {
 export function fromFile(row, file) {
   const source = posix.normalize((row.file || row.classname || '').replaceAll('\\', '/'))
   const absolute = /^(?:[A-Za-z]:)?\//.test(source)
+  if (row.root && absolute) return false
+  if (row.root && row.file) return source === posix.normalize(posix.join(row.root, row.file)) && source === file
   if (source === file || source === posix.join('.', file) || absolute && source.endsWith('/' + file)) return true
   if (row.file) return false
   if (source === 'test') return row.inputs?.has(file)

@@ -156,6 +156,7 @@ test('真实 Vitest 和 Node 原生 reporter 区分异常与断言并保留文�
   assert.equal(fromFile(absoluteSibling, item.file), false)
   const explicitRelative = (await reportRows(`<testsuite><testcase file=".bruma/tests/pr1_demo.test.js" classname=".bruma/tests/pr1_demo.test.js" name="${item.name}"/></testsuite>`, 'cd frontend && vitest run'))[0]
   assert.equal(explicitRelative.file, 'frontend/.bruma/tests/pr1_demo.test.js')
+  assert.equal(fromFile(explicitRelative, 'frontend/.bruma/tests/pr1_demo.test.js'), true)
   assert.equal(fromFile(explicitRelative, item.file), false)
   for (const [path, classname] of [['tests/eval/test_pr1_demo.py', 'tests.eval.test_pr1_demo'], ['.bruma/tests/test_pr1_demo.py', '.bruma.tests.test_pr1_demo']]) {
     assert.equal(fromFile({ classname, name: 'test_value' }, path), true)

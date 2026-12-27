@@ -187,7 +187,7 @@ export function fromFile(row, file) {
   const source = posix.normalize((row.file || row.classname || '').replaceAll('\\', '/'))
   const absolute = /^(?:[A-Za-z]:)?\//.test(source)
   if (row.root && absolute) return false
-  if (row.root && row.file) return source === posix.normalize(posix.join(row.root, row.file)) && source === file
+  if (row.root && row.file) return source === file
   if (source === file || source === posix.join('.', file) || absolute && source.endsWith('/' + file)) return true
   if (row.file) return false
   if (source === 'test') return row.inputs?.has(file)

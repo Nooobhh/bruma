@@ -1157,6 +1157,42 @@ test('常驻生产入口：真实合并和本机 BoxCI，模型无工具，只�
   child.kill('SIGTERM'); await child.done; quiet()
 })
 
+test('即时 bruma ship：同仓扫描运行时立即返回排队回执，PR 校验仍失败快速返回', { timeout: 20000 }, async t => {
+  const { home, repo, entry, settings, health, start, ok, fail, quiet } = projects(t)
+  const dir = repo('demo')
+  const base = 'a'.repeat(40), head = 'b'.repeat(40)
+  const pr = { number: 202, draft: false, state: 'open', head: { ref: 'feat/instant', sha: head, repo: { full_name: 'example/demo' } }, base: { ref: 'trunk', sha: base } }
+  writeFileSync(join(home, 'bin/read-github'), `#!/bin/sh
+    if test "$4" = graphql; then printf '%s' '{}'; exit 0; fi
+    case "$4" in
+      repos/example/demo) printf '%s' '{"full_name":"example/demo","default_branch":"trunk"}' ;;
+      */branches/trunk) printf '%s' '{"commit":{"sha":"${base}"}}' ;;
+      */pulls/202) printf '%s' '${JSON.stringify(pr)}' ;;
+      */pulls\?state=open*) touch "$HOME/entered"; while test ! -f "$HOME/unblock-scan"; do sleep .02; done; printf '%s' '[${JSON.stringify(pr)}]' ;;
+      */pulls*) printf '[]' ;;
+      */commits/${head}/statuses*) printf '%s' '[{"context":"bruma/merge","state":"failure"}]' ;;
+      */commits/${base}) printf '%s' '{"sha":"${base}","files":[{"filename":"src/app"}]}' ;;
+      */commits/${base}/statuses*) printf '%s' '[{"context":"bruma/publish","state":"success"}]' ;;
+      */commits/${base}/pulls*) printf '[]' ;;
+      *) printf '%s' "$4" >> "$CALLS"; exit 1 ;;
+    esac`, { mode: 0o755 })
+  save(settings, { ...read(settings), scanMs: 90000 })
+  ok('project', 'register', dir, '--description', 'demo')
+  writeFileSync(join(dir, '.bruma/project.yml'), 'description: demo\nci: { stages: { test: never-run, eval: never-run }, check: [test], evaluate: { stage: eval, dir: .bruma/tests, junit: eval.xml } }\n')
+  ok('project', 'confirm', dir)
+  const child = start([entry, '--settings', settings])
+  await until(() => existsSync(join(home, 'entered')))
+  fail(/找不到 PR #203/, 'ship', 'example/demo#203')
+  const shipped = ok('ship', 'Example/Demo#202')
+  assert.equal(shipped.queued, true)
+  assert.equal(shipped.task.number, 202)
+  writeFileSync(join(home, 'unblock-scan'), '')
+  await until(() => read(health).tasks?.some(task => task.number === 202 && task.state === 'failed'))
+  const waited = ok('ship', 'Example/Demo#202', '--wait')
+  assert.equal(waited.task.state, 'failed')
+  child.kill('SIGTERM'); await child.done; quiet()
+})
+
 test('即时 bruma ship：无需等待定时扫描先建单，支持大小写仓库名并拦截仅登记项目', { timeout: 20000 }, async t => {
   const { home, repo, entry, settings, health, start, ok, fail, quiet } = projects(t)
   const dir = repo('demo')

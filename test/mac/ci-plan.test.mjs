@@ -457,15 +457,14 @@ import {${web ? 'added' : 'value'}} from '${web ? '../' : ''}../../value.mjs'
 ${web ? "describe('group', () => test('value', () => expect(added()).toBe(2)))" : "test('value', () => expect(value).toBe(2))"}\n`)
 })
 
-for (const hidden of [false, true]) test(`真实 pytest：骨架、确认、双快照（${hidden ? '隐藏目录新增导出' : '普通目录'}）`, async t => {
+const pytestPython = spawnSync('python3', ['-IB', '-c', 'import pytest, sys; print(sys.executable)'], { encoding: 'utf8' })
+if (pytestPython.status === 0) for (const hidden of [false, true]) test(`真实 pytest：骨架、确认、双快照（${hidden ? '隐藏目录新增导出' : '普通目录'}）`, async t => {
   const f = setup(t), dir = hidden ? '.bruma/tests' : 'tests/eval'
-  const python = spawnSync('python3', ['-IB', '-c', 'import pytest, sys; print(sys.executable)'], { cwd: f.root, encoding: 'utf8' })
-  if (python.status !== 0) return t.skip('本机没有可导入 pytest 的 python3')
   f.g('switch', '-q', 'trunk'); f.put('value.py', 'value = 1\n'); f.task.base = f.commit('python base')
   f.g('switch', '-q', 'author'); f.g('merge', '-q', '--no-edit', 'trunk')
   f.put('value.py', 'value = 2\ndef added(): return value\n'); f.task.head = f.commit('python head'); f.publish()
   await approve(f, dir, [`"$PYTHON" -B -m pytest -q --junitxml="$OUT/eval.xml" ${dir}`], {
-    PYTHON: python.stdout.trim(), PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1', PYTHONNOUSERSITE: '1',
+    PYTHON: pytestPython.stdout.trim(), PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1', PYTHONNOUSERSITE: '1',
   })
   await compare(f, `${dir}/test_pr1_demo.py`, 'test_value', hidden ? 'from value import added\ndef test_value(): assert added() == 2\n'
     : 'import pytest, value\ndef test_value():\n    with pytest.raises(ValueError):\n        if value.value == 2: raise ValueError()\n')

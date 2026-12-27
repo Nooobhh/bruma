@@ -25,7 +25,7 @@ export function junitResults(xml: string): TestResult[] {
 // CI 需要区分用例名、文件和类名，不能把名字中自带的 :: 当成来源。
 export function junitCases(xml: string) {
   if (!/<(?:[\w.-]+:)?(?:testsuite|testsuites)\b/.test(xml)) throw new Error('JUnit file has no testsuite')
-  const out: (TestResult & { classname: string; file: string | undefined })[] = []
+  const out: (TestResult & { classname: string; file: string | undefined; type: string; message: string })[] = []
   const openingTags = /<(?:[\w.-]+:)?testcase\b((?:"[^"]*"|'[^']*'|[^>])*)>/g
   for (const match of xml.matchAll(openingTags)) {
     const attrs = attributes(match[1] ?? '')
@@ -44,8 +44,15 @@ export function junitCases(xml: string) {
     const detailAttrs = attributes(result?.[2] ?? '')
     const detail = decode((result?.[3] ?? '').replace(/<[^>]+>/g, '').trim()) || detailAttrs.message || ''
     const state = type === 'error' || type === 'skipped' ? 'invalid' : type === 'failure' ? 'failed' : 'passed'
-    out.push({ name: attrs.name ?? '', classname: attrs.classname ?? '', file: attrs.file, state, detail })
+    out.push({ name: attrs.name ?? '', classname: attrs.classname ?? '', file: attrs.file, type: detailAttrs.type ?? '', message: detailAttrs.message ?? '', state, detail })
   }
   if (!out.length) throw new Error('JUnit file has no testcase')
   return out
+}
+
+// Vitest 明示异常类型；pytest 把异常写在 message，正文还含源码和堆栈，不能在那里搜 expect 或 assert。
+export function assertionFailure({ type, message, detail }: ReturnType<typeof junitCases>[number]): boolean {
+  if (type === 'testCodeFailure') return /^\s*cause: AssertionError\b/m.test(detail)
+  if (type) return /(?:^|\.)AssertionError$/.test(type) || type === 'Failed' && /^(?:Failed: DID NOT RAISE|Failed: bad result)/.test(message)
+  return /^(?:assert\b|AssertionError\b|Failed:)/.test(message || detail)
 }

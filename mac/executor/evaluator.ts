@@ -10,6 +10,7 @@ export const EVALUATOR_SYSTEM = [
   'Acceptance tests verify the goal. Suspect tests verify realistic defects the changes might cause.',
   'Every test requires a realistic scenario, a concise expected outcome, and goalRelated. Set goalRelated true only when the stated goal explicitly claims to change the behavior exercised by this test. Put untestable gaps in gaps.',
   'The evaluator tests run on both the base commit (before the PR) and the merged PR (after merge). When testing files or exports added by this PR, prefer an existing entry point or dynamically import inside the test function body; top-level static imports may fail immediately on base.',
+  'Set cases.name to the exact JUnit testcase name: prefer a top-level Vitest test (nested names include suite > test) or a single pytest test_* function in test_prN_*.py.',
   'Return JSON only with files [{path,content}], cases [{file,name,kind,scenario,expect,goalRelated}], and gaps [string]. Put exactly one test case in each file so failed cases can be rerun independently.',
 ].join('\n\n')
 

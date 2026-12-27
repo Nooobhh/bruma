@@ -1,6 +1,6 @@
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { shipPlan } from '../cli/ship.ts'
-import { boxRun, CheckFailure, ciGit, EvalTestRunError, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
+import { boxRun, CheckFailure, ciGit, EvalTestRunError, fromFile, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
 import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { parseEvaluatorReply } from './evaluator.ts'
 import { evaluationBlocks } from './evidence.ts'
@@ -112,7 +112,7 @@ function assertionCalls(source) {
     const raw = source.slice(match.index, end)
     const args = splitArguments(source.slice(open + 1, end - 1))
     if (name === 'expect') {
-      const chain = /^\s*\.\s*(toBe|toEqual|toStrictEqual|toThrow)\s*\(/.exec(source.slice(end))
+      const chain = /^\s*((?:\.(?:not|resolves|rejects))*)\.\s*([A-Za-z_$][\w$]*)\s*\(/.exec(source.slice(end))
       if (!chain) continue
       const start = end + chain[0].lastIndexOf('(')
       let level = 0, close = -1
@@ -120,7 +120,7 @@ function assertionCalls(source) {
         if (source[i] === '(') level++
         else if (source[i] === ')' && --level === 0) { close = i + 1; break }
       }
-      if (close > 0) calls.push({ name: chain[1], args: [args[0], ...splitArguments(source.slice(start + 1, close - 1))] })
+      if (close > 0) calls.push({ name: (chain[1] + chain[2]).replaceAll('.', ''), matcher: chain[2], args: [args[0], ...splitArguments(source.slice(start + 1, close - 1))] })
       continue
     }
     calls.push({ name, args, raw })
@@ -152,16 +152,21 @@ function alwaysTrue(call) {
   const args = call.args.map(value => value.replace(/\s+/g, ''))
   const truthy = value => /^(?:true|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`])$/.test(value)
   if (['ok', 'assert'].includes(name) && args.length === 1) return truthy(args[0])
+  if (name === 'raises' && args.length > 1 && args[0] === args[1]) return true
+  if (call.matcher === 'toBeTruthy') return truthy(args[0])
+  if (['toBeDefined', 'toBeNull', 'toBeUndefined'].includes(call.matcher)) return ({ toBeDefined: value => value !== 'undefined', toBeNull: value => value === 'null', toBeUndefined: value => value === 'undefined' })[call.matcher](args[0])
+  if (call.matcher === 'toHaveLength') return /^['"`].*['"`]$/.test(args[0]) && args[0].slice(1, -1).length === Number(args[1])
+  if (call.matcher === 'toContain') return (args[0] === args[1] && /^['"`]/.test(args[0])) || (args[0].startsWith('[') && args[0].endsWith(']') && args[0].slice(1, -1).split(',').map(v => v.trim()).includes(args[1]))
   return (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) &&
-    args.length >= 2 && (args[0] === args[1] || args.slice(0, 2).every(value => /^(?:true|false|null|undefined|\d+(?:\.\d+)?|['"`][^'"`]*['"`])$/.test(value)) && args[0] === args[1])
+    args.length >= 2 && args[0] === args[1]
 }
 
-function weakenedExpectation(before, after) {
+export function weakenedExpectation(before, after) {
   const oldCalls = assertionCalls(before), newCalls = assertionCalls(after)
-  const exceptional = calls => calls.filter(call => /rejects|throws|toThrow/.test(call.name)).length
+  const exceptional = calls => calls.filter(call => /rejects|throws|toThrow|raises/.test(call.name)).length
   const oldAlways = oldCalls.filter(alwaysTrue).length
   return (oldCalls.length > 0 && newCalls.length < oldCalls.length) ||
-    exceptional(newCalls) < exceptional(oldCalls) || newCalls.filter(alwaysTrue).length > oldAlways
+    exceptional(newCalls) < exceptional(oldCalls) || newCalls.filter(alwaysTrue).length > oldAlways || oldCalls.some(call => /rejects|raises/.test(call.name)) && !newCalls.some(call => /rejects|raises/.test(call.name))
 }
 
 function diagnostic(pr, reason) {
@@ -169,6 +174,40 @@ function diagnostic(pr, reason) {
     .replace(/\b(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, '$1=[redacted]')
     .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180)
   console.error(`[bruma eval] PR #${pr}: ${summary}`)
+}
+
+// 仅基线缺少本次新增的模块或符号才算差异；不能拿堆栈中的其他路径或普通 TypeError 作证。
+async function baselineMissingAddition({ diagnostic = '', source }, files, changed, tree, base) {
+  if (!source) return false
+  const collection = source.message === 'collection failure'
+  const file = files.find(f => collection ? f.path.endsWith('.py') && source.name === f.path.slice(0, -3).replaceAll('/', '.') : fromFile(source, f.path))
+  if (file?.path.endsWith('.py')) {
+    const message = collection ? diagnostic.match(/(?:ImportError|ModuleNotFoundError):[^\n]+/g)?.at(-1) ?? '' : diagnostic
+    const module = /^ModuleNotFoundError: No module named '([\w.]+)'/.exec(message)?.[1]
+    const missing = /^(?:ImportError: cannot import name '\w+' from '([\w.]+)'|AttributeError: module '([\w.]+)' has no attribute '\w+')/.exec(message)
+    const name = module ?? missing?.[1] ?? missing?.[2]
+    if (!name) return false
+    const stem = name.replaceAll('.', '/')
+    return module ? [stem + '.py', stem + '/__init__.py'].some(path => changed.get(path) === 'A') : [stem + '.py', stem + '/__init__.py'].some(path => changed.get(path) === 'M') && (await tree.run(['show', `${base}:${stem}.py`]).catch(() => '')) !== ''
+  }
+  // Vitest 的本地 ESM 导入缺失有时只报 “added is not a function”。核对导入、声明与基线。
+  const symbol = /^TypeError: (?:\(intermediate value\)\.)?([a-zA-Z_$][\w$]*) is not a function$/.exec(diagnostic)?.[1]
+  if (symbol && file) {
+    const imports = [...file.content.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)]
+    const target = imports.find(m => m[1].split(',').some(name => name.trim() === symbol))?.[2]
+      ?? /\(await\s+import\(['"]([^'"]+)['"]\)\)\.(\w+)\(/.exec(file.content)?.[1]
+    if (!target?.startsWith('.')) return false
+    const path = posix.join(posix.dirname(file.path), target)
+    if (changed.get(path) !== 'M') return false
+    const declares = new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const|let|var)\\s+${symbol.replaceAll('$', '\\$')}\\b`, 'm')
+    return declares.test(await tree.run(['show', `${tree.merged}:${path}`])) && !declares.test(await tree.run(['show', `${base}:${path}`]))
+  }
+  const module = /Cannot find (?:module|package) ['"]([^'"]+)['"]/i.exec(diagnostic)?.[1]
+  const target = module ?? /requested module ['"]([^'"]+)['"] does not provide an export named/i.exec(diagnostic)?.[1]
+  if (!target) return false
+  if (file && target.startsWith('.')) return changed.get(posix.join(posix.dirname(file.path), target)) === 'A'
+  return [...changed].some(([path, status]) => (status === 'A' || !module && status === 'M') &&
+    (target === path || target.endsWith('/' + path)))
 }
 
 async function runCases(ctx, tree, data, cases = data.cases) {
@@ -182,18 +221,8 @@ async function runCases(ctx, tree, data, cases = data.cases) {
     const changes = (await tree.run(['diff', '--no-renames', '--name-status', '-z', ctx.task.base, tree.merged])).split('\0')
     const changed = new Map()
     for (let i = 0; i + 1 < changes.length; i += 2) changed.set(changes[i + 1], changes[i])
-    // 只对照错误指向的模块，不匹配调用栈或日志里碰巧出现的其他文件。
-    const absent = detail => {
-      const module = /Cannot find (?:module|package) ['"]([^'"]+)['"]/i.exec(detail)?.[1]
-      const target = module ?? /requested module ['"]([^'"]+)['"] does not provide an export named/i.exec(detail)?.[1]
-      if (!target) return false
-      for (const [path, status] of changed) {
-        if ((status === 'A' || !module && status === 'M') && detail.includes(path) &&
-            (target === path || target.endsWith('/' + path))) return true
-      }
-      return false
-    }
-    if (!absent(error.diagnostic)) throw error
+    const absent = (failure, selected) => baselineMissingAddition(failure, selected, changed, tree, ctx.task.base)
+    if (!await absent(error, files)) throw error
     const baseline = []
     for (const [index, item] of cases.entries()) {
       // 多例合跑的诊断不能归给所有用例；单例直接复用本次失败。
@@ -202,7 +231,7 @@ async function runCases(ctx, tree, data, cases = data.cases) {
         const file = files.find(candidate => candidate.path === item.file)
         try { baseline.push(...await run(ctx.task.base, [file], [item])); continue }
         catch (cause) {
-          if (!(cause instanceof EvalTestRunError) || !absent(cause.diagnostic)) throw cause
+          if (!(cause instanceof EvalTestRunError) || !await absent(cause, [file])) throw cause
           failure = cause
         }
       }

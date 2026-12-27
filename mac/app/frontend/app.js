@@ -74,13 +74,14 @@ function projectRow(project, hub) {
   row.title = [project.path, project.repo, project.description].filter(Boolean).join('\n')
   row.append(element('span', 'avatar', name.slice(0, 1).toUpperCase()), copy)
   if (project.defaultBranch) row.append(element('p', 'branch', project.defaultBranch))
-  const capabilities = hub ? { 交付: project.delivery, 审查: project.delivery && project.reviewer } : { CI: project.ci, CD: project.cd }
+  const waiting = !hub && ['draft', 'pending-confirm'].includes(project.configState)
+  const capabilities = waiting ? {} : hub ? { 交付: project.delivery, 审查: project.delivery && project.reviewer } : { CI: project.ci, CD: project.cd }
   for (const [label, enabled] of Object.entries(capabilities)) {
     const badge = element('span', enabled ? 'badge on' : 'badge', label)
     badge.title = label + (enabled ? ' 已配置' : ' 未启用')
     row.append(badge)
   }
-  row.append(element('small', '', project.registered ? '已登记' : project.disabled ? '已注销' : '未登记'))
+  row.append(element('small', '', waiting ? (project.configState === 'draft' ? '配置待补全' : '待确认启用') : project.registered ? '已登记' : project.disabled ? '已注销' : '未登记'))
   return row
 }
 
@@ -88,6 +89,30 @@ let selectedProject, control
 let changing = false
 let projects = []
 let canEdit = false
+
+function configSummary(summary) {
+  const checks = summary.checkStages.map((name, i) => `${name}：${summary.checkCommands[i]}`).join('；')
+  return [
+    checks && `检查 ${checks}`,
+    summary.evaluateStage && `评估 ${summary.evaluateStage}：${summary.evaluateCommand} · 目录 ${summary.evaluateDir} · JUnit ${summary.evaluateJunit}`,
+    `核心路径：${summary.criticalPaths.join('、') || '未指定'}`,
+    `合并：${summary.merge || '关闭'} · 发布：${summary.publish || '关闭'}`,
+  ].filter(Boolean).join('\n')
+}
+
+async function confirmProject(project) {
+  if (changing || !canEdit) return
+  changing = true
+  renderProjectList()
+  try {
+    Object.assign(project, await service('ConfirmProject', project.path, project.revision, project.repo))
+  } catch (error) { showError(error) }
+  finally {
+    changing = false
+    renderProjectList()
+    void refresh()
+  }
+}
 
 function projectManagementRow(project) {
   const row = element('article', 'row scanned-project')
@@ -99,7 +124,8 @@ function projectManagementRow(project) {
   heading.append(element('span', 'avatar', name.slice(0, 1).toUpperCase()), copy)
   const badges = element('div', 'project-badges')
   badges.append(element('span', project.registered ? 'badge on' : 'badge', project.registered ? '已登记' : '已注销'))
-  const activeCI = !!project.ci, activeCD = !!project.cd
+  const draft = project.configState === 'draft', pending = project.configState === 'pending-confirm'
+  const activeCI = !pending && !!project.ci, activeCD = !pending && !!project.cd
   const configuredCI = project.configuredCI ?? activeCI
   const configuredCD = project.configuredCD ?? activeCD
   badges.append(element('span', activeCI ? 'badge on' : 'badge', configuredCI ? activeCI ? 'CI 已接入' : 'CI 已暂停' : 'CI 未配置'))
@@ -109,14 +135,35 @@ function projectManagementRow(project) {
   const edit = element('button', 'project-register', project.registered ? '编辑接入' : '恢复登记')
   edit.disabled = !!project.error || !!project.deliveryError || changing || !canEdit
   edit.addEventListener('click', () => openRegister(project))
-  actions.append(edit)
+  if (!draft && !pending) actions.append(edit)
+  if (draft || pending) {
+    edit.remove()
+    badges.replaceChildren(element('span', 'badge config-warning', draft ? '配置待补全' : '待确认启用'),
+      element('span', 'badge', project.intendedIntegration.toUpperCase()))
+    if (draft) {
+      const prompt = `请只修改 ${project.path} 下被 Git 忽略的 .bruma/project.yml，按 ${project.intendedIntegration} 档位和现有源码补齐 lanes.critical、ci.stages、ci.evaluate 与所需 cd。无测试先做编译或语法检查。移除 status: draft，本机验通检查和 JUnit 输出后把摘要交给我确认，不要自行启用或提交配置。`
+      const button = element('button', 'project-register', '复制给 Coding Agent')
+      button.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(prompt); button.textContent = '已复制' }
+        catch { showError(new Error('复制失败，请手动选择提示文字')) }
+      })
+      actions.append(button)
+      row.append(element('div', 'config-summary', prompt))
+    } else if (project.pendingSummary) {
+      const button = element('button', 'project-register confirm-project', '确认启用')
+      button.disabled = changing || !canEdit
+      button.addEventListener('click', () => void confirmProject(project))
+      actions.append(button)
+      row.append(element('div', 'config-summary', configSummary(project.pendingSummary)))
+    }
+  }
   if (project.registered) {
     const unregister = element('button', 'project-register', '注销项目')
     unregister.disabled = !!project.error || changing || !canEdit
     unregister.addEventListener('click', () => unregisterProject(project))
     actions.append(unregister)
   }
-  row.append(heading, badges, status, actions)
+  row.prepend(heading, badges, status, actions)
   return row
 }
 
@@ -136,7 +183,7 @@ function openRegister(project) {
   byId('register-error').hidden = true
   byId('register-description').value = project.description || project.repo || project.name || project.path || ''
   byId('register-dialog').querySelector('h2').textContent = project.registered ? '编辑项目接入' : project.disabled ? '恢复项目登记' : '登记项目'
-  byId('register-integration').value = project.deliveryEligible ? project.integration || 'none' : 'none'
+  byId('register-integration').value = project.deliveryEligible ? project.intendedIntegration || project.integration || 'none' : 'none'
   byId('register-check').value = ''
   byId('register-check-label').textContent = project.hasBoxci || project.configuredCI ? 'CI 检查阶段名' : 'CI 检查命令'
   byId('register-check').placeholder = project.hasBoxci || project.configuredCI ? '例如 test' : '例如 npm test'
@@ -153,21 +200,21 @@ function updateRegisterForm() {
   const usesCD = integration === 'full' || integration === 'cd'
   const hasCI = selectedProject.checkStages?.length > 0
   const hasCD = selectedProject.configuredCD
-  const hasBoxci = !selectedProject.configuredCI && selectedProject.hasBoxci
+  const draft = usesCI && !selectedProject.configuredEvaluate
+  byId('draft-hint').hidden = !draft
+  byId('register-submit').textContent = draft ? '保存为骨架待补全' : '保存'
   const hasDelivery = !hasCD && selectedProject.hasDelivery
   byId('register-error').hidden = true
-  byId('check-field').hidden = !usesCI || hasCI
-  byId('publish-field').hidden = !usesCD || hasCD || hasDelivery
+  byId('check-field').hidden = draft || !usesCI || hasCI
+  byId('publish-field').hidden = draft || !usesCD || hasCD || hasDelivery
   byId('register-check').required = !byId('check-field').hidden
   byId('register-publish').required = !byId('publish-field').hidden
-  byId('register-hint').textContent = [
+  byId('register-hint').textContent = draft ? '' : [
     !selectedProject.repo && '当前是纯本地仓库，未配置 GitHub origin；可登记，但不能启用 PR 型 CI/CD',
     selectedProject.repo && !selectedProject.deliveryEligible && 'origin 不在允许的 GitHub owner 列表内，只能本机登记',
-    usesCI && hasBoxci && '将导入 .boxci.yml',
     usesCD && hasDelivery && '将导入 .bruma/delivery.yml',
     usesCI && hasCI && '保留检查阶段 ' + selectedProject.checkStages.join('、'),
     usesCI && selectedProject.configuredCI && !hasCI && '填写现有 CI 检查阶段名',
-    usesCI && !hasCI && !hasBoxci && !selectedProject.configuredCI && '需要填写检查命令',
     usesCI && '启用 CI 要求项目配置包含评估阶段（ci.evaluate）与本机评估模型',
     usesCD && hasCD && '将保留 CD 配置',
     usesCD && '允许自动合并；已配置发布命令时也会发布',
@@ -188,7 +235,8 @@ async function saveProject(project, integration, description, check, publish) {
   byId('register-cancel').disabled = true
   renderProjectList()
   try {
-    const updated = await service('RegisterProject', project.path, description, integration, check, publish)
+    const draft = integration !== 'unregister' && !byId('draft-hint').hidden
+    const updated = await service('RegisterProject', project.path, description, integration, check, publish, draft)
     Object.assign(project, updated)
     byId('register-dialog').close()
     void refresh()

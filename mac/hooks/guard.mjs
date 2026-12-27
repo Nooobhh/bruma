@@ -429,6 +429,15 @@ export function verdict(command, cwd, look, remote = remoteDelivery, owner = pan
   for (const words of Array.isArray(command) ? expand(command) : split(command).flatMap(expand)) {
     if (basename(words[0]) === 'cd') { dir = goTo(dir, words[1]); continue }
     if (basename(words[0]) === 'pushd' && words[1]) { dir = goTo(dir, words[1]); continue }
+    if (look.standalone) {
+      const at = basename(words[0]) === 'node' ? words.findIndex(word => basename(word) === 'bruma.mjs') : 0
+      if (at >= 0 && /^bruma(?:\.mjs)?$/.test(basename(words[at]))) {
+        const args = words.slice(at + 1).filter(arg => arg !== '--json' && arg !== '--')
+        if (args[0] === 'project' && (args[1] === 'confirm' || args[1] === 'migrate' || (args[1] === 'register' && !args.includes('--draft')))) {
+          return 'bruma 拦下了：Coding Agent 不能自行确认启用配置。请用户在 Bruma.app 点击「确认启用」或亲自在终端运行 bruma project confirm。起草请用 project register --draft。'
+        }
+      }
+    }
     const found = classify(words)
     if (!found) continue
     if (found.kind === 'spawn') Object.assign(found, { before: spawned++, started })
@@ -692,6 +701,8 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   }
   if (found.kind === 'merge') {
     const standalone = !!(project?.standalone || look.standalone)
+    const hint = standalone && look.configHint?.(found.repo ?? project?.origin())
+    if (hint) return `bruma 拦下了：合并前${hint}`
     const shipped = found.repo && found.repo.toLowerCase() !== project?.origin()?.toLowerCase() ? remote(found.repo) : shippedProject(project, remote)
     if (!shipped) return null
     if (standalone) {
@@ -708,7 +719,10 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     const hit = found.all ? 'main'
       : found.refspecs.length ? (spec ? target(spec, branch, found.remove) : undefined)
       : found.tags ? undefined : (guarded.has(branch) ? branch : undefined)
-    if (!hit || !shippedProject(project, remote)) return null
+    if (!hit) return null
+    const hint = project.standalone && look.configHint?.(project.origin())
+    if (hint) return `bruma 拦下了：不能直推 ${hit}。${hint}`
+    if (!shippedProject(project, remote)) return null
     if (project.standalone) {
       const origin = project.origin()
       return `bruma 拦下了：\`${found.what}\`。接入 Bruma CI/CD 的项目不能直推 ${hit}；请先在功能分支提交、推送并创建或复用 PR，再运行 \`bruma ship ${origin ? `${origin}#<PR编号>` : '<owner/repo#PR>'}\` 交给本机 Worker（或等待 Worker 定时扫描），由 Worker 按项目规则决定免评估直通还是完整评估并合并。`
@@ -842,7 +856,9 @@ export function localLook(settings, read = () => JSON.parse(execFileSync(process
   }
   const look = dir => lookAt(dir, projects)
   look.standalone = true
-  return { look, remote: repo => !!projects().find(project => project.repo?.toLowerCase() === repo.toLowerCase())?.delivery }
+  const byRepo = repo => repo && projects().find(project => project.repo?.toLowerCase() === repo.toLowerCase())
+  look.configHint = repo => byRepo(repo)?.hint
+  return { look, remote: repo => !!byRepo(repo)?.delivery }
 }
 
 /** 真的去看一个目录所在的项目：往上找 .git；git 只在要判断推送或合并时才调。 */

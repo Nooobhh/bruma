@@ -17,27 +17,45 @@ import (
 	"time"
 )
 
+type PendingSummary struct {
+	Integration     string   `json:"integration"`
+	CheckStages     []string `json:"checkStages"`
+	CheckCommands   []string `json:"checkCommands"`
+	EvaluateStage   string   `json:"evaluateStage"`
+	EvaluateCommand string   `json:"evaluateCommand"`
+	EvaluateDir     string   `json:"evaluateDir"`
+	EvaluateJunit   string   `json:"evaluateJunit"`
+	CriticalPaths   []string `json:"criticalPaths"`
+	Merge           string   `json:"merge"`
+	Publish         string   `json:"publish"`
+}
+
 type DashboardProject struct {
-	Name             string   `json:"name"`
-	Repo             string   `json:"repo"`
-	Description      string   `json:"description"`
-	Registered       bool     `json:"registered"`
-	DefaultBranch    string   `json:"defaultBranch"`
-	CI               bool     `json:"ci"`
-	CD               bool     `json:"cd"`
-	Delivery         bool     `json:"delivery"`
-	DeliveryEligible bool     `json:"deliveryEligible"`
-	DeliveryError    string   `json:"deliveryError"`
-	CheckStages      []string `json:"checkStages"`
-	Error            string   `json:"error"`
-	Path             string   `json:"path"`
-	Disabled         bool     `json:"disabled"`
-	HasBoxci         bool     `json:"hasBoxci"`
-	HasDelivery      bool     `json:"hasDelivery"`
-	ConfiguredCI     bool     `json:"configuredCI"`
-	ConfiguredCD     bool     `json:"configuredCD"`
-	Integration      string   `json:"integration"`
-	Reviewer         *struct {
+	ConfigState         string          `json:"configState"`
+	IntendedIntegration string          `json:"intendedIntegration"`
+	PendingSummary      *PendingSummary `json:"pendingSummary"`
+	Revision            string          `json:"revision"`
+	ConfiguredEvaluate  bool            `json:"configuredEvaluate"`
+	Name                string          `json:"name"`
+	Repo                string          `json:"repo"`
+	Description         string          `json:"description"`
+	Registered          bool            `json:"registered"`
+	DefaultBranch       string          `json:"defaultBranch"`
+	CI                  bool            `json:"ci"`
+	CD                  bool            `json:"cd"`
+	Delivery            bool            `json:"delivery"`
+	DeliveryEligible    bool            `json:"deliveryEligible"`
+	DeliveryError       string          `json:"deliveryError"`
+	CheckStages         []string        `json:"checkStages"`
+	Error               string          `json:"error"`
+	Path                string          `json:"path"`
+	Disabled            bool            `json:"disabled"`
+	HasBoxci            bool            `json:"hasBoxci"`
+	HasDelivery         bool            `json:"hasDelivery"`
+	ConfiguredCI        bool            `json:"configuredCI"`
+	ConfiguredCD        bool            `json:"configuredCD"`
+	Integration         string          `json:"integration"`
+	Reviewer            *struct {
 		Effort string `json:"effort"`
 	} `json:"reviewer"`
 }
@@ -149,27 +167,19 @@ func (s *DashboardService) SelectProjectDirectory() (string, error) {
 }
 
 func (s *DashboardService) InspectProject(path string) (DashboardProject, error) {
-	var result struct {
-		Project DashboardProject `json:"project"`
-	}
-	if s.Problem != nil {
-		return result.Project, s.Problem
-	}
-	if s.Settings.Mode != "standalone" {
-		return result.Project, fmt.Errorf("中台模式不能登记本机项目")
-	}
-	if !filepath.IsAbs(path) {
-		return result.Project, fmt.Errorf("项目路径必须是绝对路径")
-	}
-	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
-	if status.Level == Down {
-		return result.Project, fmt.Errorf("本机 Worker 不在线")
-	}
-	err := callWorkerTimeout(status.generation, map[string]any{"action": "inspect-project", "path": filepath.Clean(path)}, &result, 75*time.Second)
-	return result.Project, err
+	return s.projectRequest(path, map[string]any{"action": "inspect-project"})
 }
 
-func (s *DashboardService) RegisterProject(path, description, integration, check, publish string) (DashboardProject, error) {
+func (s *DashboardService) RegisterProject(path, description, integration, check, publish string, draft bool) (DashboardProject, error) {
+	return s.projectRequest(path, map[string]any{"action": "register-project", "draft": draft,
+		"description": description, "integration": integration, "check": check, "publish": publish})
+}
+
+func (s *DashboardService) ConfirmProject(path, revision, repo string) (DashboardProject, error) {
+	return s.projectRequest(path, map[string]any{"action": "confirm-project", "revision": revision, "repo": repo})
+}
+
+func (s *DashboardService) projectRequest(path string, request map[string]any) (DashboardProject, error) {
 	var result struct {
 		Project DashboardProject `json:"project"`
 	}
@@ -186,8 +196,8 @@ func (s *DashboardService) RegisterProject(path, description, integration, check
 	if status.Level == Down {
 		return result.Project, fmt.Errorf("本机 Worker 不在线")
 	}
-	err := callWorkerTimeout(status.generation, map[string]any{"action": "register-project", "path": filepath.Clean(path),
-		"description": description, "integration": integration, "check": check, "publish": publish}, &result, 75*time.Second)
+	request["path"] = filepath.Clean(path)
+	err := callWorkerTimeout(status.generation, request, &result, 75*time.Second)
 	return result.Project, err
 }
 

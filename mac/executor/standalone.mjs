@@ -2,12 +2,12 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { cicd, discoverLocal, inspectProject } from './local-projects.mjs'
+import { cicd, configHint, discoverLocal, inspectProject } from './local-projects.mjs'
 import { workerShip } from './cd-plan.mjs'
 import { decisionsFile } from './local-decision.mjs'
 import { scheduling, taskScheduler } from './task-scheduler.mjs'
 import { serveWorker } from '../cli/worker-ipc.mjs'
-import { changeProject, setWorkerEnabled } from '../cli/worker.mjs'
+import { changeProject, confirmProject, setWorkerEnabled } from '../cli/worker.mjs'
 
 const fileOf = path => join(dirname(path), 'worker-health.json')
 const interval = 5_000
@@ -64,12 +64,17 @@ export function standalone(path, settings, version, instance, { shared = schedul
         if (request?.action === 'inspect-project' && typeof request.path === 'string') {
           return { project: await inspectProject(settings, request.path, path) }
         }
+        if (request?.action === 'confirm-project' && typeof request.path === 'string') {
+          const project = await confirmProject(settings, request.path, { settingsPath: path, revision: request.revision, repo: request.repo })
+          void refresh()
+          return { project }
+        }
         if (request?.action === 'register-project' && typeof request.path === 'string' &&
             ['none', 'full', 'ci', 'cd', 'unregister'].includes(request.integration)) {
           const action = request.integration === 'unregister' ? 'unregister' : 'register'
           const project = await changeProject(settings, action, request.path, {
             description: request.description, integration: request.integration, check: request.check,
-            publish: request.publish, settingsPath: path,
+            publish: request.publish, draft: request.draft === true, settingsPath: path,
           })
           void refresh()
           return { project }
@@ -90,6 +95,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
         const { projects } = await discoverLocal(settings, { settingsPath: path })
         const project = projects.find(item => item.repo === repo && item.registered)
         if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
+        if (configHint(project)) throw Error(configHint(project))
         if (!project.ci && !project.cd) throw Error('项目仅登记，未启用 CI/CD')
         if (request.number !== undefined) {
           if (!Number.isSafeInteger(request.number) || request.number <= 0) throw Error('PR 编号无效')
@@ -111,7 +117,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
           const { projects, problems } = await discoverLocal(settings, { settingsPath: path })
           if (stopped) return
           discovery = { projects, problems }
-          problems.push(...await scheduler.scan(projects))
+          problems.push(...await scheduler.scan(projects.filter(p => p.configState === 'approved')))
           scan = { status: problems.length ? 'error' : 'ready', lastScan: Date.now(), registered: projects.filter(p => p.registered).length,
             problems: problems.length, error: problems.length ? `${problems[0].path}：${problems[0].error}` : null }
         } catch (error) {

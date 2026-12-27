@@ -58,17 +58,27 @@ async function original(ctx, tree, ref) {
     reports = await runCases(ctx, tree, data)
   } catch (error) {
     if (!(error instanceof EvalTestRunError)) throw error
+    diagnostic(task.number, `自修触发：${error.message}`)
     const repair = JSON.stringify({ ...data, diagnostic: error.message })
     const fixed = await generate({ ...input, repair })
     // 只修执行问题，不允许换掉用例、改预期或把验收降为疑点。
     const orderedCases = cases => [...cases].sort((a, b) => caseId(a).localeCompare(caseId(b)))
     if (JSON.stringify(orderedCases(fixed.cases)) !== JSON.stringify(orderedCases(data.cases))) throw Error('自修改变了评估用例')
-    if (fixed.files.length !== data.files.length || fixed.files.some(file => {
+    const weakened = fixed.files.find(file => {
       const before = data.files.find(item => item.path === file.path)
       return !before || weakenedExpectation(before.content, file.content)
-    })) throw Error('自修改弱化了可执行断言')
+    })
+    if (fixed.files.length !== data.files.length || weakened) {
+      diagnostic(task.number, `拒绝自修：${weakened?.path ?? '测试文件数量变化'}，断言弱化`)
+      throw Error('自修改弱化了可执行断言')
+    }
     data = fixed
     reports = await runCases(ctx, tree, data)
+  }
+  if (data.cases.length && data.cases.every(item => item.kind === 'acceptance' &&
+    reports.merged.find(row => row.id === caseId(item))?.state === 'passed' &&
+    reports.baseline.find(row => row.id === caseId(item))?.state === 'passed')) {
+    throw Error('验收测试无法区分基线与合并结果')
   }
   const record = { head: task.head, base: task.branch, baseCommit: task.base, evaluation: data }
   const commit = await snapshot(task.head, [...data.files, { path: metadata, content: JSON.stringify(record) }])
@@ -81,8 +91,9 @@ async function original(ctx, tree, ref) {
 }
 
 function assertionCalls(source) {
-  const calls = [], matcher = /\b(?:assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*)?|expect|toEqual|toBe|toStrictEqual|toMatch|toThrow)\s*\(/g
+  const calls = [], matcher = /\b(?:assert(?:\.[A-Za-z_$][\w$]*|_[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*Equal|strictEqual|deepEqual|deepStrictEqual|ok|expect)\s*\(/g
   for (const match of source.matchAll(matcher)) {
+    const name = match[0].slice(0, match[0].indexOf('(')).trim()
     const open = (match.index ?? 0) + match[0].lastIndexOf('(')
     let depth = 0, quote = '', escaped = false, end = -1
     for (let i = open; i < source.length; i++) {
@@ -97,16 +108,67 @@ function assertionCalls(source) {
       if (char === '(') depth++
       else if (char === ')' && --depth === 0) { end = i + 1; break }
     }
-    if (end > 0) calls.push(source.slice(match.index, end).replace(/\s+/g, ' '))
+    if (end < 0) continue
+    const raw = source.slice(match.index, end)
+    const args = splitArguments(source.slice(open + 1, end - 1))
+    if (name === 'expect') {
+      const chain = /^\s*\.\s*(toBe|toEqual|toStrictEqual|toThrow)\s*\(/.exec(source.slice(end))
+      if (!chain) continue
+      const start = end + chain[0].lastIndexOf('(')
+      let level = 0, close = -1
+      for (let i = start; i < source.length; i++) {
+        if (source[i] === '(') level++
+        else if (source[i] === ')' && --level === 0) { close = i + 1; break }
+      }
+      if (close > 0) calls.push({ name: chain[1], args: [args[0], ...splitArguments(source.slice(start + 1, close - 1))] })
+      continue
+    }
+    calls.push({ name, args, raw })
   }
   return calls
 }
 
+function splitArguments(source) {
+  const parts = []; let start = 0, depth = 0, quote = '', escaped = false
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i]
+    if (quote) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+      continue
+    }
+    if (char === '\'' || char === '"' || char === '`') quote = char
+    else if ('([{'.includes(char)) depth++
+    else if (')]}'.includes(char)) depth--
+    else if (char === ',' && depth === 0) { parts.push(source.slice(start, i).trim()); start = i + 1 }
+  }
+  if (source.slice(start).trim()) parts.push(source.slice(start).trim())
+  return parts
+}
+
+function alwaysTrue(call) {
+  const name = call.name.replace(/^assert\./, '')
+  const args = call.args.map(value => value.replace(/\s+/g, ''))
+  const truthy = value => /^(?:true|[1-9]\d*(?:\.\d+)?|['"`][^'"`]+['"`])$/.test(value)
+  if (['ok', 'assert'].includes(name) && args.length === 1) return truthy(args[0])
+  return (['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual', 'toBe', 'toEqual', 'toStrictEqual'].includes(name) || name.endsWith('Equal')) &&
+    args.length >= 2 && (args[0] === args[1] || args.slice(0, 2).every(value => /^(?:true|false|null|undefined|\d+(?:\.\d+)?|['"`][^'"`]*['"`])$/.test(value)) && args[0] === args[1])
+}
+
 function weakenedExpectation(before, after) {
   const oldCalls = assertionCalls(before), newCalls = assertionCalls(after)
-  // 生成文件可能在断言体之外就无法执行；这种情况下允许修复补回声明的断言。
-  // 一旦原件已有可执行断言，调用数量和逐调用内容都必须保持不变。
-  return oldCalls.length > 0 && (oldCalls.length !== newCalls.length || oldCalls.some((call, index) => call !== newCalls[index]))
+  const exceptional = calls => calls.filter(call => /rejects|throws|toThrow/.test(call.name)).length
+  const oldAlways = oldCalls.filter(alwaysTrue).length
+  return (oldCalls.length > 0 && newCalls.length < oldCalls.length) ||
+    exceptional(newCalls) < exceptional(oldCalls) || newCalls.filter(alwaysTrue).length > oldAlways
+}
+
+function diagnostic(pr, reason) {
+  const summary = String(reason).split(/[\r\n\t]/, 1)[0]
+    .replace(/\b(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180)
+  console.error(`[bruma eval] PR #${pr}: ${summary}`)
 }
 
 async function runCases(ctx, tree, data, cases = data.cases) {
@@ -244,10 +306,14 @@ async function runCI(ctx) {
       await io.check(reason)
       return { state: 'repair', reason }
     }
-    if (error instanceof SnapshotFailure) return verify(error.message)
+    if (error instanceof SnapshotFailure) {
+      diagnostic(task.number, error.message)
+      return verify(error.message)
+    }
     if (!checked) return retry('合并快照或评估原件未能核实')
     const summary = error instanceof Error ? error.message.replace(/[\r\n\t]+/g, ' ').slice(0, 220) : String(error).slice(0, 220)
     const reason = error instanceof ModelMissing ? '未配置评估模型' : `评估原件、模型或报告无法核实：${summary}`
+    diagnostic(task.number, reason)
     await io.insufficient(reason)
     return verify(reason)
   }

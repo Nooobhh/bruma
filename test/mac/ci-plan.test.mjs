@@ -214,6 +214,40 @@ test('错误 import 只自修一轮，合并和基线都跑通才保存修好的
   assert.equal(g('show', `${sha}:${file.path}`), file.content.trim())
 })
 
+test('自修拒绝自定义和 expect 恒真断言、删除异常断言，且不推原件', async t => {
+  const originals = [
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'pr6Equal(value, value)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'expect(value).toBe(value)'),
+    file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.ok(true)'),
+  ]
+  for (const content of originals) {
+    const f = setup(t)
+    f.state.answer.files = [broken]
+    f.state.repaired = { files: [{ ...file, content }], cases: [item], gaps: [] }
+    assert.equal((await f.run()).state, 'verify')
+    assert.equal(f.g('ls-remote', 'origin', ref), '')
+  }
+  const f = setup(t)
+  const rejecting = { ...file, content: `import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { value } from '../../missing.mjs'\ntest('value', async () => assert.rejects(() => value(), /failure/))\n` }
+  f.state.answer.files = [rejecting]
+  f.state.repaired = { files: [{ ...file, content: file.content.replace('assert.equal(value, 2)', 'assert.ok(value)') }], cases: [item], gaps: [] }
+  assert.equal((await f.run()).state, 'verify')
+  assert.equal(f.g('ls-remote', 'origin', ref), '')
+})
+
+test('合法自修可补参数、改变量并新增真实断言，之后正常推送原件', async t => {
+  const f = setup(t)
+  f.state.answer.files = [broken]
+  const before = `import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { value } from '../../missing.mjs'\nconst fn = (...args) => args.length === 3 ? Promise.reject(new Error('failure')) : Promise.resolve()\ntest('value', async () => { assert.equal(value, 2); await assert.rejects(() => fn({}, '.'), /failure/) })\n`
+  const content = before.replace('../../missing.mjs', '../../value.mjs')
+    .replace('fn({}, \'.\')', "fn({}, '.', { settingsPath: 'test' })")
+    .replace('assert.equal(value, 2)', 'assert.equal(value, 2); assert.ok(value > 0)')
+  f.state.answer.files = [{ ...file, content: before }]
+  f.state.repaired = { files: [{ ...file, content }], cases: [item], gaps: [] }
+  assert.equal((await f.run()).state, 'success')
+  assert.notEqual(f.g('ls-remote', 'origin', ref), '')
+})
+
 test('自修不能把断言改成恒真或删除可执行预期', async t => {
   for (const content of [
     file.content.replace('../../value.mjs', '../../missing.mjs').replace('assert.equal(value, 2)', 'assert.equal(value, value)'),

@@ -36,7 +36,7 @@
 
 独立安装只更新已经存在的 hook 脚本，不替你挂新 hook。已加载旧脚本的后台进程不受文件替换影响；从旧版切换前要等它们退出。新版补发每批发送前都核对模式；已发出的请求不能撤回，成功确认的批次照常清理，未发的留在本机。要安装或整理挂载再运行 `bruma hooks install`；独立模式只保留本机交接和检查，不挂 Alma、不自动唤醒、不上传进度或补发旧记录。公开仓库推送保护仍会在装 hook 时查 GitHub。
 
-**本机项目。** 独立 Worker 启动时读取手动登记清单，此后每轮结束约 90 秒复查清单。首次升级时从 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库补录已有 `.bruma/project.yml` 或 `.bruma/project.yml.disabled` 的项目，写入 `project-paths/.migrated` 后不再扫描项目根。项目页和概览只显示已登记或已注销的项目；点击「登记新项目」后，macOS 原生目录选择器默认从用户主目录 `~/` 打开。选定目录后只检查该仓库，不遍历磁盘；取消选择不会写入配置，保存登记时才修改项目配置。`bruma project list` 可查看 Worker 范围内的发现状态。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub 仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
+**本机项目。** 独立 Worker 启动时读取手动登记清单，此后每轮结束约 90 秒复查清单。首次升级时从 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库补录已有 `.bruma/project.yml` 或 `.bruma/project.yml.disabled` 的项目，写入 `project-paths/.migrated` 后不再扫描项目根。项目页和概览只显示已登记或已注销的项目；点击「登记新项目」后，macOS 原生目录选择器每次打开都读取「设置 → 项目目录 → 默认项目目录」（`projectsRoot`，默认 `~/Project`），保存后无需重启。支持绝对路径、`~`、`~/…` 和相对主目录的路径；指定位置不存在或不是目录时回到用户主目录。选定目录后只检查该仓库，不遍历磁盘；取消选择不会写入配置，保存登记时才修改项目配置。`bruma project list` 可查看 Worker 范围内的发现状态。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub 仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
 
 ```sh
 bruma project register --description "一句话说明项目"  # 在仓库或其 worktree 内运行，也可以显式给目录
@@ -82,7 +82,7 @@ ci:
     junit: $OUT/eval.xml
 ```
 
-- `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。在 Bruma.app 的「设置 → 评估模型」里填写 API 地址、模型名和 API Key，重启应用后生效。密钥保存在 macOS 钥匙串里，不放进项目。独立 Worker 只用一个模型生成行为测试，失败不切换模型，也没有批评环节。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
+- `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。在 Bruma.app 的「设置 → 评估模型」里填写 API 地址、模型名和 API Key，重启应用后生效。应用把密钥以明文保存在 `~/.local/share/bruma/secrets.json`（权限 `0600`），通过标准输入传给执行方，不写入项目或环境变量。文件权限不能隔离同一用户的其他进程。升级后不读取或迁移旧密钥存储，若此前只在那里保存过密钥，请重新填写一次。独立 Worker 只用一个模型生成行为测试，失败不切换模型，也没有批评环节。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
 - 执行方 fetch 最新默认分支和 PR，在分离检出里合成待测提交。BoxCI 的 `--config` 指向主仓库，输入是临时 HEAD 的归档。默认在当前 Worker 的临时目录执行所有阶段（省略 `ci.box`，或写 `worker`、`local`）。临时目录不是沙箱，项目代码和模型生成的测试都会在本机运行。命令和环境变量中不要放密钥。评估报告放在 `$OUT` 顶层，Mac 需要 `/usr/bin/xmllint`。
 - 需要远端执行时写 `ci.box: 4c8g`（换成实际 InstaBox 机器名）。可用 `ci.local: [test]` 让轻阶段留在本机；一轮只要有一个阶段不在列表里，整轮上机器。`--box <机器名>` 强制远端，`--box worker` 或 `--box local` 强制本机，均覆盖项目设置；`BOXCI_BOX` 不再选择机器。
 - `bruma/check` 记普通检查，`bruma/eval/…` 记逐例结果，`bruma/review` 记结论；状态在 PR 头提交上，绑定默认分支提交和配置版本。PR 评论列出对照结果和失败复现方法。原件放在 `refs/bruma/eval/<编号>`，不推作者分支、不改草稿或标签。需要 GitHub 状态、评论和创建该引用的权限。
@@ -163,7 +163,9 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 
 ### Mac 上的个人设置
 
-哪些仓库算你的开发项目、哪些机器是线上，写在同一份 `~/.local/share/bruma/executor.json` 里（`bruma app install` 写的那份，装好后手动加这几项；没装 Bruma.app 也可以自己建）。执行方、拦截和同步的 hook、`bruma init` 都读它，没写的按默认：
+独立模式的项目设置只保留「默认项目目录」，用于手动登记时选择起始位置，不限制登记范围。保存设置时会移除下例中的 `owners`、`exclude`、`production`、`confirmPaths`、`evaluationBox`。高风险路径请迁至各项目 `.bruma/project.yml` 的 `lanes.confirm`，执行机器改用 `ci.box`（默认本机）。
+
+中台模式仍可配置哪些仓库算你的开发项目、哪些机器是线上，写在同一份 `~/.local/share/bruma/executor.json` 里（`bruma app install` 写的那份，装好后手动加这几项；没装 Bruma.app 也可以自己建）。执行方、拦截和同步的 hook、`bruma init` 都读它，没写的按默认：
 
 ```json
 {
@@ -183,8 +185,8 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 - `owners`：不限制独立 Worker 登记或接入。中台模式下，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
 - `exclude`：不影响独立 Worker 登记或 Hook。中台模式下，项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
-- `evaluate`：只配置一个评估模型。为兼容旧配置仍使用数组，只读取第一项，保存设置时只保留这一项。`model` 是网关模型名，`env` 是钥匙串账户名，旧安装也可从同名环境变量或 `jev.env` 读取密钥。API 地址使用 `modelBaseURL`，未设置时读取 `JEV_BASE_URL`。
-- `evaluationBox`：评估检查使用的执行目标，默认 `worker`。
+- `evaluate`：只配置一个评估模型。为兼容旧配置仍使用数组，只读取第一项，保存设置时只保留这一项。`model` 是网关模型名，`env` 是本机密钥文件中的键名。未保存时可回退到同名环境变量，中台模式还可从 `~/.config/bruma/jev.env` 读取密钥。API 地址使用 `modelBaseURL`，未设置时读取 `JEV_BASE_URL`。
+- `evaluationBox`：中台模式的评估执行目标，默认 `worker`。
 - `confirmPaths`：旧中台的确认路径。独立 Worker 使用项目的 `lanes.confirm`。
 
 hook 每次现读，改了马上生效；执行方起来时读，改了要重起 Bruma.app 才认。

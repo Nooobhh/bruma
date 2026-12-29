@@ -13,9 +13,6 @@ type SecretStore interface {
 	Set(account, value string) error
 }
 
-// macOS 版本由 keychain_darwin.go 提供，测试用内存实现。
-var LoginKeychain SecretStore
-
 type ModelConfig struct {
 	Store   SecretStore
 	EnvFile string
@@ -97,11 +94,11 @@ func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]s
 	for account := range modelAccounts(mode, models) {
 		var value string
 		if m.Store != nil {
-			keychainValue, err := m.Store.Get(account)
+			stored, err := m.Store.Get(account)
 			if err != nil {
 				return nil, fmt.Errorf("读取模型密钥 %s 失败：%w", account, err)
 			}
-			value = keychainValue
+			value = stored
 		}
 		if value == "" {
 			value = fallback(account)
@@ -111,7 +108,7 @@ func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]s
 	return values, nil
 }
 
-// 守护进程重启子进程时仍用应用启动时的快照。Hub 密钥通过 stdin，独立 Worker 用 Keychain 注入模型密钥。
+// 两种模式都通过 stdin 传递模型密钥。重启子进程时仍用应用启动时的快照。
 func (m ModelConfig) RuntimeInput(settings Settings, inherited []string) ([]byte, []string, error) {
 	values, err := m.values(settings.Mode, settings.Evaluate)
 	if err != nil {

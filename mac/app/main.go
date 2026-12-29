@@ -53,7 +53,10 @@ func main() {
 		problem = settings.RecordMode(share)
 	}
 
-	models := bruma.ModelConfig{Store: bruma.LoginKeychain, EnvFile: filepath.Join(home, ".config", "bruma", "jev.env"), Lookup: os.Getenv}
+	models := bruma.ModelConfig{
+		Store:   bruma.FileSecretStore{Path: filepath.Join(share, "secrets.json")},
+		EnvFile: filepath.Join(home, ".config", "bruma", "jev.env"), Lookup: os.Getenv,
+	}
 	var input []byte
 	var env []string
 	if problem == nil && !check {
@@ -126,7 +129,7 @@ func main() {
 			CanChooseDirectories: true,
 			CanChooseFiles:       false,
 			ShowHiddenFiles:      true,
-			Directory:            home,
+			Directory:            bruma.PickerDirectory(path, home),
 			Title:                "选择 Git 项目目录",
 			Message:              "选择一个 Git 仓库目录",
 			ButtonText:           "选择",

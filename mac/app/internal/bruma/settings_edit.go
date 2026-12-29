@@ -139,12 +139,6 @@ func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, 
 	if err := validateSettingsInput(input); err != nil {
 		return EditableSettings{}, err
 	}
-	if s.Settings.Mode == "hub" && input.Mode == "standalone" {
-		return EditableSettings{}, fmt.Errorf("不能在运行中的中台 Worker 上切换到本机模式，请先停止 Bruma.app 后用 bruma app install 切换")
-	}
-	if s.Settings.Mode == "standalone" && input.Mode == "hub" {
-		return EditableSettings{}, fmt.Errorf("不能在运行中的本机 Worker 上切换到中台模式，请先停止 Bruma.app 后用 bruma app install 切换")
-	}
 	raw, err := readSettingsObject(s.SettingsPath)
 	if err != nil {
 		return EditableSettings{}, err

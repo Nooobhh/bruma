@@ -183,7 +183,7 @@ func TestSaveSettingsRejectsMultipleEvaluationModels(t *testing.T) {
 	}
 }
 
-func TestSaveSettingsRejectsInvalidInputAndModeSwitch(t *testing.T) {
+func TestSaveSettingsRejectsInvalidInput(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "executor.json")
 	if err := os.WriteFile(path, []byte(`{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"hub","hub":"http://hub"}`), 0o600); err != nil {
@@ -194,11 +194,6 @@ func TestSaveSettingsRejectsInvalidInputAndModeSwitch(t *testing.T) {
 	bad.WorkRoot = ""
 	if _, err := service.SaveSettings(bad); err == nil {
 		t.Fatal("空工作目录应被拒绝")
-	}
-	bad = testSettingsInput()
-	bad.Mode = "standalone"
-	if _, err := service.SaveSettings(bad); err == nil {
-		t.Fatal("运行中的模式切换应被拒绝")
 	}
 }
 

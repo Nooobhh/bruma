@@ -96,6 +96,17 @@ ci:
 - `cd.publish` 是在 Mac 目标检出里执行的发布命令，`BRUMA_COMMIT` 是实际目标 SHA。`cd.health` 应输出一行含 `version` 的 JSON，版本须能与目标提交比较。已包含目标就不发；发布前版本不明也不发。未配置 `health` 时只报告“发布命令成功，未核验”。这些命令在本机执行，临时检出不是沙箱；不要把发布放进 BoxCI。
 - 合入提交的 `bruma/version` 记目标，`bruma/publish` 依次记录意图、命令结果和核验结果。中断或结果不明只核对、不重发；明确失败间隔至少 10 分钟，最多执行 3 次。退出码 3 表示还有人工步骤，不自动重试。没有默认的自部署、探活或回滚命令。
 
+**只升级这台 Mac 上的 Bruma：** 已安装独立 Worker 且 `bruma health` 能报出当前提交时，可在 Bruma 项目的本机 `cd` 配置中加入：
+
+```yaml
+cd:
+  merge: squash
+  publish: ./scripts/deploy-local.sh
+  health: bruma health
+```
+
+脚本从目标检出同步到 `~/.local/share/bruma/release`，写入 `VERSION`，按锁文件更新依赖，刷新已有软链并重装 Hook。不读 `deploy.env`，不走 SSH 或中台。没有 LaunchAgent 时跳过应用安装；已有应用热换失败时，若有 `release.prev`，恢复上一版并重装旧 Hook 和应用，发布仍报失败。独立模式的 `bruma health` 输出含 `version` 的单行 JSON，离线退出码为 1，不能作为发布成功的依据。
+
 **中台模式：**
 
 执行方由 Bruma.app（`mac/app/`）跑着：Bruma.app 常驻 Mac 菜单栏，登录就起，崩了由 launchd 拉起（LaunchAgent `io.github.nooobhh.bruma`）；中台模式下它守着可选的 SSH 通道（本机 4517 转到中台）和执行方（`node bin/executor.mjs`），哪个退出了就重起。中台模式下，Bruma 每 10 秒查询一次中台。点开雁群图标可看面板上的状态灯，右键菜单的第一行会显示当前状态。绿色表示执行方在线，黄色表示中台可达、执行方还在连接，红色表示连不上中台。退出后用 `bruma app install` 或从 Finder 打开再起。

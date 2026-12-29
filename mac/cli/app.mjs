@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 /** LaunchAgent 的标签，也是 Bruma.app 的应用标识（没有自己的域名，按 GitHub 地址反写）。 */
 export const APP_LABEL = 'io.github.nooobhh.bruma'
@@ -20,6 +21,21 @@ ${body}
 </dict>
 </plist>
 `
+
+/** bootout 返回时应用可能还在等执行方退出，只有 print 返回 113 才能删 LaunchAgent。 */
+export async function waitServiceStopped(launchctl, target, { intervalMs = 250, timeoutMs = 15_000 } = {}) {
+  const deadline = performance.now() + timeoutMs
+  for (;;) {
+    const { status } = launchctl('print', target)
+    if (status === 113) return
+    const remaining = deadline - performance.now()
+    if (status !== 0 || remaining <= 0) {
+      const reason = status === 0 ? 'Bruma.app 没停掉（等待超时）' : `无法确认 Bruma.app 已停下（查询状态：${status}）`
+      throw new Error(`${reason}，LaunchAgent 留着；看 launchctl print ${target}`)
+    }
+    await delay(Math.min(intervalMs, remaining))
+  }
+}
 
 /** 登录就起；崩了（退出码不是 0）launchd 拉起，菜单里点“退出”（退出码 0）就不拉起。Bruma.app 退出时 launchd 收掉它进程组里剩下的子进程。 */
 export function launchAgent({ program, log }) {

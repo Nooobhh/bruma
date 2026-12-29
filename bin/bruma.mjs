@@ -300,7 +300,7 @@ function executorSettings(before) {
  * Bruma.app 等执行方换完、手上的活都完了退出时，看到 .app 换了就自己退出，由 launchd 用新的重起。 */
 async function app() {
   const [action] = need(1, 'install 或 remove')
-  const { BUILD_ARGS, BUILD_ENV, APP_LABEL, agentPath, infoPlist, launchAgent, legacyHub, stamp } = await import('../mac/cli/app.mjs')
+  const { BUILD_ARGS, BUILD_ENV, APP_LABEL, agentPath, infoPlist, launchAgent, legacyHub, stamp, waitServiceStopped } = await import('../mac/cli/app.mjs')
   const { spawnSync } = await import('node:child_process')
   const share = join(homedir(), '.local', 'share', 'bruma')
   const agent = agentPath(homedir())
@@ -308,8 +308,7 @@ async function app() {
   const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' })
   if (action === 'remove') {
     launchctl('bootout', target)
-    // 跑着的 Bruma.app 只有 launchd 起的那个（别的打开方式都交给 launchd 起），launchd 里没了才算停掉
-    if (launchctl('print', target).status === 0) { console.error('Bruma.app 没停掉（launchd 里还有它），LaunchAgent 留着；看 launchctl print ' + target); process.exit(1) }
+    await waitServiceStopped(launchctl, target)
     rmSync(agent, { force: true })
     show({ ok: true }, '已停掉 Bruma.app、不再自启：执行方和通道也停了，要再起就跑 bruma app install')
     return

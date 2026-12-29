@@ -38,7 +38,7 @@ function setup(t) {
   const settings = join(share, 'executor.json'), health = join(share, 'worker-health.json')
   const calls = join(home, 'calls'), preload = join(home, 'trap.cjs')
   mkdirSync(share, { recursive: true }); mkdirSync(bin)
-  for (const dir of ['bin', 'mac', 'shared', 'server', 'package.json']) cpSync(join(root, dir), join(release, dir), { recursive: true })
+  for (const dir of ['bin', 'mac', 'shared', 'package.json']) cpSync(join(root, dir), join(release, dir), { recursive: true })
   symlinkSync(nodeModules, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v1')
   // 不只断网：任何地址的 fetch、底层连接、意外启动的命令都留下记录。

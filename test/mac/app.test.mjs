@@ -92,7 +92,7 @@ function fakeApp(hupFile) {
 test('app install：算装好要见到这台执行方以这份代码的版本在线；在跑的发 SIGHUP、不改它的设置；新构建的自检过才换；remove 停掉了才算', async () => {
   // 发布目录用一份临时的副本：要写 VERSION
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'app-home-'))), release = join(home, 'release')
-  for (const dir of ['bin', 'mac', 'server', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
+  for (const dir of ['bin', 'mac', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
   cpSync(join(REPO, 'package.json'), join(release, 'package.json')); symlinkSync(NODE_MODULES, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v2\n')
   const bin = join(home, 'fakebin'), log = join(home, 'calls.log'), pidFile = join(home, 'app.pid'), loaded = join(home, 'loaded'), hup = join(home, 'hup')

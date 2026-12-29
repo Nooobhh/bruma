@@ -2,7 +2,7 @@
  * 盯 Alma 的升级，分两档。第一档是接口检查：bruma 用到的 Alma 本机接口都没有文档，Alma 一天能发两三个版本，改了格式不会告诉谁，
  * 有几处读不懂时还会悄悄当成“没有”（统筹的登记当没有子会话、休眠当没睡着）。所以 Alma 每换一个版本，执行方把这些接口只读地调一遍，
  * 看回的东西还认不认得：都认得只记一笔；认不得的由执行方通知你，并递一条需求给中台开单修（见 mac.ts 的 watchAlma）。
- * 只查读的接口：写的（叫醒、归档对话、建定时任务）调一下就有副作用，留给每周的审计。
+ * 只查读的接口：写的（叫醒、归档对话）调一下就有副作用，留给每周的审计。
  * 新调 Alma 的一个接口，要在这里加检查，或者写进 `WRITES` 说明为什么不查；测试会扫源码核对。
  * 第二档是审计：Alma 换过版本、且距上次审计满 7 天，递一张调研的需求给中台，对照 bruma 的依赖读新版的说明和代码（`auditRequest`）。
  */
@@ -61,17 +61,6 @@ export function almaProbes(base: string, send: typeof fetch = fetch, leads: stri
       },
     },
     { name: '会话休眠', paths: ['/api/herdr/sleeping'], async check() { await almaSleep(root, send).asleep() } },
-    {
-      // alma-channel.ts 发通知：看有没有建过、跑完没有，往哪个主对话说。
-      name: '通知用的定时任务和主对话', paths: ['/api/cron/jobs', '/api/cron/jobs/', '/api/personal'],
-      async check() {
-        const jobs = await get('/api/cron/jobs')
-        if (!Array.isArray(jobs) || !jobs.every(job => typeof job?.id === 'string' && typeof job.name === 'string')) throw unreadable('定时任务列表')
-        if (jobs.length && !Array.isArray(await get(`/api/cron/jobs/${encodeURIComponent(jobs[0].id)}/runs?limit=1`))) throw unreadable('定时任务的运行记录')
-        const personal = await get('/api/personal')
-        if (typeof (personal?.settings?.threadId ?? personal?.threadId) !== 'string') throw unreadable('主对话')
-      },
-    },
     {
       // guard.mjs 的 almaWorkspace：Alma 的项目线程跑命令时，拦截规则靠它知道在哪个目录。它查不到只当在家目录，不出声。
       name: '线程所在的项目目录', paths: ['/api/threads', '/api/workspaces/'],
@@ -175,7 +164,7 @@ export function auditRequest(audit: Audit): { id: string; title: string; text: s
       '逐项看：',
       '- 本机接口：mac/executor/alma-watch.ts 检查的读接口（每次换版本第一档已经查过格式，这里看行为变没变），和 WRITES 里不查的写接口（叫醒会话、归档对话）的参数和返回',
       '- 统筹：Alma 的统筹登记 leads.json（mac/hooks/guard.mjs 的 leadRegistry）、`alma lead archive` 标做完的含义、统筹模式开关记在哪、统筹模式的拦截（lead-gate）放不放行 bruma 用到的命令',
-      '- alma 命令行：发通知用的 alma cron add、remove（server/hub/alma-channel.ts，中台 notify: alma 时用），拦截规则认的 alma board、alma lead、alma herdr 这些命令和参数（mac/hooks/guard.mjs）',
+      '- alma 命令行：拦截规则认的 alma board、alma lead、alma herdr 这些命令和参数（mac/hooks/guard.mjs）',
       '- Alma 管 herdr 会话的做法：休眠和叫醒、收会话、跟进、按 herdr.space 标签认工作区（项目 CLAUDE.md “执行方与 Bruma.app”一节记着现在的认识）',
       '- Alma 的 hook（~/.config/alma/hooks.json）',
       '- 新能力：能让 bruma 少做事的，或者会绕过 bruma 流程的（比如在 Alma 里直接合并 PR）',

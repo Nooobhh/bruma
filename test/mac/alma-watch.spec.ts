@@ -12,9 +12,6 @@ function fakeAlma() {
   const world: Record<string, unknown> = {
     '/api/herdr/workspaces': { workspaces: [{ chats: [{ pane_id: 'hc:t1' }] }, { chats: [] }] },
     '/api/herdr/sleeping': { panes: [] },
-    '/api/cron/jobs': [{ id: 'j1', name: 'bruma 中台 · 已上线 · 1234abcd' }],
-    '/api/cron/jobs/j1/runs': [],
-    '/api/personal': { settings: { threadId: 'main-1' } },
     '/api/threads': [{ id: 'th0', workspaceId: null }, { id: 'th1', workspaceId: 'w1' }],
     '/api/threads?ids=th1': [{ id: 'th1', workspaceId: 'w1' }],
     '/api/workspaces/w1': { id: 'w1', path: '/Users/me/Project/acme' },
@@ -45,9 +42,6 @@ describe('Alma 接口检查', () => {
       ['统筹的登记', (_, leads) => { leads.leads['herdr:hc:t7n'].children[1].createdAt = '2026-12-07' }],
       ['herdr 会话列表', world => { world['/api/herdr/workspaces'] = { workspaces: [{ panes: [{ pane_id: 'hc:t1' }] }] } }],
       ['会话休眠', world => { world['/api/herdr/sleeping'] = { sleeping: [] } }],
-      ['通知用的定时任务和主对话', world => { world['/api/cron/jobs'] = { jobs: [] } }],
-      ['通知用的定时任务和主对话', world => { delete world['/api/cron/jobs/j1/runs'] }],
-      ['通知用的定时任务和主对话', world => { world['/api/personal'] = { settings: { thread: 'main-1' } } }],
       ['线程所在的项目目录', world => { world['/api/threads'] = [{ id: 'th1', workspace: 'w1' }] }],
       ['线程所在的项目目录', world => { world['/api/threads?ids=th1'] = { id: 'th1', workspaceId: 'w1' } }],
       ['线程所在的项目目录', world => { world['/api/workspaces/w1'] = { id: 'w1', folder: '/Users/me/Project/acme' } }],
@@ -69,7 +63,7 @@ describe('Alma 接口检查', () => {
     })
     const covered = new Set([...almaProbes('http://alma').flatMap(probe => probe.paths), ...Object.keys(WRITES)])
     // 检查自己用来找东西的路径（线程列表、/api/health）不算：查的就是别处调的。
-    const used = new Set(['server', 'mac', 'shared', 'bin'].flatMap(files).filter(file => !file.endsWith('alma-watch.ts'))
+    const used = new Set(['mac', 'shared', 'bin'].flatMap(files).filter(file => !file.endsWith('alma-watch.ts'))
       .flatMap(file => readFileSync(file, 'utf8').match(/\/api\/[\w/-]*/g) ?? []))
     expect(used.size).toBeGreaterThan(5)
     expect([...used].filter(path => !covered.has(path))).toEqual([])
@@ -173,7 +167,7 @@ describe('第二档：Alma 换过版本、满 7 天才审一次', () => {
     const request = auditRequest({ from: { version: '0.4.1399', at: '2026-12-01T02:18:44.008Z' }, to: '0.4.1438' })
     expect(request.id).toBe('alma-audit-0.4.1438')
     expect(request.title).toBe('Alma 升级审计：0.4.1399 → 0.4.1438')
-    for (const part of ['从 0.4.1399（2026-12-01 审过）升到了 0.4.1438', '不改代码、不开 PR', 'WRITES', 'alma cron add', 'herdr.space', 'hooks.json',
+    for (const part of ['从 0.4.1399（2026-12-01 审过）升到了 0.4.1438', '不改代码、不开 PR', 'WRITES', 'alma lead', 'herdr.space', 'hooks.json',
       'alma-native-updater/release-notes.json', 'yetone/alma-releases', 'docs/specs/alma-audit-0.4.1438.md', '回报 ready']) {
       expect(request.text).toContain(part)
     }

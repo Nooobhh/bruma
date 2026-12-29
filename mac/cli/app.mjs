@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 /** LaunchAgent 的标签，也是 Bruma.app 的应用标识（没有自己的域名，按 GitHub 地址反写）。 */
 export const APP_LABEL = 'io.github.nooobhh.bruma'
-/** LaunchAgent 的位置：发布脚本（scripts/deploy.sh）按它在不在判断装没装 Bruma.app、要不要给执行方换代码。 */
+/** LaunchAgent 的位置：发布脚本（scripts/deploy-local.sh）按它在不在判断装没装 Bruma.app、要不要给执行方换代码。 */
 export const agentPath = home => join(home, 'Library', 'LaunchAgents', `${APP_LABEL}.plist`)
 /** go 的构建参数（后面接 -o 和输出位置）；带 cgo 构建要的环境：Wails 在 Mac 上用系统的 AppKit。 */
 export const BUILD_ARGS = ['build', '-tags', 'production', '-trimpath', '-buildvcs=false', '-ldflags=-w -s']

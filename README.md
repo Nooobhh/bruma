@@ -1,111 +1,82 @@
 <p align="center"><img src="mac/app/frontend/bruma.svg" width="96" alt=""></p>
 <h1 align="center">bruma</h1>
-<p align="center"><b>A local macOS Worker that registers projects, evaluates pull requests, and runs the CI/CD steps you enable.</b></p>
+<p align="center"><b>A lightweight macOS Worker for checking and delivering GitHub pull requests.</b></p>
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="docs/worker-pr-handoff.md">Worker flow</a> · <a href="https://github.com/Nooobhh/bruma/releases">Releases</a> · English · <a href="README.zh-CN.md">简体中文</a></p>
 
 ## Is it for you?
 
-You use coding agents such as Claude Code or Codex on a Mac and want one local Worker to keep project delivery predictable:
+If you develop with coding agents on a Mac, Bruma lets you decide which repositories get automated checks, merges, or releases. The agent opens a PR. A standalone Worker on your Mac handles the steps you enable.
 
-- **Agents develop normally.** They can commit, push a feature branch, and create or reuse a pull request.
-- **Projects opt in locally.** Bruma registers a repository and stores its CI/CD settings in an ignored `.bruma/` directory.
-- **Delivery is evidence-based.** One evaluation model generates behavioral tests; the Worker runs them against the base and merge snapshots before it proceeds.
-- **The Worker stays local.** It runs without a hub, SSH tunnel, or Alma. Model API keys stay outside your repositories.
-
-The legacy hub mode remains in the codebase for later refactoring, but it is not part of the standalone Worker workflow.
+For a full evaluation, one model writes behavioral tests. The Worker runs the same cases on the default branch and on the proposed merge. You can see what changed and reproduce failures without adding generated tests to the author’s branch.
 
 ## Quick start
 
-**1 · Install.** Use Node 22.18 or later. Building Bruma.app also requires Go 1.26 or later and the Xcode Command Line Tools.
+**1 · Install from the checkout.** You need macOS, Node.js 22.18+, Go 1.26+, Git and Xcode Command Line Tools. For GitHub delivery, authenticate the GitHub CLI (`gh`) with write access to the repository.
 
 ```bash
-npm install
+npm ci
+mkdir -p ~/.local/bin
 ln -s "$PWD/bin/bruma.mjs" ~/.local/bin/bruma
 ln -s "$PWD/bin/boxci.mjs" ~/.local/bin/boxci
-```
-
-**2 · Run the standalone Worker.** The first install defaults to standalone mode and starts Bruma.app as a login item.
-
-```bash
+export PATH="$HOME/.local/bin:$PATH"
 bruma app install
 bruma health
+```
+
+Bruma.app runs from `~/Applications/Bruma.app` and starts at login. Closing its window leaves the Worker running. To add optional coding agent checks, run `bruma hooks install`.
+
+**2 · Register a repository.** Choose it in Bruma.app’s Projects page or run this in a new project:
+
+```bash
+bruma project register --description "One sentence about the project"
 bruma project list
 bruma worker cicd status
 ```
 
-**3 · Register a project.** Use Bruma.app’s Projects page to choose a local Git repository, or run the CLI from that repository:
+Registration alone does not enable delivery. Configure the stages in the main checkout’s Git-ignored `.bruma/project.yml`. For evaluation, set the model endpoint, name and key in Bruma.app. Review the commands and paths before confirming activation in the app or with `bruma project confirm`. Changes to the approved configuration require confirmation again.
 
-```bash
-bruma project register --description "One sentence about the project"
-```
-
-Registration creates `.bruma/project.yml` and makes sure `.bruma/` is ignored. Registration alone does not enable CI/CD.
-
-## Project delivery
-
-Configure CI, CD, or both in Bruma.app. Automatic delivery requires all three conditions:
-
-1. The project is registered in the local Worker.
-2. The project enables CI or CD.
-3. The Worker’s global CI/CD switch is on.
-
-The intended handoff is:
-
-```text
-coding agent → commit and push a branch → create or reuse a PR
-    → hand the existing PR to Bruma
-    → Worker evaluates and runs the configured CI/CD
-    → merge and publish only when the project permits them
-```
-
-The existing PR is handed to the Worker with:
+**3 · Hand off an existing PR.** With the Worker online, the project confirmed for CI or CD and the global CI/CD switch on, open or reuse a PR against the default branch. The Worker periodically scans eligible PRs. To request processing now:
 
 ```bash
 bruma ship owner/repo#123
+bruma worker cicd status
+bruma pending
 ```
 
-The Worker rechecks project registration, repository identity, configuration, PR state, and the global switch before it runs. If evaluation or a required manual decision fails, it leaves the PR for correction or human handling.
+## What runs on a PR?
 
-See [Worker flow and implementation plan](docs/worker-pr-handoff.md) for the agreed responsibilities and next steps.
+| Project setting | Worker behavior |
+| --- | --- |
+| `none` | No automatic delivery. You can still run `boxci` manually. |
+| `ci` | Run the checks and evaluation selected by the project’s `lanes`. Never merge or publish. |
+| `cd` | Allow merges and configured releases without Bruma CI. |
+| `full` | Require the applicable CI results before CD. |
 
-## Mac app and dashboard
+`lanes.critical` forces the full path; `lanes.confirm` also requires a human decision before merging. If a generated test is wrong, submit evidence with `bruma dispute`. Only a person should resolve a pending decision in Bruma.app or with `bruma approve`.
 
-```bash
-node bin/bruma.mjs app install
-node bin/bruma.mjs health
-```
+See the [configuration and failure recovery guide](docs/worker-pr-handoff.md) and the [coding agent skill](skills/bruma/SKILL.md).
 
-Bruma.app is installed in `~/Applications/Bruma.app` and starts at login. The dashboard shows Worker health, registered projects, the CI/CD switch, queued tasks, and errors. Closing the window does not stop the Worker.
+## Where commands run
 
-## Hook status
-
-The Hook integration is planned separately. Its target behavior is deliberately narrow:
-
-- allow ordinary commits, branch pushes, and PR creation;
-- block an Agent’s direct PR merge and direct push to the default branch when the project is eligible for Bruma delivery;
-- tell the Agent to hand the existing PR to the Worker.
-
-Until that integration is implemented and installed, do not assume an Agent-side merge is blocked.
-
-## CI and evaluation
-
-Project CI configuration lives in the ignored `.bruma/project.yml`. A project can define local or remote stages, a check stage, and an evaluation stage. The evaluation model receives PR context and selected reference materials, but no tools or project secrets. The Worker runs the generated tests against the base and merge snapshots and records the evidence.
-
-Model credentials are stored in `~/.local/share/bruma/secrets.json` (a plaintext file with mode `0600`), not in the project directory. `.gitignore` prevents Git tracking but is not a process-level security boundary for the same user.
-
-## boxci
-
-`boxci` can run a project’s committed test and build stages on a dedicated machine. It does not deploy or upload secrets.
+`boxci` runs committed code in a local temporary directory by default. Set `ci.box` to an InstaBox machine for remote CI. A run stays local if all requested stages are in `ci.local`. Publishing runs from the Mac, not in `boxci`.
 
 ```bash
-boxci run test build
+boxci run test
 boxci status
 ```
 
-## Legacy hub mode
+From a linked worktree, use `boxci run --config <main-checkout>/.bruma/project.yml test` with the actual path.
 
-The repository still contains the former hub, ticket, notification, and remote deployment code for a later refactoring phase. This mode is not required by standalone Worker installation and is not the workflow described above.
+## Development
+
+Run `npm run typecheck && npm test` for TypeScript and Node.js checks, then `cd mac/app && go test ./internal/bruma && go vet .` for the app. With a local `test` stage covering these commands, run `boxci run test` instead.
+
+## Security and privacy
+
+- The model receives PR context, code changes, repository paths and selected examples. It has no tools. Test evidence and disputes can be visible on GitHub.
+- The model key is stored in `~/.local/share/bruma/secrets.json` (plaintext, mode `0600`). Neither Git ignore rules nor a temporary directory isolates processes running as your user.
+- Run only trusted code. Remote CI sends source to the selected machine. Keep credentials out of stage commands, inputs and logs.
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -1,42 +1,74 @@
 # 独立 Worker：从登记到交付
 
-这是当前 Bruma Worker 的工作约定和后续实现方案。中台模式、远端派工和同步暂缓重构，不是独立 Worker 的依赖，也不作为连接失败后的回退路径。
+Bruma 的唯一开发主线是 macOS 独立 Worker。Bruma.app 守护本机进程，Coding Agent 提交分支并创建 PR，Worker 执行项目允许的步骤。配置启用和争议裁决由人决定。
 
-## 当前能力
+## 登记与确认
 
-- Bruma.app 在 macOS 菜单栏常驻并守护本机 Worker；Worker 可独立运行，不需要中台、SSH 通道或 Alma。
-- 在 Bruma.app 的项目页登记本地 Git 项目，创建被 Git 忽略的 `.bruma/project.yml`；配置保存在项目本地，模型密钥保存在 `~/.local/share/bruma/secrets.json`（权限 `0600`）。
-- 项目配置可分别开启 CI、CD，Worker 另有本机 CI/CD 总开关。只有登记、项目开启 CI 或 CD、总开关开启三个条件同时满足时，项目才进入自动交付调度。
-- Worker 定期发现项目和 PR，按项目配置运行本机检查、模型评估、合并和发布；关闭总开关或注销项目不会删除项目文件。
-- 独立评估只使用一个模型。模型根据 PR 上下文生成行为测试，Worker 在基线和候选合并结果上运行测试并依据证据决定是否继续；没有 Codex PR 审查、Critic 或评估模型回退链。
-- Bruma.app 展示 Worker 在线状态、项目、CI/CD 开关、任务和错误；`bruma health`、`bruma project list`、`bruma worker cicd status` 可从命令行查看同一状态。
+1. 按 [README](../README.zh-CN.md) 安装，在 Bruma.app 的「项目」页登记 Git 仓库。只登记不交付。要起草 CI 配置，可在新项目中运行 `bruma project register --description "项目说明" --integration ci --draft`。
+2. 在主仓库被 Git 忽略的 `.bruma/project.yml` 补齐配置，去掉 `status: draft`。用 `git check-ignore -v .bruma/project.yml` 核对忽略规则。若配置已被跟踪，先停下核对，不把本机配置混进 PR。
+3. 在本机验证命令和报告。用户核对仓库、接入范围、执行位置、命令与关键路径后，在 Bruma.app 点击「确认启用」或亲自在终端运行 `bruma project confirm`。批准记录绑定仓库、接入范围和配置哈希，变更后需重新确认。
+4. `bruma health` 查在线情况和版本，`bruma project list` 查登记和配置状态，`bruma worker cicd status` 查总开关、任务和停因。只有已登记、确认启用 CI 或 CD 且总开关开启的项目才进入自动调度。
 
-## 目标交接流程
+接入需要指向 GitHub 的 `origin` 和有写权限的 `gh` 账号。仓库不属于当前账号时还需用户确认归属。关闭总开关不会撤销已发出的操作。
 
-```text
-Agent 编写代码 → 分支提交并推送 → Agent 创建或复用 PR
-    → Hook 拦截 Agent 的合并/直推默认分支
-    → Agent 执行 bruma ship <owner/repo#PR>
-    → Worker 重新检查准入、评估 PR、执行 CI/CD
-    → 通过后按项目配置合并和发布；失败则停在 PR 等待修改或人工处理
+## CI 配置示例
+
+以下示例假设项目使用 Node.js 内置测试器，测试无需安装额外依赖。`test` 只跑项目测试，`eval` 只跑生成的评估文件。只使用 `boxci`、不自动交付时设 `integration: none`。
+
+```yaml
+description: 示例项目，使用 Node.js 内置测试器
+integration: ci
+lanes:
+  critical: ["src/auth/**"]
+  confirm: ["migrations/**"]
+ci:
+  stages:
+    test: 'node --test test/*.test.mjs'
+    eval: 'node --test --test-reporter=junit .bruma/tests/*.mjs > "$OUT/eval.xml"'
+  check: test
+  evaluate:
+    stage: eval
+    dir: .bruma/tests
+    junit: eval.xml
 ```
 
-Agent 可以正常提交、推送和创建 PR。Hook 不拦截普通提交，也不要求通过“尝试合并”来创建 PR。Hook 后续单独接入，当前不假设本机 Agent 已安装 Bruma Hook。
+- `ci.check` 与 `ci.evaluate.stage` 必须指向不同的已定义阶段。可用 `ci.evaluate.examples` 指定默认分支上已有的参考文件。JUnit 报告放在 `$OUT` 顶层，测试失败也要写出报告并保留非零退出码。Mac 解析报告需要 `/usr/bin/xmllint`。
+- `boxci` 读取已提交的 HEAD，默认在本机临时目录执行。worktree 用 `boxci run --config <主仓>/.bruma/project.yml test`。指定 `ci.box` 后，只有整轮阶段均在 `ci.local` 中才留在本机，否则整轮送到指定机器。
+- 在 Bruma.app 的「设置 → 评估模型」填写 API 地址、模型名和密钥，下一次评估生效。密钥在 `~/.local/share/bruma/secrets.json`（明文 `0600`）。模型会收到项目说明、PR 标题与正文、代码差异、文件路径和参考材料，不获得工具。输入和命令不得包含密钥；临时目录不是沙箱。
 
-## 准入和安全边界
+### Go 项目如何输出 JUnit
 
-- 项目必须由 Bruma.app 登记，且 `.bruma/` 整个目录必须被 Git 忽略；已有被 Git 跟踪的旧配置必须人工核对后迁移。
-- Git ignore 只阻止 Git 跟踪，不提供同一 macOS 用户下的进程访问隔离；`.bruma/` 不放密钥，应用只把密钥写入本机密钥文件。
-- Worker 和 CLI 在真正执行交付时都要重新核验登记、项目配置、仓库身份、PR 状态和总开关，不能只信 Hook 的判断。
-- 未登记、仅登记、项目未开启 CI/CD、总开关关闭或 Worker 尚未支持的交付，不自动接管。过渡期若仍需旧交付，PR 停在远端，由 haze 手动合并。
+用 `go test -count=1 -json` 跑评估包，保存退出码，再用项目自备的转换器写 JUnit，最后返回原退出码。转换器应在两份快照上都可用。
 
-## 后续实现顺序
+每个评估文件只放一个顶层 `TestXxx`。JUnit `testcase` 的 `name` 用顶层函数名，`classname` 用仓库相对文件路径。把子测试输出归入父用例，保留断言、文件和行号；跳过标为 `skipped`，编译失败保留原诊断并标为 `error`，不要把所有失败都标成断言错误。
 
-1. 完成 Hook：允许提交、推送分支和创建 PR；拦截 PR 合并及直推默认分支，并提示复用 PR 后交给 Worker。
-2. 完成已有 PR 的 Worker 交接：`bruma ship <owner/repo#PR>` 只接受已有 PR，使用统一准入检查进入 Worker 队列。
-3. 补齐 Hook、CLI 和 Worker 的临时 GitHub 测试，覆盖未登记、CI-only、CD-only、双开、总开关关闭、合并拦截和评估失败。
-4. 清理独立路径仍会加载的旧 Hub 依赖；中台功能之后另开方案和重构，不在本阶段混入。
+## 从 PR 到评估结果
 
-## 验证边界
+Agent 推送功能分支，创建或复用同仓、面向默认分支的正式 PR。`bruma ship owner/repo#123` 请求立即处理已有 PR；不加 `--wait` 时，收到交接回执不代表交付成功。Worker 也会定期扫描。已安装的 Hook 会拦截接入项目中 Agent 自行合并或直推默认分支的操作；Worker 仍独立核验仓库、配置、PR 和开关。
 
-测试使用临时仓库和模拟 GitHub，不连接真实中台、不创建真实合并、不调用真实模型。当前 Worker 的 Go 设置测试通过；部分 Node 独立入口测试还需要修复测试夹具的 `yaml` 依赖隔离后再宣称全套通过。
+启用 CI 时，纯文档通常免检，小改动通常只跑普通检查。`lanes.critical` 和 `lanes.confirm` 命中时不享受这些豁免。完整流程通过普通检查后，由单一评估模型生成行为测试，Worker 在默认分支基线和候选合并快照上运行同一组用例，比较逐例结果。缺失报告或无法核实原件不等于通过。
+
+| 状态 | 下一步 |
+| --- | --- |
+| `repair` | 按 PR 评论里的基线、头提交和命令，在临时检出中复现。评估原件位于 `refs/bruma/eval/<PR>`。修复后推到原分支。 |
+| `manual` | 用 `bruma pending` 核对待裁决项。用户在 Bruma.app 处理，或运行 `bruma approve <裁决编号>`，拒绝时加 `--reject`。 |
+| `retry` | 等 Worker 重试；先看停因，不重复推送相同代码。 |
+
+评估预期与公开契约冲突时，按 [Agent 技能](../skills/bruma/SKILL.md) 用 `bruma dispute` 提交逐例证据。证据会写入 GitHub PR 评论，提交前脱敏。评论不是批准渠道。
+
+## 合并与发布
+
+`integration: ci` 不合并、不发布。`cd` 允许合并和配置的发布，不执行 Bruma CI。`full` 同时启用 CI 与 CD。`lanes.confirm` 命中时，合并前还需要本机人工裁决。
+
+例如，已安装 Bruma.app 的用户要通过 Bruma 仓库更新本机 Worker，可在上面的配置中将 `integration` 改为 `full`，再加入以下配置并重新确认。其他项目请使用自己的发布命令。
+
+```yaml
+cd:
+  merge: squash
+  publish: ./scripts/deploy-local.sh
+  health: bruma health
+```
+
+`cd.publish` 在 Mac 上的目标检出中执行，`BRUMA_COMMIT` 是目标提交。`cd.health` 应输出一行含 `version` 的 JSON。未配置探活时，命令成功不代表版本已核验。发布不交给 `boxci`。
+
+`deploy-local.sh` 更新 `~/.local/share/bruma/release/`、软链、Hook 和已安装的 Bruma.app，不负责首次安装。用 `bruma health` 核对在线状态和目标版本。

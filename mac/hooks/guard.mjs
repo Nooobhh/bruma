@@ -801,7 +801,7 @@ export function mainOf(root) {
 /** 取 YAML 映射中一个键的内容，并移除它的缩进层级。 */
 function yamlSection(text, key) {
   const lines = text.split('\n')
-  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
+  const at = lines.findIndex(line => new RegExp(`^["']?${key}["']?:`).test(line))
   if (at === -1) return undefined
   const tail = lines[at].slice(key.length + 1).trim()
   if (tail.startsWith('{')) return tail
@@ -817,7 +817,7 @@ function yamlSection(text, key) {
 /** 读取简单 YAML 列表值，支持行内列表和缩进列表。 */
 function yamlList(text, key) {
   const lines = text.split('\n')
-  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
+  const at = lines.findIndex(line => new RegExp(`^["']?${key}["']?:`).test(line))
   if (at === -1) return []
   const match = /^(\s*)[\w.-]+:\s*(.*?)(?:\s+#.*)?$/.exec(lines[at])
   if (!match) return []
@@ -839,7 +839,7 @@ function yamlList(text, key) {
 
 // 无独立 Worker 登记信息时，从当前层的简单 YAML 或行内映射读机器名。
 function boxOf(section) {
-  if (!section.startsWith('{')) return /^box:[ \t]*["']?([\w.-]+)/m.exec(section)?.[1]
+  if (!section.startsWith('{')) return /^["']?box["']?:[ \t]*["']?([\w.-]+)/m.exec(section)?.[1]
   const body = section.slice(1, section.lastIndexOf('}'))
   let depth = 0, quote = '', start = 0
   const entries = []

@@ -687,6 +687,8 @@ test('Hook 只从 ci 顶层读取 box，且识别带引号的键和值', () => {
     ['ci: { env: { box: remote-machine }, stages: { test: npm test } }', undefined],
     ['ci: { "box": "remote-machine", stages: { test: npm test } }', 'remote-machine'],
     ["ci: { 'box': 'remote-machine', stages: { test: npm test } }", 'remote-machine'],
+    ['"ci":\n  box: remote-machine\n  stages:\n    test: npm test\n', 'remote-machine'],
+    ["'ci':\n  'box': 'remote-machine'\n  stages:\n    test: npm test\n", 'remote-machine'],
   ]) {
     writeFileSync(file, config)
     const project = lookAt(root)

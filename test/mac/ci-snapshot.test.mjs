@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { boxRun, EvalTestRunError, Unavailable, withSnapshot, matchCases, reportRows, fromFile } from '../../mac/executor/ci-snapshot.mjs'
-import { junitCases, junitResults } from '../../mac/executor/junit.ts'
+import { assertionFailure, junitCases, junitResults } from '../../mac/executor/junit.ts'
 import { digest, file, fixture, item } from './ci-fixture.mjs'
 
 test('真实分叉合并和基线都从 HEAD 归档，主仓配置不进快照', async t => {
@@ -108,6 +108,37 @@ test('JUnit 不匹配显示空报告或前五条实际来源和名称', async ()
   assert.throws(() => matchCases([item], actual), error => error instanceof EvalTestRunError &&
     error.message.includes(`wrong0::${item.name}`) && /wrong4::other4/.test(error.message) && !/other5/.test(error.message))
   assert.throws(() => matchCases([item], [{ classname: item.file, name: 'another' }]), /::another/)
+})
+
+test('JUnit 将 Testing Library 查询不到或匹配多个元素识别为断言失败', async () => {
+  const failures = [
+    '<failure type="TestingLibraryElementError" message="Unable to find an element with the text: Save"/>',
+    '<failure type="TestingLibraryElementError" message="Found multiple elements with the text: Save"/>',
+    '<failure type="dom.TestingLibraryElementError"/>',
+    '<failure message="TestingLibraryElementError: missing">at getByText</failure>',
+    '<failure>TestingLibraryElementError: missing</failure>',
+    '<failure type="testCodeFailure">[Error [ERR_TEST_FAILURE]: missing] {\n  cause: TestingLibraryElementError: missing\n}</failure>',
+  ]
+  const cases = failures.map((failure, i) => `<testcase classname="page.test.tsx" name="query ${i}">${failure}</testcase>`)
+  const rows = await reportRows(`<testsuites><testsuite name="vitest">${cases.join('')}</testsuite></testsuites>`)
+  assert.deepEqual(rows.map(row => row.state), failures.map(() => 'failed'))
+})
+
+test('JUnit 不把普通异常、堆栈中的 TestingLibraryElementError 或未运行的测试当作断言', async () => {
+  for (const result of [
+    ...['TypeError', 'ReferenceError', 'SyntaxError', 'RangeError', 'Error', 'NotTestingLibraryElementError'].map(type =>
+      `<failure type="${type}" message="TestingLibraryElementError: missing"/>`),
+    '<failure message="Error: runtime">TestingLibraryElementError: missing</failure>',
+    '<failure>TypeError: runtime\n    at TestingLibraryElementError (page.tsx:1)</failure>',
+    '<failure>TestingLibraryElementErrorWrapper: runtime</failure>',
+    '<failure type="testCodeFailure">cause: TypeError: runtime\n    cause: TestingLibraryElementError: missing</failure>',
+    '<error type="TestingLibraryElementError"/>',
+    '<skipped type="TestingLibraryElementError"/>',
+  ]) {
+    const xml = `<testsuite><testcase classname="page.test.tsx" name="query">${result}</testcase></testsuite>`
+    assert.equal(assertionFailure(junitCases(xml)[0]), false, result)
+    await assert.rejects(reportRows(xml), EvalTestRunError, result)
+  }
 })
 
 test('Go testing 和 testify 断言可判，panic、编译错和普通异常不能作证', async () => {

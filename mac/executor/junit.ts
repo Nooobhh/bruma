@@ -52,7 +52,8 @@ export function junitCases(xml: string) {
 }
 
 // Vitest 明示异常类型；pytest 把异常写在 message，正文还含源码和堆栈，不能在那里搜 expect 或 assert。
-export function assertionFailure({ type, message, detail, file, classname, name }: ReturnType<typeof junitCases>[number]): boolean {
+export function assertionFailure({ state, type, message, detail, file, classname, name }: ReturnType<typeof junitCases>[number]): boolean {
+  if (state !== 'failed') return false
   const output = `${message}\n${detail}`
   if (/\.go$/.test(file || classname) || /^Test(?:[^a-z]|$)/.test(name) && /_test\.go:\d+:/.test(output)) {
     if (/^\s*(?:panic:|fatal error:|runtime error:)|_test\.go:\d+:\d+:/m.test(output)) return false
@@ -60,7 +61,10 @@ export function assertionFailure({ type, message, detail, file, classname, name 
       return /(?:_test\.go:\d+:\s*)?(?:expected\b|got\b.*\bwant\b|value mismatch\b|Error Trace:|\b(?:assert|require)\.\w+)/i.test(output)
     }
   }
-  if (type === 'testCodeFailure') return /^\s*cause: AssertionError\b/m.test(detail)
-  if (type) return /(?:^|\.)AssertionError$/.test(type) || type === 'Failed' && /^Failed:/.test(message || detail)
-  return /^(?:assert\b|AssertionError\b|Failed:)/.test(message || detail)
+  if (type === 'testCodeFailure') {
+    const cause = /^\s*cause: (.*)$/m.exec(detail)?.[1] ?? ''
+    return /^(?:AssertionError|TestingLibraryElementError)\b/.test(cause)
+  }
+  if (type) return /(?:^|\.)(?:AssertionError|TestingLibraryElementError)$/.test(type) || type === 'Failed' && /^Failed:/.test(message || detail)
+  return /^(?:assert\b|AssertionError\b|TestingLibraryElementError\b|Failed:)/.test(message || detail)
 }

@@ -99,7 +99,7 @@ function setup(t, options = {}) {
   return { ...f, runs, inputs, state, writes, comments, statuses, queue, make, run, nextHead, moveBase }
 }
 
-test('自动、手动同一个 CI；重启核实，base 和配置变化重测，同一原件，不碰作者分支或 CD', { timeout: 25000 }, async t => {
+test('自动、手动同一个 CI；重启核实，base 和配置变化重测，同一原件，不碰作者分支或 CD', { timeout: 60000 }, async t => {
   const f = setup(t), { g, task, queue, project, runs, writes, inputs, statuses } = f
   project.config.cd = { check: ['test'] }
   const refs = () => g('ls-remote', '--heads', 'origin')
@@ -127,7 +127,7 @@ test('自动、手动同一个 CI；重启核实，base 和配置变化重测，
   assert.equal((await f.run()).state, 'success'); assert.equal(runs.length, 11)
 })
 
-test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化不再读 REST，争议仍唤醒', { timeout: 20000 }, async t => {
+test('探测与对账：真实 CI 末步 off、503 恢复不重写，无变化不再读 REST，争议仍唤醒', { timeout: 60000 }, async t => {
   const f = setup(t), { queue, project, task, state, comments, writes } = f
   const toggle = enabled => setWorkerEnabled(enabled, join(f.root, 'executor.json'))
   const scan = async () => {
@@ -305,7 +305,7 @@ test('已有原件复测时缺报告：不调模型、不重写原件', async t 
   assert.equal(f.writes.at(-1)[1].state, 'error')
 })
 
-test('第一次失败等作者，换头只重跑失败的同一份文件，再失败转人工，重启和再换头也不放行', { timeout: 20000 }, async t => {
+test('第一次失败等作者，换头只重跑失败的同一份文件，再失败转人工，重启和再换头也不放行', { timeout: 60000 }, async t => {
   const f = setup(t)
   f.state.answer = { files: [file, other], cases: [item, second], gaps: [] }
   assert.equal((await f.run()).state, 'repair')

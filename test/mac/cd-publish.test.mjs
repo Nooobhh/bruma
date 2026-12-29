@@ -125,7 +125,7 @@ test('发布恢复：双开已合入但逐例证据缺失、配置变更不切�
 })
 
 test('已明确逐项裁决才合入，续发重查裁决证据；新争议不得沿用', async t => {
-  const f = delivery(t, { ci: true, cd: { ...cd, health: undefined }, confirmPaths: ['value.mjs'] })
+  const f = delivery(t, { ci: true, cd: { ...cd, health: undefined }, lanes: { confirm: ['value.mjs'] } })
   f.state.shell = () => ok
   const dispute = evidence => ({ body: '<!-- bruma:dispute -->\n' + JSON.stringify({ pr: `${f.task.repo}#1`, head: f.task.head,
     evalRef: 'refs/bruma/eval/1', test: { testId: `${item.file}::value` }, evidence }) })
@@ -186,7 +186,7 @@ test('Release 已创建但回包丢失，重启从远端 tag 与 Release 接续�
 })
 
 test('多提交 rebase 核实受测起点和最终树，首个提交的不可逆裁决也必须保留', async t => {
-  const f = delivery(t, { cd: { merge: 'rebase', publish: 'send' }, confirmPaths: ['value.mjs'] })
+  const f = delivery(t, { cd: { merge: 'rebase', publish: 'send' }, lanes: { confirm: ['value.mjs'] } })
   f.put('other', 'x'); f.task.head = f.commit('feat: second'); f.publish()
   f.state.shell = () => ok
   assert.equal((await f.decide(await f.run())).state, 'success')
@@ -233,7 +233,7 @@ test('核验从目标检出运行，线上已有更新提交时单独记录实�
 })
 
 test('发布恢复：历史直通不追发，下一笔直通也不能跳过不可逆路径', async t => {
-  const f = delivery(t, { cd, confirmPaths: ['value.mjs'] })
+  const f = delivery(t, { cd, lanes: { confirm: ['value.mjs'] } })
   f.state.merged = 'x'
   const direct = [{ context: 'bruma/lane', state: 'success', description: '直通：小改动' }]
   f.statuses[f.task.base] = direct

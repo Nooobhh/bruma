@@ -540,7 +540,7 @@ async function localCommand() {
       lines.push(`${p.repo ?? '本机'}（${p.name}，默认分支 ${p.defaultBranch ?? '未知'}） ${p.registered ? '已登记' : p.state === 'disabled' ? '已注销' : '未登记'}，CI ${p.runnable ? '可运行' : (p.ci || p.configuredCI) ? '已配置，暂停' : '无'}，CD ${p.cdRunnable ? '可运行' : (p.cd || p.configuredCD) ? '已配置，暂停' : '无'} · ${p.path}`)
       if (p.configState === 'draft') lines.push(`  配置待补全（骨架） · ${p.intendedIntegration}`)
       const s = p.pendingSummary
-      if (s) lines.push(`  配置待人工确认 · ${s.integration} · 检查 ${s.checkStages.join('、') || '无'} ${s.checkCommands.join('、')} · 评估 ${s.evaluateStage || '无'} ${s.evaluateCommand} ${s.evaluateDir} ${s.evaluateJunit} · 核心路径 ${s.criticalPaths.join('、') || '无'} · 合并 ${s.merge || '无'} · 发布 ${s.publish || '无'}`)
+      if (s) lines.push(`  配置待人工确认 · ${s.integration} · 检查 ${s.checkStages.join('、') || '无'} ${s.checkCommands.join('、')} · 评估 ${s.evaluateStage || '无'} ${s.evaluateCommand} ${s.evaluateDir} ${s.evaluateJunit} · 核心路径 ${s.criticalPaths.join('、') || '无'}${s.confirmPaths?.length ? ` · 高风险路径 ${s.confirmPaths.join('、')}` : ''} · 合并 ${s.merge || '无'} · 发布 ${s.publish || '无'}`)
     }
     for (const p of problems) lines.push(`配置错误 ${p.path}：${p.error}`)
     Object.assign(data, { projects, problems })

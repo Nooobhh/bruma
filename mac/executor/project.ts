@@ -97,7 +97,7 @@ export function composeDraftProjectFile({ description, integration, project }: {
     node.commentBefore = ' ' + hint
     doc.setIn(path, node)
   }
-  fill(['lanes', 'critical'], [], '列出必须完整评估的核心路径，如 src/core/**')
+  fill(['lanes', 'critical'], [], '列出必须完整评估的核心路径，如 src/core/**；合并前还需人工确认的路径可另写 lanes.confirm')
   if (integration !== 'cd') {
     for (const key of ['box', 'env', 'stages', 'local']) {
       if (!doc.has(key)) continue

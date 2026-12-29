@@ -23,8 +23,8 @@ function look(dir) {
   if (dir.startsWith('/work/shipped-pending')) return project('/work/shipped-pending', { delivery: () => true, branch: () => 'main',
     docsOnly: (source, target, files, extra = []) => extra.length > 0 && extra.every(file => files.includes(file)), staged: wide => wide ? ['app.js'] : [] })
   if (dir.startsWith('/work/shipped-unknown')) return project('/work/shipped-unknown', { delivery: () => true, changed: () => null })
-  if (dir.startsWith('/work/boxci')) return project('/work/boxci', { stages: ['test', 'build'] })
-  if (dir.startsWith('/work/light')) return project('/work/light', { stages: ['test', 'build'], local: ['test'] })
+  if (dir.startsWith('/work/boxci')) return project('/work/boxci', { box: '4c8g', stages: ['test', 'build'] })
+  if (dir.startsWith('/work/light')) return project('/work/light', { box: '4c8g', stages: ['test', 'build'], local: ['test'] })
   if (dir.startsWith('/work/plain')) return project('/work/plain')
   if (dir.startsWith('/work/shipped-main')) return project('/work/shipped-main', { delivery: () => true, branch: () => 'main' })
   if (dir.startsWith('/work/shipped')) return project('/work/shipped', { delivery: () => true })
@@ -651,13 +651,18 @@ test('读真的仓库：仅有 .boxci.yml 时忽略阶段和 local，写进 proj
   assert.deepEqual(lookAt(root).local, [])
   assert.equal(verdict('npm run build', root, lookAt), null)
   mkdirSync(join(root, '.bruma'))
-  writeFileSync(join(root, '.bruma/project.yml'), 'integration: none\nci:\n  local: [test]\n  stages:\n    test: npm test\n    build: npm run build\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'integration: none\nci:\n  box: 4c8g\n  local: [test]\n  stages:\n    test: npm test\n    build: npm run build\n')
   assert.deepEqual(lookAt(root).stages, ['test', 'build'])
   assert.deepEqual(lookAt(root).local, ['test'])
   assert.equal(verdict('npm test', root, lookAt), null, '轻阶段在本机跑')
   assert.match(verdict('go test ./...', root, lookAt), /boxci run/, 'Go 整仓照旧上机器')
   writeFileSync(join(root, '.bruma/project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\n')
-  assert.match(verdict('npm test', root, lookAt), /boxci run/, '没写 local：全量测试上机器')
+  assert.equal(verdict('npm test', root, lookAt), null, '没写 box：默认本机')
+  for (const box of ['worker', 'local']) {
+    writeFileSync(join(root, '.bruma/project.yml'), `ci: { box: ${box}, stages: { test: npm test } }`)
+    assert.equal(verdict('npm test', root, lookAt), null)
+    assert.match(verdict('go test ./...', root, lookAt), /boxci run .*--box/)
+  }
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
 })
 
@@ -665,11 +670,31 @@ test('Hook 识别行内 ci.stages，并只豁免配置为 local 的阶段', () =
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-flow-ci-'))
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
   mkdirSync(join(root, '.bruma'))
-  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: { stages: { test: npm test, build: npm run build }, local: [test] }\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: { stages: { test: npm test, build: npm run build }, box: "4c8g", local: [test] }\n')
   assert.deepEqual(lookAt(root).stages, ['test', 'build'])
   assert.deepEqual(lookAt(root).local, ['test'])
   assert.equal(verdict('npm test', root, lookAt), null)
   assert.match(verdict('npm run build', root, lookAt), /boxci run/)
+})
+
+test('Hook 只从 ci 顶层读取 box，且识别带引号的键和值', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-box-scope-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  const file = join(root, '.bruma/project.yml')
+  for (const [config, expected] of [
+    ['ci: { env: { box: local }, box: remote-machine, stages: { test: npm test } }', 'remote-machine'],
+    ['ci: { env: { box: remote-machine }, stages: { test: npm test } }', undefined],
+    ['ci: { "box": "remote-machine", stages: { test: npm test } }', 'remote-machine'],
+    ["ci: { 'box': 'remote-machine', stages: { test: npm test } }", 'remote-machine'],
+    ['"ci":\n  box: remote-machine\n  stages:\n    test: npm test\n', 'remote-machine'],
+    ["'ci':\n  'box': 'remote-machine'\n  stages:\n    test: npm test\n", 'remote-machine'],
+  ]) {
+    writeFileSync(file, config)
+    const project = lookAt(root)
+    assert.equal(project.box, expected, config)
+    assert.equal(verdict('npm test', root, lookAt) !== null, expected === 'remote-machine', config)
+  }
 })
 
 test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量测试', () => {
@@ -677,7 +702,7 @@ test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
   mkdirSync(join(root, '.bruma'))
   writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages: { test: npm test, obsolete: npm run obsolete }\n')
-  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: # independent\n  local: [lint]\n  stages:\n    test: npm test\n    lint: npm run lint\ncd: { publish: ./deploy.sh }\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: # independent\n  box: remote\n  local: [lint]\n  stages:\n    test: npm test\n    lint: npm run lint\ncd: { publish: ./deploy.sh }\n')
   const project = lookAt(root)
   assert.deepEqual(project.stages, ['test', 'lint'])
   assert.deepEqual(project.local, ['lint'])
@@ -750,7 +775,7 @@ test('作为 hook 运行：拦下退出码 2；输入坏了、出错一律放行
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-run-'))
   execFileSync('git', ['-C', root, 'init', '-q'])
   mkdirSync(join(root, '.bruma'))
-  writeFileSync(join(root, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'box: 4c8g\nstages:\n  test:\n    - npm test\n')
   const run = (input, env = {}) => spawnSync(process.execPath, [GUARD], { input, encoding: 'utf8', env: { ...process.env, HOME: root, ...env } })
   const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: root })
   const hit = run(input)
@@ -789,7 +814,7 @@ test('作为 hook 运行：Alma 的项目线程真的去问 Alma，拦下时改�
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-alma-'))
   execFileSync('git', ['-C', root, 'init', '-q'])
   mkdirSync(join(root, '.bruma'))
-  writeFileSync(join(root, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'box: 4c8g\nstages:\n  test:\n    - npm test\n')
   const asked = []
   const server = createServer((request, response) => {
     asked.push(request.url)

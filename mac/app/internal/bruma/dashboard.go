@@ -26,6 +26,7 @@ type PendingSummary struct {
 	EvaluateDir     string   `json:"evaluateDir"`
 	EvaluateJunit   string   `json:"evaluateJunit"`
 	CriticalPaths   []string `json:"criticalPaths"`
+	ConfirmPaths    []string `json:"confirmPaths"`
 	Merge           string   `json:"merge"`
 	Publish         string   `json:"publish"`
 }

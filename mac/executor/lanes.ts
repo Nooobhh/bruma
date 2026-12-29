@@ -34,6 +34,8 @@ export class LanesError extends Error {}
 export interface LaneRules {
   /** 碰了就走完整流程的路径。 */
   critical: string[]
+  /** 除完整流程外，独立 Worker 合并前还需人工确认。 */
+  confirm: string[]
   /** DOCS 和 DOC_PATTERNS 之外也算文档的路径。 */
   docs: string[]
   /** 测试文件。 */
@@ -55,10 +57,10 @@ export const LANE_NAME = { docs: '免检', direct: '直通', full: '完整流程
 
 /** 读 project.yml 的 `lanes`；没写就是默认规则。 */
 export function parseLanes(raw: unknown, where = '.bruma/project.yml'): LaneRules {
-  if (raw === undefined || raw === null) return { critical: [], docs: [], tests: DEFAULT_TESTS, small: { ...DEFAULT_SMALL } }
+  if (raw === undefined || raw === null) return { critical: [], confirm: [], docs: [], tests: DEFAULT_TESTS, small: { ...DEFAULT_SMALL } }
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new LanesError(`${where} 的 lanes 要是键值对`)
-  const { critical, docs, tests, small, ...extra } = raw as Record<string, unknown>
-  if (Object.keys(extra).length) throw new LanesError(`${where} 的 lanes 里不认识 ${Object.keys(extra).join('、')}；能写的有 critical、docs、tests、small`)
+  const { critical, confirm, docs, tests, small, ...extra } = raw as Record<string, unknown>
+  if (Object.keys(extra).length) throw new LanesError(`${where} 的 lanes 里不认识 ${Object.keys(extra).join('、')}；能写的有 critical、confirm、docs、tests、small`)
   const list = (value: unknown, name: string): string[] | undefined => {
     if (value === undefined) return undefined
     const items = Array.isArray(value) ? value : [value]
@@ -76,7 +78,7 @@ export function parseLanes(raw: unknown, where = '.bruma/project.yml'): LaneRule
       size[name] = value
     }
   }
-  return { critical: list(critical, 'critical') ?? [], docs: list(docs, 'docs') ?? [], tests: list(tests, 'tests') ?? DEFAULT_TESTS, small: size }
+  return { critical: list(critical, 'critical') ?? [], confirm: list(confirm, 'confirm') ?? [], docs: list(docs, 'docs') ?? [], tests: list(tests, 'tests') ?? DEFAULT_TESTS, small: size }
 }
 
 /**
@@ -107,7 +109,7 @@ export function laneOf(rules: LaneRules, changes: Change[]): Lane {
   const full = (reason: string, files = 0, lines = 0): Lane => ({ lane: 'full', reason, files, lines })
   if (!changes.length) return full('没有改动')
   const some = (paths: string[]) => `${paths.slice(0, 3).join('、')}${paths.length > 3 ? ` 等 ${paths.length} 个` : ''}`
-  const critical = changes.filter(change => hits([...ALWAYS_CRITICAL, ...rules.critical], change.path)).map(change => change.path)
+  const critical = changes.filter(change => hits([...ALWAYS_CRITICAL, ...rules.critical, ...rules.confirm], change.path)).map(change => change.path)
   if (critical.length) return full(`碰了关键路径：${some(critical)}`)
   if (changes.every(change => isDoc(rules, change.path))) return { lane: 'docs', reason: `只改了文档：${some(changes.map(change => change.path))}`, files: 0, lines: 0 }
   const { files, lines, counted } = codeSize(rules, changes)

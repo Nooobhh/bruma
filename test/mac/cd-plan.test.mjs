@@ -6,7 +6,29 @@ import { delivery } from './cd-fixture.mjs'
 import { item, file } from './ci-fixture.mjs'
 import { evaluatorStatus } from '../../mac/executor/evidence.ts'
 
-const risk = { confirmPaths: ['value.mjs'] }
+import { deliveryLane } from '../../mac/executor/ci-evidence.mjs'
+import { parseLanes } from '../../mac/executor/lanes.ts'
+
+const risk = { lanes: { confirm: ['value.mjs'] } }
+
+test('项目确认路径与额外路径合并去重，只列出命中的模式', () => {
+  const rules = parseLanes({ confirm: ['db/**', 'other'] })
+  const changes = [{ path: 'db/plan.md', added: 1, deleted: 0 }]
+  const route = deliveryLane(rules, changes, ['db/**', 'plan.md'])
+  assert.deepEqual(route.risk, ['db/**', 'plan.md'])
+  assert.equal(route.lane, 'full')
+  assert.equal(deliveryLane(parseLanes({}), changes, ['plan.md']).lane, 'full')
+})
+
+test('项目确认路径强制小改动评估，批准前不合并', async t => {
+  const f = delivery(t, { ci: true, ...risk })
+  const pending = await f.run()
+  assert.equal(pending.state, 'manual', JSON.stringify(pending))
+  assert.deepEqual([f.state.checks, f.state.models, f.state.merges], [3, 1, 0])
+  assert.equal((await f.decide(pending)).state, 'success')
+  assert.equal(f.state.merges, 1)
+})
+
 const dispute = f => f.comments.push({ body: '<!-- bruma:dispute -->\n' + JSON.stringify({ pr: `${f.task.repo}#1`, head: f.task.head,
   evalRef: 'refs/bruma/eval/1', test: { testId: `${item.file}::value` }, evidence: '逐例核对' }) })
 
@@ -128,8 +150,8 @@ test('lanes 分流：纯文档 PR 免检免评估，仍由 Worker 合并且不�
   assert.equal(f.writes.some(([, r]) => r.context === 'bruma/lane' && r.state === 'success' && r.description.includes('免检，免评估')), true)
 })
 
-test('lanes 分流：未碰核心路径的小改动跑普通检查、免评估，由 Worker 合并并在重启后完成 CD 发布', async t => {
-  const f = delivery(t, { ci: true, cd: { merge: 'squash', publish: './deploy.sh' }, lanes: { critical: ['core/**'], small: { lines: 30, files: 3 } } })
+test('lanes 分流：旧全局确认路径不影响项目小改动免评估，由 Worker 合并并在重启后完成 CD 发布', async t => {
+  const f = delivery(t, { ci: true, confirmPaths: ['value.mjs'], cd: { merge: 'squash', publish: './deploy.sh' }, lanes: { critical: ['core/**'], small: { lines: 30, files: 3 } } })
   f.state.shell = async () => ({ code: 0, output: 'deployed' })
   const merged = await f.run()
   assert.equal(merged.state, 'success', JSON.stringify(merged))

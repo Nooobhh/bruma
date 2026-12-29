@@ -7,7 +7,6 @@ import { evaluationBlocks } from './evidence.ts'
 import { EvaluationMergeConflict } from './merged.ts'
 import { codeDiff, isDoc, parseNumstat } from './lanes.ts'
 import { evaluationModel, modelJudge } from './judge.ts'
-import { parseSettings } from '../hooks/settings.mjs'
 
 const metadata = '.bruma-evaluation.json'
 const verify = reason => ({ state: 'verify', reason })
@@ -327,7 +326,7 @@ async function runCI(ctx) {
     return await withSnapshot(ctx, async tree => {
       const pr = await ctx.remote.pull()
       const changes = parseNumstat(await tree.run(['diff', '--numstat', '--no-renames', '-z', task.base, tree.merged]))
-      const route = deliveryLane(project.config.lanes, changes, ctx.confirmPaths, pr.labels)
+      const route = deliveryLane(project.config.lanes, changes, project.config.lanes.confirm, pr.labels)
       // 已有原件先核实争议和人工停点。即使换头，也不启动被暂停的检查。
       const ref = settings && await refAt(ctx)
       let saved, past
@@ -388,7 +387,6 @@ async function runCI(ctx) {
 
 class ModelMissing extends Error {}
 export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
-  const confirmPaths = parseSettings(settings).confirmPaths
   const judge = async input => {
     if (!settings.evaluate?.length) throw new ModelMissing()
     let config
@@ -396,7 +394,7 @@ export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
     return modelJudge(config)(input)
   }
   const ship = context => {
-    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), confirmPaths, judge, ...overrides, ...context }
+    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), judge, ...overrides, ...context }
     const step = run => controls => {
       const input = { ...ctx, ...controls }
       input.gate = delivery?.gate(input)

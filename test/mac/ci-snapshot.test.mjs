@@ -77,6 +77,18 @@ test('拒绝缺失、串轮、错误阶段和校验不符的真实格式结果',
   })
 })
 
+test('检查期间换了 HEAD，不能用先前的成功结果放行', async t => {
+  const f = fixture(t)
+  await withSnapshot(f, async tree => {
+    const box = async (...args) => {
+      const code = await f.box(...args)
+      await tree.run(['checkout', '--detach', 'HEAD^'])
+      return code
+    }
+    await assert.rejects(boxRun({ ...f, box }, tree, tree.merged, ['test']), /HEAD 变动/)
+  })
+})
+
 test('export-ignore 丢失实际测试文件时阻断', async t => {
   const f = fixture(t, { ignored: true })
   await assert.rejects(withSnapshot(f, tree => boxRun(f, tree, tree.merged, ['eval'], [file])), /归档/)

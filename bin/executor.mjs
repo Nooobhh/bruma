@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 执行方的常驻进程：Mac 菜单栏应用 Bruma.app 起它、守着它，退出了再起。
 // 读 --settings 给的设置（bruma app install 写的 executor.json），从设置里的发布目录加载执行方并启动。
-// SIGHUP（发布时发）：在这个进程里换上发布目录里现在的代码。旧执行方停下、不再领新活，手上的交付、无头会话接着跑完（新旧共用 sharedInFlight）；
+// SIGHUP（发布时发）：在这个进程里换上发布目录里现在的代码。旧执行方停下、不再领新活，手上的任务接着跑完（新旧共用队列）；
 //   新代码加载、建、启动哪一步失败，都接着用原来的。换上了之后手上空了就退出，由 Bruma.app 起一个干净的进程：每换一次，旧代码的模块都留在内存里。
 // SIGTERM、SIGINT：停下退出。
 import { randomUUID } from 'node:crypto'
@@ -18,14 +18,12 @@ const launch = process.env.BRUMA_APP_INPUT === '1' ? JSON.parse(readFileSync(0, 
 delete process.env.BRUMA_APP_INPUT
 const settings = launch?.settings ?? JSON.parse(readFileSync(values.settings, 'utf8'))
 const modelEnv = { ...(launch?.keys ?? process.env) }
-const mode = workerMode(settings)
-// 独立模式每次评估才叠加文件设置；清空地址后不能回退到启动时的旧地址。
-if (mode === 'hub') {
-  if (settings.modelBaseURL) modelEnv.JEV_BASE_URL = settings.modelBaseURL
-  if (settings.criticModel) modelEnv.CRITIC_MODEL = settings.criticModel
-  if (settings.criticFallback) modelEnv.CRITIC_FALLBACK = settings.criticFallback
+if (settings.mode === 'hub' || (settings.mode === undefined && settings.hub)) {
+  throw new Error('旧中台模式已归档至 archive/hub-v1，请切换到本机独立模式（standalone）')
 }
-if (!mode || (process.env.BRUMA_APP_MODE && process.env.BRUMA_APP_MODE !== mode)) throw new Error('执行方模式缺失或与 Bruma.app 不一致，请停下应用再切换')
+if (workerMode(settings) !== 'standalone' || (process.env.BRUMA_APP_MODE && process.env.BRUMA_APP_MODE !== 'standalone')) {
+  throw new Error('执行方模式缺失或与 Bruma.app 不一致，请停下应用再切换')
+}
 const instance = randomUUID()
 let queues
 mkdirSync(dirname(settings.log), { recursive: true })
@@ -45,37 +43,15 @@ async function prepare() {
   for (const dir of ['mac', 'shared']) cpSync(join(settings.repo, dir), join(snapshot, dir), { recursive: true })
   const load = file => import(pathToFileURL(join(snapshot, file)).href)
   const version = (() => { try { return readFileSync(join(settings.repo, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } })()
-  if (mode === 'standalone') {
-    const { standalone } = await load('mac/executor/standalone.mjs')
-    const executor = standalone(values.settings, settings, version, instance, { shared: queues, modelEnv })
-    queues ??= executor.shared
-    return { executor, version, idle: () => queues.active.size === 0 && (queues.lookups?.size ?? 0) === 0 }
-  }
-  const { Executor, sharedInFlight } = await load('mac/executor/mac.ts')
-  // 审查意见的批评经模型网关调另一个模型；接入信息读不到就不批评，照旧交付。
-  let critic
-  try {
-    const { loadJevConfig } = await load('shared/jev-config.ts')
-    const { modelCritic } = await load('mac/executor/critic.ts')
-    const { baseUrl, apiKey } = loadJevConfig(modelEnv)
-    critic = modelCritic({ baseUrl, apiKey, model: modelEnv.CRITIC_MODEL, fallback: modelEnv.CRITIC_FALLBACK })
-  } catch (error) { log(`审查意见不经批评：${error?.message ?? error}`) }
-  let judge
-  if (Array.isArray(settings.evaluate) && settings.evaluate.length) {
-    try {
-      const { evaluationModel, modelJudge } = await load('mac/executor/judge.ts')
-      judge = modelJudge(evaluationModel(settings, modelEnv))
-    } catch (error) { log(`评估模型未配置：${error?.message ?? error}`) }
-  }
-  const inFlight = sharedInFlight()
-  const executor = new Executor({ ...settings, log, inFlight, ...(version ? { version } : {}), ...(critic ? { critic } : {}), ...(judge ? { judge } : {}) })
-  // lanes 是各仓库交付队伍的链尾，跑完也留着，不能拿它判断是否空闲。
-  return { executor, version, idle: () => !inFlight.runs.size && !inFlight.held.size && !inFlight.delivering.size }
+  const { standalone } = await load('mac/executor/standalone.mjs')
+  const executor = standalone(values.settings, settings, version, instance, { shared: queues, modelEnv })
+  queues ??= executor.shared
+  return { executor, version, idle: () => queues.active.size === 0 && (queues.lookups?.size ?? 0) === 0 }
 }
 
 let current = await prepare()
 let stop = current.executor.start()
-log(`执行方已启动：${settings.worker}@${settings.host}，${mode === 'standalone' ? '本机独立' : `中台 ${settings.hub}`}，代码 ${settings.repo}${short(current.version)}`)
+log(`执行方已启动：${settings.worker}@${settings.host}，本机独立，代码 ${settings.repo}${short(current.version)}`)
 
 let swapping = false, swapped = false, leaving = false
 process.on('SIGHUP', async () => {

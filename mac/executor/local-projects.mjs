@@ -4,7 +4,6 @@ import { execFile } from 'node:child_process'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
-import { promisify } from 'node:util'
 import { boxciPart, validateConfig } from '../cli/boxci.mjs'
 import { githubRepo, parseSettings, settingsFile } from '../hooks/settings.mjs'
 import { readApprovedConfig } from './config-approval.mjs'
@@ -14,18 +13,17 @@ import { deliveryOf } from './delivery-config.ts'
 import { LEGACY_DELIVERY_FILE, PROJECT_FILE, projectFields, projectRaw } from './project.ts'
 
 export const disabled = `${PROJECT_FILE}.disabled`
-const run = promisify(execFile)
 export async function git(dir, args, missing) {
   const env = childEnv(true)
   env.GIT_ALLOW_PROTOCOL = '' // 部分克隆缺对象也不能隐式向远端取。
   for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete env[key]
-  try {
-    const { stdout } = await run('git', ['-C', dir, '-c', 'core.fsmonitor=false', ...args], { env, timeout: 5000 })
-    return stdout.replace(/\n$/, '')
-  } catch (error) {
-    if (missing !== undefined && error.code === missing) return ''
-    throw new Error(`${dir}：git ${args[0]} 失败，请核对仓库和权限`)
-  }
+  return new Promise((resolve, reject) => execFile('git', ['-C', dir, '-c', 'core.fsmonitor=false', ...args], { env, timeout: 5000 }, (error, stdout) => {
+    if (error) {
+      if (missing !== undefined && error.code === missing) return resolve('')
+      return reject(new Error(`${dir}：git ${args[0]} 失败，请核对仓库和权限`))
+    }
+    resolve(stdout.replace(/\n$/, ''))
+  }))
 }
 
 export async function projectRoot(cwd) {

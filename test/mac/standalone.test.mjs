@@ -99,8 +99,10 @@ function setup(t) {
   const cli = join(release, 'bin/bruma.mjs'), entry = join(release, 'bin/executor.mjs')
   const run = (args, input = {}, extra = {}, cwd = home) => spawnSync(process.execPath, args, { cwd, env: { ...env, ...extra }, input: JSON.stringify(input), encoding: 'utf8', timeout: 12000 })
   const children = []
-  const start = args => {
-    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  const start = (args, input) => {
+    const child = spawn(process.execPath, args, { env: input ? { ...env, BRUMA_APP_INPUT: '1', BRUMA_APP_MODE: 'standalone' } : env,
+      stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'] })
+    if (input) child.stdin.end(JSON.stringify(input))
     children.push(child)
     let errors = ''
     child.stderr.on('data', data => { errors += data })
@@ -142,8 +144,12 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   assert.equal(status().online, false)
   const args = [entry, '--settings', settings]
   writeFileSync(version, 'old')
-  const child = start(args)
+  save(settings, { ...config, mode: 'hub', hub: 'http://hub.invalid' })
+  const child = start(args, { settings: config, keys: { MODEL_KEY: 'test-only' } })
   await until(() => existsSync(health))
+  assert.ok(!readFileSync(health, 'utf8').includes('test-only'))
+  assert.match(readFileSync(config.log, 'utf8'), /本机独立/)
+  save(settings, config)
   const first = status()
   assert.equal(first.pid, child.pid); assert.equal(first.parent, process.pid); assert.equal(first.version, 'old')
   assert.equal(first.scan.status, 'ready'); assert.equal(first.scan.registered, 0)
@@ -151,8 +157,8 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   await until(() => read(health).heartbeat > first.heartbeat)
   assert.equal(installing.exitCode, null, '错误版本不算装好')
   // 修改文件不能把 SIGHUP 变成切换模式；新进程仍受应用启动模式约束。
+  assert.match(run(args, {}, { BRUMA_APP_MODE: 'hub' }).stderr, /模式缺失或与 Bruma.app 不一致/)
   save(settings, { ...config, mode: 'hub', hub: 'http://hub.invalid' })
-  assert.match(run(args, {}, { BRUMA_APP_MODE: 'standalone' }).stderr, /模式缺失或与 Bruma.app 不一致/)
   writeFileSync(version, 'v1'); child.kill('SIGHUP')
   await until(() => existsSync(health) && read(health).version === 'v1')
   const next = read(health)
@@ -160,7 +166,6 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   save(settings, config)
   const result = await installing.done
   assert.equal(result.code, 0, result.errors)
-  for (const name of ['listen', 'claim', 'init', 'resume']) assert.match(run([cli, name]).stderr, /本机独立模式不支持/)
   assert.match(run([cli, 'dispute']).stderr, /dispute 还需要：owner\/repo#PR/)
   assert.deepEqual(JSON.parse(run([cli, 'pending', '--json']).stdout).pending, [])
   assert.equal((await child.done).code, 0)
@@ -182,18 +187,37 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   quiet()
 })
 
-test('旧常驻入口：SIGHUP 不重读模式，仍向原来的假通道订阅', { timeout: 12000 }, async t => {
-  const { settings, home, release, entry, calls, health, start } = setup(t)
-  const config = { repo: release, log: join(home, 'log'), worker: 'w', host: 'test', workRoot: home, hub: 'http://old.invalid', retryMs: 50 }
-  save(settings, config)
-  const child = start([entry, '--settings', settings])
-  const subscribed = version => existsSync(calls) && readFileSync(calls, 'utf8').includes(`fetch http://old.invalid/events?worker=w&host=test&version=${version}`)
-  await until(() => subscribed('v1'))
-  save(settings, { ...config, mode: 'standalone' })
-  writeFileSync(join(release, 'VERSION'), 'v2'); child.kill('SIGHUP')
-  await until(() => subscribed('v2'))
-  assert.ok(!existsSync(health))
-  child.kill('SIGTERM'); assert.equal((await child.done).code, 0)
+test('旧配置和旧命令明确拒绝，不再请求中台', t => {
+  const { settings, entry, cli, run, quiet } = setup(t)
+  const help = run([cli, '--help'])
+  assert.equal(help.status, 0)
+  assert.doesNotMatch(help.stdout, /中台|--tunnel|--body-file|bruma (request|listen|resume|track|report|claim|digest|answer)\b/)
+  for (const config of [{ mode: 'hub' }, { hub: 'http://hub.invalid' }]) {
+    save(settings, config)
+    for (const args of [[entry, '--settings', settings], [cli, 'health']]) {
+      const result = run(args)
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /archive\/hub-v1.*standalone/)
+    }
+  }
+  for (const name of ['listen', 'claim', 'resume', 'request', 'track', 'report', 'answer', 'digest']) {
+    assert.equal(run([cli, name]).status, 2)
+  }
+  quiet()
+})
+
+test('init 只登记当前仓库，配置不进 Git；推送检查可单独安装和移除', t => {
+  const { cli, repo, run, git, ok, quiet, share } = projects(t)
+  ok('push-check', 'install')
+  assert.ok(existsSync(join(share, 'private-words.mjs')))
+  ok('push-check', 'remove')
+  const cwd = repo('demo')
+  const result = run([cli, 'init', '--description', 'demo'], {}, {}, cwd)
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(existsSync(join(cwd, '.bruma/project.yml')))
+  assert.equal(git(cwd, 'ls-files'), '')
+  assert.equal(git(cwd, 'branch', '--show-current'), 'trunk')
+  quiet()
 })
 
 test('安装副本：本机交接保留，无 Alma 和等待进程，事件、手工 flush 均不上传也不动旧记录', t => {
@@ -279,47 +303,14 @@ test('安装复核：磁盘改成 hub 不能覆盖正在运行的独立模式，
 })
 
 test('安装复核：仅有旧进程的模式记录或没有记录时，不向当前进程发 HUP', t => {
-  const { share, cli, run, events, settings, config } = runningApp(t)
+  const { share, cli, run, events } = runningApp(t)
   const file = join(share, 'app-mode.json')
-  save(settings, { ...config, mode: 'hub', hub: 'http://hub.invalid' })
   save(file, { pid: process.pid + 1, mode: 'hub' })
   for (const missing of [false, true]) {
     if (missing) rmSync(file)
     const result = run([cli, 'app', 'install'])
     assert.equal(result.status, 1); assert.match(result.stderr, /app remove/); assert.equal(events(), '')
   }
-})
-
-test('项目复核：没有启动记录的旧 hub 只能在核实当前 PID 运行的是旧构建后原地升级', t => {
-  const { home, share, config, settings, health, cli, run, events } = runningApp(t)
-  const { mode, ...before } = config
-  save(settings, { ...before, hub: 'http://hub.invalid', projectsRoot: 'Project' })
-  const original = readFileSync(settings, 'utf8')
-  rmSync(join(share, 'app-mode.json')); rmSync(health)
-  const contents = join(home, 'Applications/Bruma.app/Contents'), exe = join(contents, 'MacOS/Bruma')
-  const stampFile = join(contents, 'Resources/stamp')
-  mkdirSync(join(contents, 'Resources'), { recursive: true }); mkdirSync(join(contents, 'MacOS'))
-  writeFileSync(exe, '旧版')
-  appendFileSync(join(home, 'trap.cjs'), `
-    const sync = cp.spawnSync
-    cp.spawnSync = (cmd, args, options) => {
-      if (!cmd.endsWith('lsof')) return sync(cmd, args, options)
-      const matches = args.includes('-a') && args[args.indexOf('-p') + 1] === '${process.pid}' &&
-        args[args.indexOf('-d') + 1] === 'txt' && args.includes(${JSON.stringify(exe)}) && process.env.MATCH
-      return matches ? { status: 0, stdout: 'p${process.pid}\\n' } : { status: 1, stdout: '' }
-    }
-    require('node:module').syncBuiltinESMExports()`)
-  const install = match => run([cli, 'app', 'install'], {}, { MATCH: match })
-  writeFileSync(stampFile, '未知版本')
-  assert.equal(install('1').status, 1); assert.equal(events(), '')
-  // ea079b2 的 mac/app 和构建参数指纹。仅有磁盘上的旧程序，不能证明运行的是它。
-  writeFileSync(stampFile, 'aa8974cc6624f6f2321364d3e357feaecdebd4f9802d5f5a92b02e3f470d4138')
-  assert.equal(install('').status, 1); assert.equal(events(), '')
-  const upgraded = install('1')
-  assert.equal(upgraded.status, 0, upgraded.stderr)
-  assert.equal(events(), 'HUP\nfetch http://hub.invalid/health\n')
-  assert.equal(readFileSync(settings, 'utf8'), original)
-  assert.notEqual(readFileSync(exe, 'utf8'), '旧版')
 })
 
 test('安装复核：过期批次仅刷新时间不算换上，同进程新批次才算', { timeout: 10000 }, async t => {
@@ -938,9 +929,9 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   const { home, repo, git, cli, entry, release, settings, health, start, ok, fail, run, quiet } = projects(t)
   const dir = repo('demo'), routes = join(home, 'routes')
   save(settings, { ...read(settings), scanMs: 90000 })
-  for (const file of ['mac/executor/mac.ts', 'mac/executor/delivery.ts']) writeFileSync(join(release, file), `throw Error('不应加载旧交付')`)
-  const ship = join(release, 'mac/cli/ship.ts')
-  writeFileSync(ship, readFileSync(ship, 'utf8').replace('Promise<Shipped> {', `Promise<Shipped> { throw Error('不应调用旧 ship');`))
+  for (const file of ['mac/executor/mac.ts', 'mac/executor/delivery.ts', 'mac/cli/ship.ts']) {
+    writeFileSync(join(release, file), `throw Error('不应加载旧交付')`)
+  }
   ok('project', 'register', dir, '--description', 'demo')
   fakeDiscovery(home, '[{"context":"bruma/merge","state":"failure"}]')
   const args = [entry, '--settings', settings], scanned = check => until(() => existsSync(health) && check(read(health)))
@@ -957,7 +948,7 @@ test('任务常驻入口：重启、重开和恢复登记立即查第二页；�
   ok('worker', 'cicd', 'on'); await has('failed')
   const manual = ok('ship', 'example/demo#101')
   assert.equal(manual.task.key, read(health).tasks.find(task => task.number === 101).key)
-  fail(/未配置发布/, 'ship', 'publish', '--directory', dir)
+  fail(/未配置发布/, 'ship', 'publish')
   assert.equal(git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD'), 'refs/remotes/origin/trunk')
   assert.match(run([cli, 'worker', 'cicd', 'status']).stdout, /example\/demo#101.*failed/)
   assert.equal(ok('project', 'list').health.branches['example/demo'].branch, 'trunk')
@@ -1047,7 +1038,7 @@ test('项目常驻发现与列表一致：关闭、损坏和修复不影响发�
   assert.deepEqual(read(settings), before)
   child.kill('SIGTERM'); assert.equal((await child.done).code, 0); assert.ok(!existsSync(health))
   save(settings, { hub: 'http://hub.invalid' })
-  fail(/只用于本机独立模式/, 'project', 'list'); fail(/只用于本机独立模式/, 'worker', 'cicd', 'off')
+  fail(/旧中台模式已归档/, 'project', 'list'); fail(/旧中台模式已归档/, 'worker', 'cicd', 'off')
   assert.equal(read(control).enabled, true)
   quiet()
 })

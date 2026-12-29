@@ -88,7 +88,7 @@ screenshot or demo
 
 ## 新项目铺四件套
 
-新项目先在仓库根目录跑 `gh repo create <目录名> --private --source . --remote origin` 建好私有仓库（建在 gh 登录的账号下），照下面铺骨架，第一个提交推到 main。用户定了要接入交付的，改用 `bruma init --description "<一句话>"`：它建仓库、照下面铺好骨架，两份 README 和 `.gitignore` 跟交付配置一起推成 main 上的第一个提交；你接着补内容。
+新项目先在仓库根目录跑 `gh repo create <目录名> --private --source . --remote origin` 建好私有仓库（建在 gh 登录的账号下），照下面铺骨架，第一个提交推到 main。`bruma init --description "<一句话>"` 只在本机登记当前仓库，不创建仓库或提交。用户定了要接入交付的，按 `bruma` 技能配置，`.bruma/project.yml` 不进 Git。
 
 - CLAUDE.md、ROADMAP 的一级标题是项目名，第二行是 `> 一句话简介`；README 照上面的模板。
 - CLAUDE.md 不写项目类型、状态、版本号这类元数据，只写给 agent 的指令。

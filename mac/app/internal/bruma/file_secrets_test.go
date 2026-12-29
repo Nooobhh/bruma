@@ -87,7 +87,7 @@ func TestFileSecretOnlySentToStdin(t *testing.T) {
 			}
 			return ""
 		}}}
-	if err := os.WriteFile(service.SettingsPath, []byte(`{}`), 0o600); err != nil {
+	if err := os.WriteFile(service.SettingsPath, []byte(`{"mode":"standalone"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.SaveSettings(testSettingsInput()); err != nil {

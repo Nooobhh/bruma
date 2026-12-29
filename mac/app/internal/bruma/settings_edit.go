@@ -98,6 +98,9 @@ func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, 
 	if err != nil {
 		return EditableSettings{}, err
 	}
+	if raw["mode"] != "standalone" {
+		return EditableSettings{}, fmt.Errorf("executor.json 已不再是独立 Worker 设置，拒绝保存过期表单")
+	}
 	putEditable(raw, input)
 	oldWorker, workerExists, err := readCICDState(s.SettingsPath)
 	if err != nil {

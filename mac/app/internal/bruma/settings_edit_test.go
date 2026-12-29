@@ -84,6 +84,25 @@ func TestSaveSettingsRemovesLegacyFields(t *testing.T) {
 	}
 }
 
+func TestSaveSettingsRejectsReplacedInstallation(t *testing.T) {
+	path := write(t, `{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"hub","hub":"http://legacy.invalid"}`)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}}
+	if _, err := service.SaveSettings(testSettingsInput()); err == nil {
+		t.Fatal("stale standalone settings must not overwrite a replaced installation")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("replaced installation changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "worker.json")); !os.IsNotExist(err) {
+		t.Fatalf("stale settings created Worker state: %v", err)
+	}
+}
+
 func TestSaveSettingsPreservesUnknownFieldsAndWorkerMetadata(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "executor.json")

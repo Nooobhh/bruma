@@ -520,6 +520,9 @@ test('首次回填两层内现有配置及注销路径，此后只读清单，�
     writeFileSync(join(dir, '.bruma/project.yml' + suffix), 'description: old\n')
     return dir
   }
+  // 项目盘还没挂载时不能把迁移标成已完成。
+  assert.deepEqual(list().projects, [])
+  assert.equal(existsSync(join(share, 'project-paths/.migrated')), false)
   const dir = legacy('private/app'), paused = legacy('paused', '.disabled')
   legacy('a/b/c'); repo('unregistered')
   const first = list()

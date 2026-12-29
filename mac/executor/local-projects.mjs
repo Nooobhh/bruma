@@ -146,8 +146,8 @@ function savedPaths(settings, settingsPath) {
           rememberProject(settingsPath, dir)
         }
       }
+      writeFileSync(marker, '', { mode: 0o600, flag: 'a' })
     }
-    writeFileSync(marker, '', { mode: 0o600, flag: 'a' })
   }
   const paths = []
   for (const name of readdirSync(folder)) {

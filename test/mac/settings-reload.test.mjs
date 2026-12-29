@@ -71,7 +71,7 @@ test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交�
     const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
     if (path === '/wails/runtime.js') {
       res.setHeader('content-type', 'text/javascript')
-      res.end(`export const Events={On(){}}; export const Call={ByName:async(name,...args)=>{(window.calls??=[]).push([name,args]); if(name.endsWith('.SaveSettings')) return {...window.settings, ...args[0], needsRestart: args[0].mode !== 'standalone'}; if(name.endsWith('.SetSecret')) return; if(name.endsWith('.GetSettings')) return {...window.settings, needsRestart:false}; if(name.endsWith('.RestartApp')) return; if(name.endsWith('.Snapshot')) return {tasks:window.tasks,status:{level:1,text:'ok'}}; return {}}}`)
+      res.end(`export const Events={On(){}}; export const Call={ByName:async(name,...args)=>{(window.calls??=[]).push([name,args]); if(name.endsWith('.SaveSettings')) return {...window.settings, ...args[0], needsRestart: window.settings.needsRestart ?? args[0].mode !== 'standalone'}; if(name.endsWith('.SetSecret')) return; if(name.endsWith('.GetSettings')) return {...window.settings, needsRestart:false}; if(name.endsWith('.RestartApp')) return; if(name.endsWith('.Snapshot')) return {tasks:window.tasks,status:{level:1,text:'ok'}}; return {}}}`)
       return
     }
     const file = resolve(root, '.' + path)
@@ -80,8 +80,8 @@ test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交�
     catch { res.writeHead(404).end() }
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
-  const port = server.address().port, chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, '--remote-debugging-port=9341', '--remote-allow-origins=*', `http://127.0.0.1:${port}/test/mac/settings-ui.html`], { stdio: 'ignore' })
+  const port = server.address().port, debugPort = 9500 + port % 1000, chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*', `http://127.0.0.1:${port}/test/mac/settings-ui.html`], { stdio: 'ignore' })
   t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => setTimeout(resolve, 500)); rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
   const until = async check => {
     for (let i = 0; i < 100; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 100)) }
@@ -89,7 +89,7 @@ test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交�
   }
   let targets
   for (let i = 0; i < 100; i++) {
-    try { targets = await fetch('http://127.0.0.1:9341/json').then(r => r.json()); if (targets.length) break } catch {}
+    try { targets = await fetch(`http://127.0.0.1:${debugPort}/json`).then(r => r.json()); if (targets.length) break } catch {}
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   const target = targets?.find(row => row.type === 'page')

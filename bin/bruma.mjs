@@ -238,9 +238,9 @@ async function configureHooks(action, share) {
     if (!existsSync(file) && (!install || detach)) continue
     if (!existsSync(dirname(file))) { done.push(`${agent}：没装，跳过`); continue }
     const text = existsSync(file) ? readFileSync(file, 'utf8') : undefined
-    if ((refresh || detach) && !text?.includes('bruma/')) continue
     let config
     try { config = text?.trim() ? JSON.parse(text) : {} } catch { throw new Error(`${file} 不是合法的 JSON，没有改动它；先修好再装`) }
+    if ((refresh || detach) && !JSON.stringify(config).includes('bruma/')) continue
     let next = withoutSync(config)
     if (detach) next = withoutAlma(next)
     else if (!refresh) {

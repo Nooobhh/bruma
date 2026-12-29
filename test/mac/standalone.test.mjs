@@ -330,6 +330,20 @@ test('app install 只刷新已装的拦截，摘掉旧同步而不动同组的�
   quiet()
 })
 
+test('JSON 转义路径的 Alma 旧 Hook 也会清理，保留同组第三方命令', t => {
+  const { home, share, settings, cli, run } = setup(t)
+  const alma = join(home, '.config/alma/hooks.json'), custom = { command: 'third-party-check', timeout: 1000 }
+  const old = { command: `node "${join(share, 'guard.mjs')}"`, timeout: 5000 }
+  mkdirSync(dirname(alma), { recursive: true })
+  save(settings, { mode: 'standalone', repo: home })
+  const config = { enabled: true, hooks: { 'tool.willExecute': [{ matcher: '^Bash$', hooks: [custom, old] }] } }
+  writeFileSync(alma, JSON.stringify(config).replaceAll('/', '\\/'))
+  assert.deepEqual(readFileSync(alma, 'utf8').includes('\\/'), true)
+  const result = run([cli, 'hooks', 'install'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(read(alma), { enabled: true, hooks: { 'tool.willExecute': [{ matcher: '^Bash$', hooks: [custom] }] } })
+})
+
 test('hooks install 移除旧同步 hook 和脚本，保留拦截与自审提醒', t => {
   const { home, share, settings, cli, run } = setup(t)
   const sync = join(share, 'sync.mjs')

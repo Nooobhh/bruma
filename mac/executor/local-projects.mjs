@@ -261,7 +261,6 @@ export function projectInfo(item, state, settingsPath = settingsFile(homedir()))
     cdRunnable: approved && !item.deliveryError && !!item.deliveryEligible && !!config.cd && (!config.ci || !!(config.ci.check.length && config.ci.evaluate)),
     integration: config?.integration ?? 'none', configuredCI: !!config?.configuredCI, configuredCD: !!config?.configuredCD,
     checkStages: config?.configuredCheck ?? [], stages: config?.stages ?? [],
-    hasBoxci: lstatSync(join(item.path, '.boxci.yml'), { throwIfNoEntry: false })?.isFile() ?? false,
     hasDelivery: lstatSync(join(item.path, LEGACY_DELIVERY_FILE), { throwIfNoEntry: false })?.isFile() ?? false }
 }
 

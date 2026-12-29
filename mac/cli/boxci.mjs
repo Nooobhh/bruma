@@ -1,7 +1,7 @@
 // boxci 的纯逻辑：读配置、排出要跑的步骤、生成在机器上执行的脚本、解析结果。不碰网络和 instabox。
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { parse } from 'yaml'
 
 export class UsageError extends Error {}
@@ -11,29 +11,26 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 // 这些变量由 boxci 自己提供，配置里不能覆盖
 const RESERVED = ['SRC', 'OUT', 'COMMIT', 'VERSION', 'CI']
 
-/** 项目配置：阶段写在它的 stages 里，和 .boxci.yml 的写法一样。 */
 export const PROJECT_FILE = '.bruma/project.yml'
-/** 项目里 boxci 读哪个文件：project.yml 写了 stages 就读它，否则读根目录的 .boxci.yml（没接入交付的项目、工作侧特批上 InstaBox 的项目用它：放了 project.yml 就算接了交付）。 */
 export function configFile(root) {
-  const project = join(root, PROJECT_FILE)
-  return existsSync(project) && /^(?:stages|ci):/m.test(readFileSync(project, 'utf8')) ? project : join(root, '.boxci.yml')
+  return join(root, PROJECT_FILE)
 }
 
 export function loadConfig(path, revision) {
+  if (!resolve(path).endsWith(`/${PROJECT_FILE}`)) throw new UsageError(`--config 请指定项目的 ${PROJECT_FILE}`)
   let text
   try { text = readFileSync(path, 'utf8') } catch { throw new UsageError(`找不到配置文件 ${path}`) }
   if (revision && createHash('sha256').update(text).digest('hex') !== revision) throw new UsageError('检查配置已变化')
   let raw
   try { raw = parse(text) } catch (error) { throw new UsageError(`${path} 不是合法的 YAML：${error.message}`) }
-  if (path.endsWith(PROJECT_FILE)) raw = boxciPart(raw)
-  return validateConfig(raw, path)
+  return validateConfig(boxciPart(raw, path), path)
 }
 
 /** project.yml 里归 boxci 管的那几项；别的项由中台和交付去查。 */
-export function boxciPart(raw) {
+export function boxciPart(raw, where = PROJECT_FILE) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
   if (raw.ci !== undefined) {
-    if (!raw.ci || typeof raw.ci !== 'object' || Array.isArray(raw.ci)) throw new UsageError('ci 必须是键值结构')
+    if (!raw.ci || typeof raw.ci !== 'object' || Array.isArray(raw.ci)) throw new UsageError(`${where}：ci 必须是键值结构`)
     const { check, evaluate, ...box } = raw.ci
     return { ...box, name: raw.name ?? box.name }
   }

@@ -137,24 +137,24 @@ describe('bruma init', () => {
     expect((await git(root, 'rev-list', '--count', 'main')).trim()).toBe('1')
   })
 
-  it('已有项目：旧的 .boxci.yml、delivery.yml 合进 project.yml（注释留着）后删掉；有提交的建仓库时一起推', async () => {
+  it('已有项目：只迁移 delivery.yml（保留注释），不动 .boxci.yml；有提交的建仓库时一起推', async () => {
     const { projects, gh, run, git } = setup()
     const root = join(projects, 'old-app')
     mkdirSync(join(root, '.bruma'), { recursive: true })
     await git(root, 'init', '-q', '-b', 'main')
-    writeFileSync(join(root, '.boxci.yml'), '# 放 InstaBox 跑\nenv:\n  PNPM: npx -y pnpm@10   # 钉死\nstages:\n  test:\n    - npm test\n')
-    writeFileSync(join(root, '.bruma', 'delivery.yml'), '# 交付\ncheck: test\npublish: ./scripts/deploy.sh\n')
+    const ignored = 'stages: { test: npm test }\n'
+    writeFileSync(join(root, '.boxci.yml'), ignored)
+    writeFileSync(join(root, '.bruma', 'delivery.yml'), '# 交付\npublish: ./scripts/deploy.sh\n')
     await git(root, 'add', '-A')
     await git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init')
     const { done } = await initProject({ cwd: root, projectsRoot: projects, owners: ['myname'], exclude: ['side-work'], description: '老项目', run })
     expect(done.join('\n'), '要上线的项目提醒把发布脚本列进关键路径').toContain('这个项目要上线：照 .bruma/project.yml 末尾的说明把关键路径列进 lanes.critical，至少列上发布脚本')
     expect(gh.at(-1)).toContain('--push')
     const text = readFileSync(join(root, '.bruma', 'project.yml'), 'utf8')
-    expect(text).toContain('# 放 InstaBox 跑')
-    expect(text).toContain('# 钉死')
-    expect(parse(text)).toEqual({ description: '老项目', env: { PNPM: 'npx -y pnpm@10' }, stages: { test: ['npm test'] }, delivery: { check: 'test', publish: './scripts/deploy.sh' } })
-    expect(deliveryFrom('.bruma/project.yml', text)).toMatchObject({ check: ['test'], publish: './scripts/deploy.sh' })
-    expect(existsSync(join(root, '.boxci.yml'))).toBe(false)
+    expect(text).toContain('# 交付')
+    expect(parse(text)).toEqual({ description: '老项目', delivery: { publish: './scripts/deploy.sh' } })
+    expect(deliveryFrom('.bruma/project.yml', text)).toMatchObject({ check: [], publish: './scripts/deploy.sh' })
+    expect(readFileSync(join(root, '.boxci.yml'), 'utf8')).toBe(ignored)
     expect(existsSync(join(root, 'CLAUDE.md')), '老项目不铺文档').toBe(false)
     expect(existsSync(join(root, '.bruma', 'delivery.yml'))).toBe(false)
   })
@@ -186,9 +186,8 @@ describe('bruma init', () => {
   })
 
   it('旧文件写错的当场报出来', () => {
-    expect(() => composeProjectFile({ description: 'x', boxci: '- a\n- b\n' })).toThrow('.boxci.yml 最外层要是键值对')
+    expect(() => composeProjectFile({ description: 'x', delivery: '- a\n- b\n' })).toThrow('.bruma/delivery.yml 最外层要是键值对')
     expect(() => composeProjectFile({ description: 'x', delivery: 'a: [\n' })).toThrow('不是合法的 YAML')
-    expect(() => composeProjectFile({ description: 'x', boxci: 'oops: 1\n' })).toThrow('不认识 oops')
   })
 
   it('没有 origin、gh 登录的账号不在设置的 owners 里：不建库、不推，说清楚由你定建在哪', async () => {

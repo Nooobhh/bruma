@@ -1,6 +1,6 @@
 /**
  * `bruma init`：把项目根（默认 ~/Project）下的一个项目登记到中台。没有 git 就建，没有 origin 就在 GitHub 上建私有仓库（gh 登录的账号下），
- * 再写好 .bruma/project.yml；旧的 .boxci.yml、.bruma/delivery.yml 合进去后删掉。delivery 仅在项目明确配置时启用自动交付；stages 独立用于 boxci。
+ * 再写好 .bruma/project.yml；旧的 .bruma/delivery.yml 合进去后删掉。delivery 仅在项目明确配置时启用自动交付；stages 独立用于 boxci。
  * 新项目（本机还没有提交、GitHub 上一个分支都没有）再铺好文档：README 两份和 .gitignore 跟 project.yml 一起作为 main 上的第一个提交推上去，
  * CLAUDE.md、ROADMAP 只留本机（写进 .gitignore）。老项目只动本地文件，提交和开 PR 留给你。git、gh 由 `run` 来跑，测试里换成假的。
  */
@@ -99,10 +99,9 @@ export async function initProject(options: InitOptions): Promise<{ root: string;
   const fresh = !committed && !(await run('git', ['ls-remote', '--heads', 'origin'], root)).trim()
   if (had) done.push(`${PROJECT_FILE} 已经有了，没动`)
   else {
-    const boxciFile = join(root, '.boxci.yml')
     const deliveryFile = join(root, LEGACY_DELIVERY_FILE)
-    const read = (path: string) => existsSync(path) ? readFileSync(path, 'utf8') : undefined
-    const text = composeProjectFile({ description: options.description!, boxci: read(boxciFile), delivery: read(deliveryFile) })
+    const delivery = existsSync(deliveryFile) ? readFileSync(deliveryFile, 'utf8') : undefined
+    const text = composeProjectFile({ description: options.description!, delivery })
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, `${text.trimEnd()}\n\n${LANES_HINT}`)
     done.push(`写好了 ${PROJECT_FILE}`)
@@ -110,10 +109,9 @@ export async function initProject(options: InitOptions): Promise<{ root: string;
     done.push(/^\s+publish:/m.test(text)
       ? `这个项目要上线：照 ${PROJECT_FILE} 末尾的说明把关键路径列进 lanes.critical，至少列上发布脚本`
       : `照 ${PROJECT_FILE} 末尾的说明看看有没有该列进 lanes.critical 的关键路径；没有就不用写，按默认规则走`)
-    for (const old of [boxciFile, deliveryFile]) {
-      if (!existsSync(old)) continue
-      rmSync(old)
-      done.push(`${relative(root, old)} 已合进去并删掉`)
+    if (delivery !== undefined) {
+      rmSync(deliveryFile)
+      done.push(`${LEGACY_DELIVERY_FILE} 已合进去并删掉`)
     }
   }
   if (!fresh) {

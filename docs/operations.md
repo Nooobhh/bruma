@@ -52,8 +52,9 @@ bruma pending                                          # 查看等待本机裁�
 首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。私有项目配置必须未被 Git 跟踪，并确保整个 `.bruma/` 被忽略。共享的 `.bruma/review.md` 可以随代码跟踪。两份配置并存、配置损坏时先备份并人工修复。
 扫描范围外的登记仓库路径写在本机 `executor.json` 旁的 `project-paths/`，供常驻 Worker 发现。注销时从本机发现清单移除，但项目里的配置会保留为 `.disabled`。
 
-- 已有 `.boxci.yml` 或 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/boxci.yml.bak`、`.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
-- Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。根目录 `.boxci.yml` 的跟踪状态不变。
+- 已有 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
+- Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。
+- boxci 只读取 `.bruma/project.yml`。只想运行测试或构建时，设 `integration: none`，把阶段写入 `ci.stages`。
 - `ci` 写 boxci 的 `stages`、`local` 等，`cd` 写交付配置。旧的顶层阶段和 `delivery` 仍可读，同一能力不要新旧混写。`ci.check`、`ci.evaluate.stage` 必须引用已定义的阶段，也兼容原来的 `cd` 或 `delivery` 位置，不要重复声明。总开关在 `executor.json` 旁的 `worker.json`，关闭不影响本机项目管理和心跳。
 
 **独立任务发现。** 只有总开关开启且已登记的项目配置了 CI 或 CD，常驻进程才通过 `gh` 只读查询 GitHub。启动、重新开启和恢复登记都会触发补扫。核实仓库和默认分支后校正本机 `origin/HEAD`，不 fetch、不切换分支；核实失败会报错，不猜 `main`。分页查目标分支的同仓 PR 和提交状态，跳过 fork、工单和没有“打回待修”标签的草稿。

@@ -185,8 +185,8 @@ function openRegister(project) {
   byId('register-dialog').querySelector('h2').textContent = project.registered ? '编辑项目接入' : project.disabled ? '恢复项目登记' : '登记项目'
   byId('register-integration').value = project.deliveryEligible ? project.intendedIntegration || project.integration || 'none' : 'none'
   byId('register-check').value = ''
-  byId('register-check-label').textContent = project.hasBoxci || project.configuredCI ? 'CI 检查阶段名' : 'CI 检查命令'
-  byId('register-check').placeholder = project.hasBoxci || project.configuredCI ? '例如 test' : '例如 npm test'
+  byId('register-check-label').textContent = project.configuredCI ? 'CI 检查阶段名' : 'CI 检查命令'
+  byId('register-check').placeholder = project.configuredCI ? '例如 test' : '例如 npm test'
   byId('register-publish').value = ''
   const select = byId('register-integration')
   for (const option of select.options) option.disabled = option.value !== 'none' && (!project.deliveryEligible || !!project.deliveryError)

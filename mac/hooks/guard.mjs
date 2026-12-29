@@ -664,7 +664,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
         + `（这个项目的阶段：${project.stages.join('、') || '见 .bruma/project.yml 的 stages'}）。只测改动的那个包或文件可以在本机跑。`
     }
     if (!found.always) return null
-    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能写好 stages 并提交（接入了交付的写进 .bruma/project.yml，没接入的写进根目录的 .boxci.yml），再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
+    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能在 .bruma/project.yml 写好 ci.stages，再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
   }
   if (found.kind === 'commit') {
     if (!project?.workspace || project.excluded) return null
@@ -810,7 +810,7 @@ export function localOf(text) {
   return names
 }
 
-/** .bruma/project.yml 或 .boxci.yml 里的阶段名；不引 yaml，只认顶层 `stages:` 下面缩进两格的键。 */
+/** 不引 yaml，只认 `stages:` 下面缩进两格的键。 */
 export function stagesOf(text) {
   const names = []
   let inside = false
@@ -869,13 +869,15 @@ export function lookAt(dir, projects) {
     if (up === root) return null
     root = up
   }
-  // project.yml 写了 stages 就算接了 boxci；否则看 .boxci.yml（没接入交付的项目、工作侧特批上 InstaBox 的项目用它）。本机跑的轻阶段跟着同一份读。
   const main = projects ? realpathSync(mainOf(root)) : root
   const row = () => projects?.().find(p => p.path === main)
-  const declared = existsSync(join(main, PROJECT_FILE)) ? stagesOf(readFileSync(join(main, PROJECT_FILE), 'utf8')) : []
-  const config = declared.length ? PROJECT_FILE : existsSync(join(main, '.boxci.yml')) ? '.boxci.yml' : null
-  const text = config && readFileSync(join(main, config), 'utf8')
-  const boxci = text === null ? null : stagesOf(text)
+  const file = join(main, PROJECT_FILE)
+  const source = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  // 未登记的项目也可独立用 boxci；把 ci 下的阶段和 local 还原成顶层写法。
+  const ci = source.split(/^ci:[ \t]*(?:#.*)?\r?\n/m)[1]
+  const text = ci === undefined ? source : ci.split(/^[^\s#]/m, 1)[0].replace(/^  /gm, '')
+  const declared = stagesOf(text)
+  const boxci = declared.length ? declared : null
   let base
   const settings = localSettings()
   // 和设置里的项目根、排除的目录比用真实路径：那两项读出来就是真实路径（项目根可能是软链）。

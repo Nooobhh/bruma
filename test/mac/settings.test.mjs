@@ -10,11 +10,11 @@ test('设置仍位于应用数据目录', () => {
   assert.equal(settingsFile('/home/x'), '/home/x/.local/share/bruma/executor.json')
 })
 
-test('没写的按默认：项目根 ~/Project，GitHub 上的都算，不排除，没有线上机器', () => {
-  assert.deepEqual(parseSettings({}, '/home/x'), { projects: '/home/x/Project', owners: [], exclude: [], production: [], evaluate: [], evaluationBox: 'worker', confirmPaths: [] })
+test('默认项目根、账号和排除目录；忽略停用的设置', () => {
+  assert.deepEqual(parseSettings({}, '/home/x'), { projects: '/home/x/Project', owners: [], exclude: [], evaluate: [] })
   assert.deepEqual(parseSettings(null, '/home/x'), parseSettings({}, '/home/x'))
   assert.deepEqual(parseSettings({ projectsRoot: 3, owners: 'acme', exclude: [1, ' ops ', ''], production: [null] }, '/home/x'),
-    { projects: '/home/x/Project', owners: [], exclude: ['/home/x/Project/ops'], production: [], evaluate: [], evaluationBox: 'worker', confirmPaths: [] }, '写错的项按默认、空白去掉，排除的目录按项目根算')
+    { projects: '/home/x/Project', owners: [], exclude: ['/home/x/Project/ops'], evaluate: [] }, '写错的项按默认、空白去掉，排除的目录按项目根算')
   assert.equal(parseSettings({ projectsRoot: '~/code/' }, '/home/x').projects, '/home/x/code')
   const legacy = parseSettings({ hub: 'http://hub.invalid', projectsRoot: 'code/', exclude: ['work'] }, '/home/x')
   assert.deepEqual([legacy.projects, ...legacy.exclude], ['/home/x/code', '/home/x/code/work'])
@@ -26,17 +26,17 @@ test('文件没有、读不懂都按默认，不抛错', () => {
   mkdirSync(join(home, '.local', 'share', 'bruma'), { recursive: true })
   writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), '{ 坏的')
   assert.deepEqual(localSettings(home), parseSettings({}, home))
-  writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), JSON.stringify({ worker: 'mac-1', owners: ['Acme'], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }, { env: 2, model: 'ignored' }], evaluationBox: '4c8g', confirmPaths: ['db/**'] }))
-  assert.deepEqual(localSettings(home), { projects: join(home, 'Project'), owners: ['Acme'], exclude: [], production: ['prod-1'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }], evaluationBox: '4c8g', confirmPaths: ['db/**'] })
+  writeFileSync(join(home, '.local', 'share', 'bruma', 'executor.json'), JSON.stringify({ worker: 'mac-1', owners: ['Acme'], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }, { env: 2, model: 'ignored' }] }))
+  assert.deepEqual(localSettings(home), { projects: join(home, 'Project'), owners: ['Acme'], exclude: [], evaluate: [{ env: 'EVAL_KEY', model: 'eval-model', reasoning: true }] })
 })
 
-test('executor.json 的 evaluate 模型和 delivery 评估目标设置可被解析', () => {
+test('只解析首个评估模型并忽略旧配置字段', () => {
   assert.deepEqual(parseSettings({
     evaluate: [{ env: ' EVAL_KEY ', model: ' judge-v1 ', reasoning: true }, { env: '', model: 'ignored' }, { env: 'KEY', model: 3 }],
-    evaluationBox: ' 4c8g ', confirmPaths: [' db/** ', 2], production: [' prod-1 '],
+    hub: 'ignored', ssh: true, criticModel: 'ignored', criticFallback: 'ignored', evaluationBox: 'ignored', confirmPaths: ['ignored'], production: ['ignored'],
   }, '/home/x'), {
-    projects: '/home/x/Project', owners: [], exclude: [], production: ['prod-1'],
-    evaluate: [{ env: 'EVAL_KEY', model: 'judge-v1', reasoning: true }], evaluationBox: '4c8g', confirmPaths: ['db/**'],
+    projects: '/home/x/Project', owners: [], exclude: [],
+    evaluate: [{ env: 'EVAL_KEY', model: 'judge-v1', reasoning: true }],
   })
 })
 
@@ -69,7 +69,7 @@ test('项目根是软链：项目根和排除的目录（链接路径写的、�
   mkdirSync(join(disk, 'code', 'ops'))
   symlinkSync(join(disk, 'code'), join(home, 'code'))
   const settings = parseSettings({ projectsRoot: '~/code', exclude: [join(home, 'code', 'work'), 'ops'] }, home)
-  assert.deepEqual(settings, { projects: join(disk, 'code'), owners: [], exclude: [join(disk, 'code', 'work'), join(disk, 'code', 'ops')], production: [], evaluate: [], evaluationBox: 'worker', confirmPaths: [] })
+  assert.deepEqual(settings, { projects: join(disk, 'code'), owners: [], exclude: [join(disk, 'code', 'work'), join(disk, 'code', 'ops')], evaluate: [] })
   assert.equal(excluded(join(disk, 'code', 'work', 'tool'), settings), true)
   assert.equal(excluded(join(disk, 'code', 'ops', 'kb'), settings), true)
 })

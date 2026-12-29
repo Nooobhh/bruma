@@ -36,7 +36,7 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 				return
 			}
 			if i == 0 {
-				_, _ = io.WriteString(connection, `{"ok":true,"project":{"name":"demo","path":"/projects/demo","repo":"example/demo","revision":"sha","configState":"pending-confirm","intendedIntegration":"full","pendingSummary":{"checkStages":["test"],"evaluateStage":"eval","evaluateJunit":"$OUT/eval.xml","criticalPaths":["src/**"],"confirmPaths":["db/**"],"merge":"merge","publish":"./deploy.sh"}}}`)
+				_, _ = io.WriteString(connection, `{"ok":true,"project":{"name":"demo","path":"/projects/demo","repo":"example/demo","revision":"sha","configState":"pending-confirm","intendedIntegration":"full","pendingSummary":{"checkStages":["test"],"evaluateStage":"eval","evaluateJunit":"$OUT/eval.xml","criticalPaths":["src/**"],"confirmPaths":["db/**"],"merge":"merge","publish":"./publish.sh"}}}`)
 			} else if i == 1 {
 				_, _ = io.WriteString(connection, `{"ok":true,"project":{"configState":"draft"}}`)
 			} else {
@@ -65,7 +65,7 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 		t.Fatalf("单项目检查结果：%+v %v", project, err)
 	}
 	summary := project.PendingSummary
-	if project.ConfigState != "pending-confirm" || project.IntendedIntegration != "full" || summary == nil || summary.EvaluateStage != "eval" || summary.EvaluateJunit != "$OUT/eval.xml" || summary.Merge != "merge" || summary.Publish != "./deploy.sh" || len(summary.CriticalPaths) != 1 || len(summary.ConfirmPaths) != 1 || summary.ConfirmPaths[0] != "db/**" || len(summary.CheckStages) != 1 {
+	if project.ConfigState != "pending-confirm" || project.IntendedIntegration != "full" || summary == nil || summary.EvaluateStage != "eval" || summary.EvaluateJunit != "$OUT/eval.xml" || summary.Merge != "merge" || summary.Publish != "./publish.sh" || len(summary.CriticalPaths) != 1 || len(summary.ConfirmPaths) != 1 || summary.ConfirmPaths[0] != "db/**" || len(summary.CheckStages) != 1 {
 		t.Fatalf("配置摘要：%+v", project)
 	}
 	draft, err := service.RegisterProject(project.Path, "demo", "full", "", "", true, true)

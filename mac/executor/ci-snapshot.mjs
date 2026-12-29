@@ -27,7 +27,7 @@ export async function ciGit(cwd, args) {
   return stdout
 }
 
-// 只给 BoxCI 执行工具所需的环境，不把模型、GitHub 凭据或中台设置传给测试。
+// 只给 BoxCI 执行工具所需的环境，不把模型或 GitHub 凭据传给测试。
 export async function runBox(entry, cwd, args, extra) {
   const { PATH, HOME, TMPDIR, LANG, BOXCI_HOME } = childEnv(true)
   try {

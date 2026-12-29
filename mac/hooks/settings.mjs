@@ -1,33 +1,22 @@
-/**
- * Mac 上你自己的设置：哪些仓库算你的开发项目、哪些机器是线上。和 Bruma.app、执行方同一份 executor.json（`bruma app install` 写的），
- * 这几项手动加，没写的按默认：
- * - `projectsRoot`：开发项目放哪，默认 ~/Project
- * - `owners`：GitHub 账号，origin 在这些账号下的仓库才算你的；不写就是 GitHub 上的都算
- * - `exclude`：projectsRoot 下不算开发项目的目录（相对它或绝对路径），不同步、不接交付、不管提交规矩
- * - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得
- * 拦截和同步的 hook 也读它，所以只用 Node 自带模块；文件没有、读不懂、某项写错都按默认，不让 hook 出错。
- * 项目根和排除的目录读成真实路径（项目根是软链时换成链到的地方）：git、realpath 给的都是真实路径，拿来比的路径也要是真实路径。
- */
+/** 本机设置。owners 和 exclude 仅用于筛选推送检查的仓库，不参与 Worker 准入。 */
 import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 export const settingsFile = home => join(home, '.local', 'share', 'bruma', 'executor.json')
 
-/** 没有执行方设置的旧 CLI、单独安装的 hook 仍可用。读坏了不能当成没装、连默认中台。 */
+/** 单独安装的 Hook 可以没有执行方设置。 */
 export function readExecutor(home = homedir()) {
   try { return JSON.parse(readFileSync(settingsFile(home), 'utf8')) }
   catch (error) { if (error.code !== 'ENOENT') throw error }
 }
 
-/** 旧安装只有 hub，不能为了补 mode 改写正在使用的设置。只有个人偏好不算装过执行方。 */
+/** 只有明确写明 standalone 才启用 Worker。 */
 export function workerMode(settings) {
   if (settings === undefined) return undefined
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('executor.json 要写成对象')
   if (settings.mode === 'standalone') return 'standalone'
-  if (settings.mode !== undefined && settings.mode !== 'hub') throw new Error('执行方 mode 只支持 standalone 或 hub')
-  if (typeof settings.hub === 'string' && settings.hub.trim()) return 'hub'
-  if (['mode', 'repo', 'hub', 'tunnel'].some(key => key in settings)) throw new Error('中台模式缺少 hub')
+  if (settings.mode !== undefined) throw new Error('执行方 mode 只支持 standalone')
   return undefined
 }
 
@@ -49,7 +38,8 @@ export function projectsRoot(value, home = homedir()) {
 export function parseSettings(raw, home = homedir()) {
   const given = raw && typeof raw === 'object' ? raw : {}
   const root = real(projectsRoot(given.projectsRoot, home))
-  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))), production: list(given.production), evaluate: evaluationModel(given.evaluate), evaluationBox: typeof given.evaluationBox === 'string' && given.evaluationBox.trim() ? given.evaluationBox.trim() : 'worker', confirmPaths: list(given.confirmPaths) }
+  return { projects: root, owners: list(given.owners), exclude: list(given.exclude).map(dir => real(resolve(root, expand(dir, home)))),
+    evaluate: evaluationModel(given.evaluate) }
 }
 
 export function localSettings(home = homedir()) {

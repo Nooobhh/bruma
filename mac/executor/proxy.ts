@@ -22,7 +22,7 @@ export function proxyEnv(scutil: string): Record<string, string> {
   }
   const https = address('HTTPS'), http = address('HTTP')
   if (!https && !http) return {}
-  // 系统里设的例外：`*.local` 这类写成环境变量认的 `.local`；网段、`<local>` 环境变量不认，略过。本机地址一定不走代理（中台的通道在本机端口上）。
+  // 系统里设的例外：`*.local` 这类写成环境变量认的 `.local`；网段、`<local>` 环境变量不认，略过。本机地址不走代理。
   const listed = [...scutil.matchAll(/^\s*\d+\s*:\s*(\S+)\s*$/gm)].map(match => match[1]!.replace(/^\*\./, '.')).filter(item => /^[\w.:-]+$/.test(item))
   const skip = [...new Set([...LOCAL, ...listed])].join(',')
   return {

@@ -1,15 +1,16 @@
-/**
- * 找本机的项目报给中台：项目根下（往下两层，`group/app` 这种也算）origin 在你的 GitHub 账号下、
- * 放了 `.bruma/project.yml` 的仓库。认开发项目的规则和开发进度同步共用（sync.mjs 的 projectOf），名字也一样，
- * 这样中台的项目和开发线对得上；project.yml 写了 name 就用它。设置里排除的目录不算（见 settings.mjs）。
- */
+/** 查找项目目录。是否接入 Worker 由 local-projects.mjs 独立核对。 */
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { projectOf } from '../hooks/sync.mjs'
+import { join, relative, sep } from 'node:path'
+import { excluded, ownedBy } from '../hooks/settings.mjs'
 import { PROJECT_FILE, parseProjectFile } from './project.ts'
 import type { Agent } from '../../shared/agents.ts'
 
 export interface Found { name: string; description: string; path: string; repo?: string; agent?: Agent; delivery?: boolean }
+
+export function projectOf(root: string, settings: { projects: string; owners: string[]; exclude: string[] }, origin: string) {
+  if (!root.startsWith(settings.projects + sep) || excluded(root, settings) || !ownedBy(origin, settings.owners)) return null
+  return { name: relative(settings.projects, root), path: root }
+}
 
 export const repoOf = (origin: string) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(origin.trim())?.[1]
 
@@ -34,8 +35,7 @@ export const fromWorkTree = async (dir: string): Promise<string | undefined> => 
 
 /**
  * `origin` 读仓库的 origin 地址，读不到返回空字符串；`read` 读这个仓库的 project.yml，没有返回 undefined。
- * 执行方读的是默认分支（origin/HEAD，交付认的也是它）上的，本机检出停在哪条分支都不影响。
- * 配置写错的项目不报，写进 `problems` 让执行方记日志。
+ * 默认读取工作区文件；配置错误记入 `problems`。
  */
 export async function discover(root: string, origin: (dir: string) => Promise<string>, read: (dir: string) => Promise<string | undefined> = fromWorkTree,
   mine: { owners: string[]; exclude: string[] } = { owners: [], exclude: [] }): Promise<{ projects: Found[]; problems: string[] }> {

@@ -1,17 +1,9 @@
-/**
- * 把执行点拦截（mac/hooks/guard.mjs）挂到 Claude Code、Codex、Alma 的 hook 配置上，把开发进度同步（mac/hooks/sync.mjs）挂到 Claude Code、Codex 上，
- * 把四件套自审提醒（mac/hooks/docs-check.mjs）挂到 Claude Code 上，或者摘下来。
- * 纯函数：给旧配置、返回新配置；读写文件在 bin/bruma.mjs 里。别人的 hook 原样保留，只认命令里带 GUARD_NAME、SYNC_NAME、DOCS_CHECK_NAME 的是我们的。
- */
-import { WAIT_MS } from './sync.mjs'
-
+/** 只修改 Bruma 自己的条目，读写配置在 bin/bruma.mjs。 */
 /** 装好后 guard 所在的位置（相对家目录），也用来认出哪条 hook 是我们的。 */
 export const GUARD_PATH = '.local/share/bruma/guard.mjs'
 export const GUARD_NAME = 'bruma/guard.mjs'
-/** 同步脚本装好后的位置，认法同上。 */
-export const SYNC_PATH = '.local/share/bruma/sync.mjs'
-export const SYNC_NAME = 'bruma/sync.mjs'
-/** 会话开始、你说一句话、一轮结束、会话结束。 */
+/** 仅用于卸载旧版本的会话同步 hook。 */
+const SYNC_NAME = 'bruma/sync.mjs'
 const SYNC_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']
 /** 四件套自审提醒（mac/hooks/docs-check.mjs），只挂 Claude Code。 */
 export const DOCS_CHECK_PATH = '.local/share/bruma/docs-check.mjs'
@@ -45,29 +37,12 @@ export function withoutPreToolUse(config) {
   return put(next, 'PreToolUse', strip(next.hooks?.PreToolUse))
 }
 
-/** Alma（~/.config/alma/hooks.json）：工具执行前的事件叫 tool.willExecute，matcher 是工具名的正则，超时按毫秒。 */
-export function withAlma(config, command) {
-  const next = copy(config)
-  return put(next, 'tool.willExecute', [...strip(next.hooks?.['tool.willExecute']), { matcher: '^Bash$', hooks: [{ command, timeout: 5000 }] }])
-}
+/** 仅清理早期安装的 Alma 拦截。 */
 export function withoutAlma(config) {
   const next = copy(config)
   return put(next, 'tool.willExecute', strip(next.hooks?.['tool.willExecute']))
 }
 
-/**
- * 开发进度同步：Claude Code 和 Codex 的四个会话事件上各挂一条，不限工具所以不写 matcher。
- * `rewake`（只给 Claude Code）：Stop 上再挂一条等打回的（sync.mjs 的 rewake），在后台跑，退出码 2 叫醒会话。
- */
-export function withSync(config, command, { rewake = false } = {}) {
-  const next = copy(config)
-  for (const event of SYNC_EVENTS) {
-    const hooks = [{ type: 'command', command, timeout: 10 }]
-    if (rewake && event === 'Stop') hooks.push({ type: 'command', command: `${command} --wait`, asyncRewake: true, timeout: WAIT_MS / 1000 + 300 })
-    put(next, event, [...strip(next.hooks?.[event], SYNC_NAME), { hooks }])
-  }
-  return next
-}
 /** 四件套自审提醒：Claude Code 写文件之后（PostToolUse，Write、Edit、MultiEdit）。 */
 export function withDocsCheck(config, command) {
   const next = copy(config)
@@ -78,7 +53,7 @@ export function withoutDocsCheck(config) {
   return Array.isArray(next.hooks?.PostToolUse) ? put(next, 'PostToolUse', strip(next.hooks.PostToolUse, DOCS_CHECK_NAME)) : next
 }
 
-/** 只动挂过我们那条的事件，别的（哪怕是空列表）原样留着。 */
+/** 只动挂过我们同步脚本的事件，别的（哪怕是空列表）原样留着。 */
 export function withoutSync(config) {
   const next = copy(config)
   for (const event of SYNC_EVENTS) {

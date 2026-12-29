@@ -10,7 +10,7 @@ import { readApprovedConfig } from './config-approval.mjs'
 import { childEnv } from './proxy.ts'
 import { repos } from './discover.ts'
 import { deliveryOf } from './delivery-config.ts'
-import { LEGACY_DELIVERY_FILE, PROJECT_FILE, projectFields, projectRaw } from './project.ts'
+import { PROJECT_FILE, projectFields, projectRaw } from './project.ts'
 
 export const disabled = `${PROJECT_FILE}.disabled`
 export async function git(dir, args, missing) {
@@ -76,7 +76,6 @@ export function localConfig(text, where = PROJECT_FILE) {
   const configured = value => value != null && !(typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length)
   const checks = configured(ci) ? validateConfig(boxciPart(raw), `${where} 的 ci`) : undefined
   const delivery = configured(cd) ? deliveryOf(cd, `${where} 的 cd`) : undefined
-  if (delivery?.review) throw new Error(`${where} 的 review 字段已取消：独立 Worker 不再使用 Codex 审查，请改用 ci.evaluate`)
   if (checks) {
     for (const key of ['check', 'evaluate']) {
       if (ci[key] !== undefined && cd?.[key] !== undefined) throw new Error(`${where} 不能重复指定 ci 和 cd 的 ${key}`)
@@ -105,9 +104,9 @@ export async function inspect(dir) {
   const folder = present(join(dir, '.bruma'), true)
   const active = present(join(dir, PROJECT_FILE)), inactive = present(join(dir, disabled))
   if (active && inactive) throw new Error(`${PROJECT_FILE} 和 ${disabled} 同时存在，请先备份并只保留一份`)
-  // 共享审查说明随代码提交，登记和迁移都只处理本机文件。
+  // 已跟踪的共享文档不参与本机配置迁移。
   const tracked = (await git(dir, ['ls-files', '-z', '--', '.bruma'])).split('\0').filter(path => path && path !== '.bruma/review.md')
-  const other = tracked.filter(path => path !== PROJECT_FILE && path !== LEGACY_DELIVERY_FILE)
+  const other = tracked.filter(path => path !== PROJECT_FILE)
   if (other.length) throw new Error(`.bruma/ 还有其他已跟踪文件（${other.join('、')}），请先备份并人工处理`)
   const file = active ? PROJECT_FILE : inactive ? disabled : undefined
   const source = file && readFileSync(join(dir, file), 'utf8')
@@ -264,8 +263,7 @@ export function projectInfo(item, state, settingsPath = settingsFile(homedir()))
     runnable: approved && !item.deliveryError && !!item.deliveryEligible && !!(config.ci?.check.length && config.ci?.evaluate),
     cdRunnable: approved && !item.deliveryError && !!item.deliveryEligible && !!config.cd && (!config.ci || !!(config.ci.check.length && config.ci.evaluate)),
     integration: config?.integration ?? 'none', configuredCI: !!config?.configuredCI, configuredCD: !!config?.configuredCD,
-    checkStages: config?.configuredCheck ?? [], stages: config?.stages ?? [],
-    hasDelivery: lstatSync(join(item.path, LEGACY_DELIVERY_FILE), { throwIfNoEntry: false })?.isFile() ?? false }
+    checkStages: config?.configuredCheck ?? [], stages: config?.stages ?? [] }
 }
 
 export async function discoverLocal(settings, { stages = false, settingsPath, selected } = {}) {

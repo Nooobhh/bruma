@@ -1,4 +1,4 @@
-/** 开发用哪个 agent：中台配置的 `agents`、项目 project.yml 的 `agent` 都按这里认，写法只有这一份。 */
+/** 项目 project.yml 支持的 `agent` 取值。 */
 export const AGENTS = ['claude', 'codex'] as const
 export type Agent = typeof AGENTS[number]
 

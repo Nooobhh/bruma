@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { gateOf, handoffDir, notePush } from '../../mac/hooks/handoff.mjs'
 import { approvedConfigsFile, approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../../mac/executor/config-approval.mjs'
 import { admission, configHint, localConfig, projectPathFile } from '../../mac/executor/local-projects.mjs'
 import { composeLocalProjectFile, parseProjectFile } from '../../mac/executor/project.ts'
@@ -72,8 +71,6 @@ function setup(t) {
       })
       return Object.assign(done, { child })
     }
-    const spawn = cp.spawn
-    cp.spawn = (cmd, args, ...rest) => args.includes('--flush') ? fail('spawn flush') : spawn(cmd, args, ...rest)
     require('node:module').syncBuiltinESMExports()`)
   const fake = (name, script) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   for (const name of ['ssh', 'alma', 'gh', 'hc', 'codex', 'claude']) fake(name, `printf '${name}\\n' >> "$CALLS"; exit 1`)
@@ -117,10 +114,10 @@ function setup(t) {
   return { home, release, share, calls, settings, health, cli, entry, run, start, quiet, env }
 }
 
-test('旧配置不靠缺地址猜模式，缺失、未知均拒绝', () => {
-  assert.equal(workerMode({ hub: 'http://hub' }), 'hub')
-  assert.equal(workerMode({ owners: [] }), undefined)
-  for (const value of [{ repo: '/r' }, { mode: 'hub' }, { mode: 'other', hub: 'http://hub' }]) assert.throws(() => workerMode(value))
+test('仅显式独立模式启用 Worker，残留字段不影响判断', () => {
+  assert.equal(workerMode({ hub: 'http://hub.invalid' }), undefined)
+  assert.equal(workerMode({ mode: 'standalone', hub: {}, ssh: true }), 'standalone')
+  assert.throws(() => workerMode({ mode: 'other' }))
 })
 
 test('独立安装、重载、重启和退出：不加载中台执行方、无通道请求，安装须认对版本和进程', { timeout: 25000 }, async t => {
@@ -220,10 +217,10 @@ test('init 只登记当前仓库，配置不进 Git；推送检查可单独安�
   quiet()
 })
 
-test('安装副本：本机交接保留，无 Alma 和等待进程，事件、手工 flush 均不上传也不动旧记录', t => {
+test('安装副本：保留推送检查，不再挂会话事件或 Alma 拦截', t => {
   const { home, share, calls, settings, cli, run, quiet } = setup(t)
-  const spool = join(share, 'sync-spool'), cwd = join(home, 'Project/demo')
-  for (const dir of ['.claude', '.codex', '.config/alma', cwd, spool]) mkdirSync(dir.startsWith('/') ? dir : join(home, dir), { recursive: true })
+  const cwd = join(home, 'Project/demo')
+  for (const dir of ['.claude', '.codex', '.config/alma', 'Project/demo']) mkdirSync(join(home, dir), { recursive: true })
   for (const args of [['init', '-q', '-b', 'test'], ['remote', 'add', 'origin', 'https://github.com/example/demo.git']]) {
     assert.equal(spawnSync('git', args, { cwd, env: { HOME: home, PATH: '/usr/bin:/bin' } }).status, 0)
   }
@@ -236,32 +233,20 @@ test('安装副本：本机交接保留，无 Alma 和等待进程，事件、�
   assert.equal(readFileSync(calls, 'utf8'), 'gh\n')
   rmSync(calls)
   assert.equal(existsSync(join(home, '.config/alma/hooks.json')), false)
-  assert.equal(read(join(home, '.claude/settings.json')).hooks.Stop[0].hooks.length, 1)
+  assert.equal(read(join(home, '.claude/settings.json')).hooks.Stop, undefined)
   const oldAlma = join(home, '.config/alma/hooks.json')
   const custom = { hooks: [{ command: 'custom' }] }
   save(oldAlma, { hooks: { 'tool.willExecute': [custom, { hooks: [{ command: 'node bruma/guard.mjs' }] }] } })
   assert.equal(run([cli, 'hooks', 'install']).status, 0)
   assert.deepEqual(read(oldAlma).hooks['tool.willExecute'], [custom])
   assert.equal(readFileSync(calls, 'utf8'), 'gh\n'); rmSync(calls)
-  const sync = join(share, 'sync.mjs'), dir = handoffDir(home)
-  const input = { session_id: 's', cwd, hook_event_name: 'Stop', last_assistant_message: 'test' }
-  notePush({ repo: 'example/demo', branch: 'test', agent: 'claude', session: 's', at: new Date().toISOString() }, dir)
-  save(join(spool, 'old.json'), { id: 'old' })
-  for (const args of [['claude'], ['codex'], ['claude', '--wait'], ['--flush']]) {
-    const result = run([sync, ...args], input)
-    assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, '')
-  }
-  assert.ok(gateOf('test', dir)?.stoppedAt)
-  assert.deepEqual(readdirSync(spool), ['old.json']); assert.deepEqual(read(join(spool, 'old.json')), { id: 'old' })
-  assert.ok(!existsSync(join(share, 'sync-state.json')))
-  const alma = { hook: 'tool.willExecute', input: { tool: 'Bash', context: { threadId: 'test' }, args: { command: 'npm test' } } }
-  run([join(share, 'guard.mjs')], alma)
+  const codex = read(join(home, '.codex/hooks.json')).hooks
+  assert.deepEqual(Object.keys(codex), ['PreToolUse'])
+  assert.ok(codex.PreToolUse[0].hooks[0].command.includes(join(share, 'guard.mjs')))
+  assert.equal(run([cli, 'hooks', 'uninstall']).status, 0)
+  assert.deepEqual(read(join(home, '.codex/hooks.json')).hooks, {})
+  assert.deepEqual(read(oldAlma).hooks['tool.willExecute'], [custom])
   quiet()
-  // 正对照：同一入口、同一旧记录和网络探针，旧模式确实能抓到两个请求。
-  save(settings, { hub: 'http://hub.invalid' })
-  run([sync, '--flush']); run([join(share, 'guard.mjs')], alma)
-  const seen = readFileSync(calls, 'utf8')
-  assert.match(seen, /fetch http:\/\/hub.invalid\/sync/); assert.match(seen, /fetch http:\/\/alma.invalid/)
 })
 
 // 只模拟本次安装对假菜单进程发的信号。放行同名、同版本的假中台，错误探活也会留下证据。
@@ -325,54 +310,60 @@ test('安装复核：过期批次仅刷新时间不算换上，同进程新批�
   assert.equal(result.code, 0, result.errors)
 })
 
-test('安装复核：切独立时更新已装的旧 hook 副本，不替其他用户挂 hook', { timeout: 12000 }, async t => {
-  const { home, settings, share, calls, entry, cli, start, run, quiet } = setup(t)
-  const spool = join(share, 'sync-spool'), guard = join(share, 'guard.mjs'), sync = join(share, 'sync.mjs')
-  for (const dir of [spool, join(home, '.claude'), join(home, '.codex'), join(home, '.config/alma')]) mkdirSync(dir, { recursive: true })
+test('app install 只刷新已装的拦截，摘掉旧同步而不动同组的其他命令', { timeout: 12000 }, async t => {
+  const { home, share, settings, cli, entry, start, run, quiet } = setup(t)
+  for (const name of ['guard', 'sync', 'handoff']) writeFileSync(join(share, `${name}.mjs`), 'throw Error("obsolete")')
+  for (const dir of ['.claude', '.codex']) mkdirSync(join(home, dir))
+  const claude = join(home, '.claude/settings.json'), custom = { command: 'other' }
+  save(claude, { hooks: { Stop: [{ hooks: [custom, { command: 'node bruma/sync.mjs claude --wait' }] }] } })
   save(settings, { hub: 'http://hub.invalid' })
-  writeFileSync(join(home, 'loaded'), '')
-  // 旧脚本无模式判断，直接发请求；settings 也是旧副本。
-  writeFileSync(join(share, 'settings.mjs'), 'export const old = true')
-  writeFileSync(sync, `if (process.argv[2] === '--flush') await fetch(process.env.BRUMA_URL + '/sync').catch(() => {})`)
-  writeFileSync(guard, `await fetch(process.env.ALMA_API_URL + '/workspace').catch(() => {})`)
-  save(join(spool, 'old.json'), { id: 'old' })
-  const claude = join(home, '.claude/settings.json'), alma = join(home, '.config/alma/hooks.json')
-  const prior = { hooks: { Stop: [{ hooks: [{ command: 'node ' + sync + ' claude' }] }] } }
-  save(claude, prior); save(alma, { hooks: { 'tool.willExecute': [{ hooks: [{ command: 'node ' + guard }] }] } })
-  const exercise = () => {
-    for (const args of [[sync, '--flush'], [guard]]) {
-      const result = run(args, { hook: 'tool.willExecute', input: { tool: 'Bash', context: { threadId: 'test' }, args: { command: 'npm test' } } })
-      assert.equal(result.status, 0, result.stderr)
-    }
-  }
-  exercise(); assert.match(readFileSync(calls, 'utf8'), /hub.invalid\/sync\nfetch http:\/\/alma.invalid/); rmSync(calls)
-  assert.equal(run([cli, 'app', 'remove']).status, 0)
   const install = start([cli, 'app', 'install', '--mode', 'standalone'])
   await until(() => existsSync(join(home, 'loaded')))
   const child = start([entry, '--settings', settings])
   const result = await install.done
   assert.equal(result.code, 0, result.errors)
-  exercise(); quiet(); assert.deepEqual(readdirSync(spool), ['old.json'])
-  assert.deepEqual(read(claude), prior); assert.ok(!existsSync(join(home, '.codex/hooks.json')))
   child.kill('SIGTERM'); await child.done
+  assert.deepEqual(read(claude).hooks, { Stop: [{ hooks: [custom] }] })
+  assert.ok(!existsSync(join(home, '.codex/hooks.json')))
+  assert.deepEqual(readdirSync(share).filter(name => name.endsWith('.mjs')).sort(), ['guard.mjs', 'settings.mjs'])
+  assert.equal(run([join(share, 'guard.mjs')], { tool_name: 'Bash', tool_input: { command: 'bruma project confirm' } }).status, 2)
+  quiet()
 })
 
-test('安装复核：旧模式补发 51 条，第一批确认时切独立，最后一条不发不删', t => {
-  const { home, settings, share, calls, release, run } = setup(t)
-  const spool = join(share, 'sync-spool')
-  mkdirSync(spool); save(settings, { hub: 'http://hub.invalid' })
-  for (let i = 0; i < 51; i++) save(join(spool, `${String(i).padStart(2, '0')}.json`), { id: i })
-  appendFileSync(join(home, 'trap.cjs'), `
-    global.fetch = async (url, init) => {
-      const fs = require('node:fs')
-      fs.appendFileSync(process.env.CALLS, url + ' ' + JSON.parse(init.body).events.length + '\\n')
-      fs.writeFileSync(${JSON.stringify(settings)}, JSON.stringify({ mode: 'standalone' }))
-      return { ok: true }
-    }`)
-  const result = run([join(release, 'mac/hooks/sync.mjs'), '--flush'])
+test('JSON 转义路径的 Alma 旧 Hook 也会清理，保留同组第三方命令', t => {
+  const { home, share, settings, cli, run } = setup(t)
+  const alma = join(home, '.config/alma/hooks.json'), custom = { command: 'third-party-check', timeout: 1000 }
+  const old = { command: `node "${join(share, 'guard.mjs')}"`, timeout: 5000 }
+  mkdirSync(dirname(alma), { recursive: true })
+  save(settings, { mode: 'standalone', repo: home })
+  const config = { enabled: true, hooks: { 'tool.willExecute': [{ matcher: '^Bash$', hooks: [custom, old] }] } }
+  writeFileSync(alma, JSON.stringify(config).replaceAll('/', '\\/'))
+  assert.deepEqual(readFileSync(alma, 'utf8').includes('\\/'), true)
+  const result = run([cli, 'hooks', 'install'])
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual([readFileSync(calls, 'utf8'), readdirSync(spool)], ['http://hub.invalid/sync 50\n', ['50.json']])
-  assert.deepEqual(read(join(spool, '50.json')), { id: 50 })
+  assert.deepEqual(read(alma), { enabled: true, hooks: { 'tool.willExecute': [{ matcher: '^Bash$', hooks: [custom] }] } })
+})
+
+test('hooks install 移除旧同步 hook 和脚本，保留拦截与自审提醒', t => {
+  const { home, share, settings, cli, run } = setup(t)
+  const sync = join(share, 'sync.mjs')
+  mkdirSync(join(home, '.claude'))
+  save(settings, { mode: 'standalone', repo: home })
+  writeFileSync(sync, 'throw Error("obsolete")')
+  const claude = join(home, '.claude/settings.json')
+  save(claude, { hooks: {
+    SessionStart: [{ hooks: [{ command: `node ${sync} claude` }] }],
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node bruma/guard.mjs' }] }],
+    PostToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'node bruma/docs-check.mjs' }] }],
+  } })
+  assert.equal(run([cli, 'hooks', 'install']).status, 0)
+  const installed = read(claude).hooks
+  assert.equal(installed.SessionStart, undefined)
+  assert.equal(installed.PreToolUse.length, 1)
+  assert.equal(installed.PostToolUse.length, 1)
+  assert.ok(!existsSync(sync))
+  assert.equal(run([cli, 'hooks', 'uninstall']).status, 0)
+  assert.deepEqual(read(claude), { hooks: {} })
 })
 
 function projects(t) {
@@ -449,7 +440,7 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   const afterRegister = await call({ action: 'inspect-project', path: demo })
   assert.equal(afterRegister.project.registered, true)
   assert.equal(afterRegister.project.cd, false)
-  const existing = composeLocalProjectFile({ description: '示例项目', integration: 'full', project: 'ci: { stages: { test: npm test } }\n', publish: './deploy.sh' })
+  const existing = composeLocalProjectFile({ description: '示例项目', integration: 'full', project: 'ci: { stages: { test: npm test } }\n', publish: './publish.sh' })
   writeFileSync(join(demo, '.bruma/project.yml'), existing)
   const disabledAgain = await call({ action: 'register-project', path: demo, description: '示例项目', integration: 'none' })
   assert.equal(disabledAgain.project.registered, true)
@@ -543,7 +534,7 @@ test('独立接入校验 gh 写权限与外部 owner，列表和队列准入只�
   save(settings, { ...read(settings), owners: ['obsolete'] })
   const log = join(home, 'access.log')
   const own = repo('own'), other = repo('shared', 'git@github.com:other/shared.git'), denied = repo('readonly')
-  const register = dir => ['project', 'register', dir, '--description', 'demo', '--integration', 'cd', '--publish', './deploy.sh']
+  const register = dir => ['project', 'register', dir, '--description', 'demo', '--integration', 'cd', '--publish', './publish.sh']
   ok('project', 'register', denied, '--description', 'demo', '--integration', 'none')
   assert.ok(!existsSync(log))
   assert.equal(ok(...register(own)).configState, 'approved')
@@ -554,7 +545,7 @@ test('独立接入校验 gh 写权限与外部 owner，列表和队列准入只�
   fail(/无法通过 gh 查询/, ...register(repo('broken')))
   mkdirSync(join(other, '.bruma'), { recursive: true })
   const otherFile = join(other, '.bruma/project.yml')
-  writeFileSync(otherFile, composeLocalProjectFile({ description: 'demo', integration: 'cd', publish: './deploy.sh' }))
+  writeFileSync(otherFile, composeLocalProjectFile({ description: 'demo', integration: 'cd', publish: './publish.sh' }))
   fail(/other\/shared.*Example.*--confirm-external-owner/, ...register(other))
   assert.equal(existsSync(join(other, '.bruma')), true)
   assert.equal(ok(...register(other), '--confirm-external-owner').configState, 'approved')
@@ -684,7 +675,7 @@ test('共享 review.md 可随代码跟踪，仍拦截本机配置，迁移只取
   git(dir, 'add', '-f', '.bruma/project.yml'); git(dir, 'commit', '-qm', 'config')
   assert.match(list().problems[0].error, /project.yml 已被 Git 跟踪/)
   fail(/已被 Git 跟踪/, 'project', 'unregister', dir)
-  ok('project', 'migrate', dir, '--description', 'Bruma', '--untrack')
+  ok('project', 'migrate', dir, '--untrack')
   assert.equal(git(dir, 'ls-files', '.bruma'), '.bruma/review.md')
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), '.bruma/project.yml')
   assert.deepEqual(list().problems, [])
@@ -699,7 +690,7 @@ test('登记不受目录和归属限制，注销多余副本即可解除冲突',
     assert.ok(ok(...register(path)).registered)
   }
   assert.equal(list().projects.find(project => project.path === dir).defaultBranch, null)
-  const enable = [...register(clone), '--integration', 'cd', '--publish', './deploy.sh']
+  const enable = [...register(clone), '--integration', 'cd', '--publish', './publish.sh']
   fail(/仓库 example\/demo 重复登记，请注销多余副本/, ...enable)
   assert.equal(ok(...register(clone)).registered, true)
   assert.equal(list().problems.filter(project => project.deliveryError).length, 2)
@@ -735,68 +726,6 @@ test('项目忽略校验拒绝反选、仅单文件、软链、双份与损坏�
   quiet()
 })
 
-test('项目迁移：当前目录、旧配置损坏和空内容都不静默覆盖，首登不隐式导入', t => {
-  const { repo, env, cli, ok, fail, quiet } = projects(t)
-  const cwd = repo('app'), old = join(cwd, '.bruma/delivery.yml'), active = join(cwd, '.bruma/project.yml')
-  mkdirSync(join(cwd, '.bruma'))
-  const run = (...args) => spawnSync(process.execPath, [cli, 'project', ...args], { cwd, env, encoding: 'utf8', timeout: 5000 })
-  const migrate = ['project', 'migrate', cwd, '--description', 'demo']
-  writeFileSync(old, 'publish: [')
-  assert.match(run('register', '--description', 'demo').stderr, /project migrate/)
-  fail(/YAML/, ...migrate)
-  writeFileSync(old, '')
-  fail(/旧配置为空/, ...migrate)
-  assert.ok(!existsSync(active)); assert.ok(!existsSync(`${old}.bak`))
-  writeFileSync(old, 'publish: ./deploy.sh')
-  ok(...migrate)
-  assert.match(run('list').stdout, /已登记.*CI 无.*CD 已配置，暂停/)
-  assert.equal(run('unregister', '--dry').status, 2)
-  assert.equal(run('unregister').status, 0)
-  assert.equal(run('register').status, 0)
-  quiet()
-})
-
-test('项目迁移：先核验、先备份，取消跟踪必须显式选择且不动暂存改动', t => {
-  const { repo, git, ok, fail, list, quiet } = projects(t)
-  const dir = repo('old'), folder = join(dir, '.bruma')
-  mkdirSync(folder)
-  const box = join(dir, '.boxci.yml'), legacy = join(folder, 'delivery.yml'), file = join(folder, 'project.yml')
-  const boxText = '# 旧阶段\nstages: { test: pass }\nlocal: test\n', delivery = 'publish: ./deploy.sh\n'
-  writeFileSync(box, boxText); writeFileSync(legacy, delivery)
-  git(dir, 'add', '-f', '.bruma/delivery.yml', '.boxci.yml'); git(dir, 'commit', '-qm', 'initial')
-  const migrate = ['project', 'migrate', dir, '--description', '旧项目']
-  fail(/已被 Git 跟踪/, 'project', 'register', dir)
-  fail(/--untrack/, ...migrate)
-  assert.deepEqual(list().problems, [])
-  writeFileSync(legacy, 'check: missing'); git(dir, 'add', '-f', '.bruma/delivery.yml')
-  fail(/暂存改动/, ...migrate, '--untrack')
-  assert.equal(git(dir, 'show', ':.bruma/delivery.yml'), 'check: missing')
-  git(dir, 'restore', '--staged', '.bruma/delivery.yml')
-  fail(/不存在的 ci 阶段/, ...migrate, '--untrack')
-  assert.ok(!existsSync(file)); assert.ok(!existsSync(`${legacy}.bak`))
-  writeFileSync(legacy, delivery); writeFileSync(`${legacy}.bak`, '旧备份')
-  fail(/备份/, ...migrate, '--untrack')
-  assert.equal(readFileSync(`${legacy}.bak`, 'utf8'), '旧备份')
-  assert.ok(!existsSync(join(folder, 'boxci.yml.bak')))
-  assert.equal(git(dir, 'diff', '--cached', '--name-only'), '')
-  rmSync(`${legacy}.bak`); ok(...migrate, '--untrack')
-  assert.equal(readFileSync(`${legacy}.bak`, 'utf8'), delivery)
-  assert.equal(readFileSync(legacy, 'utf8'), delivery)
-  assert.ok(!existsSync(join(folder, 'boxci.yml.bak')))
-  assert.equal(readFileSync(box, 'utf8'), boxText)
-  assert.equal(git(dir, 'diff', '--cached', '--name-only'), '.bruma/delivery.yml')
-  assert.equal(git(dir, 'ls-files'), '.boxci.yml')
-  const text = readFileSync(file, 'utf8')
-  assert.doesNotMatch(text, /ci:|stages:/); assert.match(text, /cd:/)
-  const migrated = list().projects.find(project => project.path === dir)
-  assert.equal(migrated.registered, true)
-  assert.equal(migrated.configuredCI, false)
-  assert.equal(migrated.configuredCD, true)
-  assert.equal(migrated.ci, false)
-  fail(/已存在，不覆盖/, ...migrate); assert.equal(readFileSync(file, 'utf8'), text)
-  quiet()
-})
-
 test('项目迁移：已跟踪的 project.yml 只备份和取消跟踪，不重写；不顺带移走其他文件', t => {
   const { repo, git, ok, fail, list, quiet } = projects(t)
   const dir = repo('demo'), folder = join(dir, '.bruma'), file = join(folder, 'project.yml')
@@ -807,6 +736,16 @@ test('项目迁移：已跟踪的 project.yml 只备份和取消跟踪，不重�
   const args = ['project', 'migrate', dir, '--untrack']
   fail(/其他已跟踪文件/, ...args)
   git(dir, 'restore', '--staged', '.bruma/other')
+  fail(/--untrack/, 'project', 'migrate', dir)
+  writeFileSync(file, before + '# staged')
+  git(dir, 'add', '-f', '.bruma/project.yml')
+  fail(/暂存改动/, ...args)
+  assert.equal(git(dir, 'show', ':.bruma/project.yml'), before + '# staged')
+  git(dir, 'restore', '--staged', '--worktree', '.bruma/project.yml')
+  writeFileSync(`${file}.bak`, 'keep')
+  fail(/备份/, ...args)
+  assert.equal(readFileSync(`${file}.bak`, 'utf8'), 'keep')
+  rmSync(`${file}.bak`)
   ok(...args)
   assert.equal(readFileSync(file, 'utf8'), before); assert.equal(readFileSync(`${file}.bak`, 'utf8'), before)
   assert.equal(git(dir, 'ls-files'), '')
@@ -815,13 +754,13 @@ test('项目迁移：已跟踪的 project.yml 只备份和取消跟踪，不重�
 })
 
 test('项目登记向导保留 CI/CD 配置并按所选能力启停', () => {
-  const source = composeLocalProjectFile({ description: 'demo', integration: 'full', project: 'ci: { stages: { test: npm test } }\n', delivery: 'publish: ./deploy.sh\n' })
+  const source = composeLocalProjectFile({ description: 'demo', integration: 'full', project: 'ci: { stages: { test: npm test } }\n', publish: './publish.sh' })
   const config = localConfig(source)
   assert.deepEqual(config.ci.stages, { test: ['npm test'] })
-  assert.equal(config.cd.publish, './deploy.sh')
+  assert.equal(config.cd.publish, './publish.sh')
   const extended = composeLocalProjectFile({ description: 'demo', integration: 'cd', project: source, publish: './other.sh' })
   assert.equal(localConfig(extended).ci, undefined)
-  assert.equal(localConfig(extended).cd.publish, './deploy.sh')
+  assert.equal(localConfig(extended).cd.publish, './publish.sh')
   const registered = composeLocalProjectFile({ description: 'demo', integration: 'none', project: source })
   assert.deepEqual(localConfig(registered).configuredCheck, ['test'])
   assert.equal(localConfig(registered).ci, undefined)
@@ -831,7 +770,7 @@ test('项目登记向导保留 CI/CD 配置并按所选能力启停', () => {
   assert.match(registered, /cd:/)
   const reenabled = composeLocalProjectFile({ description: 'demo', integration: 'full', project: registered })
   assert.deepEqual(localConfig(reenabled).ci.stages, { test: ['npm test'] })
-  assert.equal(localConfig(reenabled).cd.publish, './deploy.sh')
+  assert.equal(localConfig(reenabled).cd.publish, './publish.sh')
   const ciOnly = composeLocalProjectFile({ description: 'demo', integration: 'ci', project: source })
   const selectedCI = composeLocalProjectFile({ description: 'demo', integration: 'ci', project: 'stages: { verify: npm test }\n', check: 'verify' })
   assert.deepEqual(localConfig(selectedCI).ci.check, ['verify'])
@@ -841,14 +780,14 @@ test('项目登记向导保留 CI/CD 配置并按所选能力启停', () => {
   assert.equal(localConfig(ciOnly).ci.stages.test[0], 'npm test')
   assert.equal(localConfig(ciOnly).cd, undefined)
   assert.equal(localConfig(cdOnly).ci, undefined)
-  assert.equal(localConfig(cdOnly).cd.publish, './deploy.sh')
+  assert.equal(localConfig(cdOnly).cd.publish, './publish.sh')
 })
 
 test('登记和迁移忽略 .boxci.yml；深层仓库仅登记与补齐 CI 后加入 Worker 发现', t => {
   const { home, repo, ok, fail, list, quiet } = projects(t)
   const outside = realpathSync(repo('../external/deep/repo'))
   writeFileSync(join(outside, '.boxci.yml'), 'stages: { test: node --test }\n')
-  fail(/没有可迁移/, 'project', 'migrate', outside, '--description', '深层项目')
+  fail(/没有可迁移/, 'project', 'migrate', outside)
   fail(/填写检查命令/, 'project', 'register', outside, '--description', '深层项目', '--integration', 'ci')
   assert.equal(existsSync(join(outside, '.bruma/project.yml')), false)
   const none = ok('project', 'register', outside, '--description', '深层项目')
@@ -867,19 +806,19 @@ test('仅 CI 与完整接入均要求 CI 评估，且无 GitHub origin 拒绝启
   const { repo, git, ok, fail, list, quiet } = projects(t)
   const missingEvaluation = repo('missing-evaluation')
   mkdirSync(join(missingEvaluation, '.bruma'), { recursive: true })
-  writeFileSync(join(missingEvaluation, '.bruma/delivery.yml'), 'publish: ./deploy.sh\n')
+  fail(/填写发布命令/, 'project', 'register', missingEvaluation, '--description', 'demo', '--integration', 'cd')
   fail(/接入 CI 需要配置评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--check', 'npm test', '--integration', 'ci')
-  fail(/接入 CI 需要配置评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--check', 'npm test', '--integration', 'full')
+  fail(/接入 CI 需要配置评估阶段/, 'project', 'register', missingEvaluation, '--description', 'missing evaluation', '--check', 'npm test', '--integration', 'full', '--publish', './publish.sh')
   assert.equal(existsSync(join(missingEvaluation, '.bruma/project.yml')), false)
 
   const localOnly = repo('local-only')
   git(localOnly, 'remote', 'remove', 'origin')
   assert.equal(ok('project', 'register', localOnly, '--description', '纯本地', '--integration', 'none').registered, true)
-  fail(/未配置 GitHub origin/, 'project', 'register', localOnly, '--integration', 'cd', '--publish', './deploy.sh')
+  fail(/未配置 GitHub origin/, 'project', 'register', localOnly, '--integration', 'cd', '--publish', './publish.sh')
 
   const complete = repo('complete')
   mkdirSync(join(complete, '.bruma'), { recursive: true })
-  writeFileSync(join(complete, '.bruma/project.yml'), 'description: full\nci: { stages: { test: npm test, eval: npm run evaluate }, check: [test], evaluate: { stage: eval, dir: tests, junit: report.xml } }\ncd: { publish: ./deploy.sh }\n')
+  writeFileSync(join(complete, '.bruma/project.yml'), 'description: full\nci: { stages: { test: npm test, eval: npm run evaluate }, check: [test], evaluate: { stage: eval, dir: tests, junit: report.xml } }\ncd: { publish: ./publish.sh }\n')
   const registered = ok('project', 'register', complete, '--integration', 'full')
   assert.equal(registered.ci, true)
   assert.equal(registered.cd, true)
@@ -1052,7 +991,7 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
   mkdirSync(join(home, '.claude')); mkdirSync(join(home, '.codex'))
   ok('hooks', 'install')
   assert.equal(readFileSync(calls, 'utf8'), 'gh\n'); rmSync(calls)
-  const names = ['guard', 'handoff', 'settings', 'docs-check', 'private-words', 'sync'].map(name => `${name}.mjs`)
+  const names = ['guard', 'settings', 'docs-check', 'private-words'].map(name => `${name}.mjs`)
   assert.deepEqual(readdirSync(share).filter(name => name.endsWith('.mjs')).sort(), names.sort())
   const guard = (cwd, command, code) => {
     const result = run([join(share, 'guard.mjs')], { tool_name: 'Bash', tool_input: { command }, cwd })

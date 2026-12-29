@@ -1,4 +1,4 @@
-/** 经模型网关调模型要的接入信息：中台的研判、执行方的批评都从这里读。 */
+/** 模型网关的配置文件读取工具。 */
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'

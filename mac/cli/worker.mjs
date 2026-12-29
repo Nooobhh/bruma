@@ -1,9 +1,12 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { childEnv } from '../executor/proxy.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { settingsFile } from '../hooks/settings.mjs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { canRegister, candidates, checked, configHint, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectPathFile, projectRoot, readWorker, switchFile } from '../executor/local-projects.mjs'
+import { candidates, checked, configHint, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectRoot, readWorker, rememberProject, switchFile } from '../executor/local-projects.mjs'
 import { approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../executor/config-approval.mjs'
 import { composeDraftProjectFile, LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
 
@@ -106,30 +109,51 @@ function replaceFile(path, text) {
   try { renameSync(temp, path) } catch (error) { unlinkSync(temp); throw error }
 }
 
+const run = promisify(execFile)
+async function ghApi(route, jq) {
+  const { stdout } = await run('gh', ['api', '--hostname', 'github.com', route, '--jq', jq], { env: childEnv(), timeout: 15_000 })
+  return stdout.trim()
+}
+
+// 仅人工操作查询权限。发现和队列准入只复核本机批准绑定的仓库、配置和接入方式。
+async function checkAccess(repo, { gh = ghApi, confirmExternalOwner }) {
+  if (!repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
+  let login, access
+  try {
+    login = await gh('user', '.login')
+    if (!login || login === 'null') throw new Error()
+  } catch { throw new Error('无法读取当前 GitHub 账号，请检查 gh 安装、网络和 gh auth login 登录状态') }
+  try {
+    access = JSON.parse(await gh(`repos/${repo}`, '{owner: .owner.login, push: (.permissions.push // false), admin: (.permissions.admin // false)}'))
+    if (typeof access.owner !== 'string' || !access.owner) throw new Error()
+  } catch { throw new Error(`无法通过 gh 查询 ${repo} 的写权限，请检查仓库地址、网络及 gh 登录状态`) }
+  if (access.push !== true && access.admin !== true) {
+    throw new Error(`当前 GitHub 账号 ${login} 对 ${repo} 没有写权限；请先 fork 并切换 origin，或改选仅登记（none）`)
+  }
+  const externalOwner = access.owner.toLowerCase() !== login.toLowerCase()
+  if (externalOwner && confirmExternalOwner !== true) {
+    throw new Error(`仓库 ${repo} 属于 ${access.owner}，不是当前 GitHub 账号 ${login}。启用 CI/CD 可能向该仓库写入状态、合并或发布。确认后请加 --confirm-external-owner`)
+  }
+  return externalOwner
+}
+
 export async function changeProject(settings, action, cwd, options = {}) {
   const root = await projectRoot(cwd)
   const settingsPath = options.settingsPath ?? settingsFile(homedir())
   const item = (await candidates(settings, settingsPath, root)).find(project => project.path === root)
-  if (!item) throw new Error('不在本机发现范围或位于排除目录')
+  if (!item) throw new Error('无法读取所选主仓库')
   if (item.error) throw new Error(item.error)
   const state = await inspect(root)
   if (action !== 'migrate') checkTracking(state)
   if (action === 'unregister' && state.file !== PROJECT_FILE) throw new Error('项目未登记')
   const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.intendedIntegration ?? state.config?.integration ?? 'none'
-  const eligible = await canRegister(root, settings)
-  if (action !== 'unregister' && (action === 'migrate' || integration !== 'none')) {
-    if (!item.repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
-    if (!eligible) throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
-  }
-  if (action !== 'unregister' && item.deliveryError && integration !== 'none') throw new Error(item.deliveryError)
+  if (item.deliveryError && integration !== 'none') throw new Error(item.deliveryError)
   const text = action === 'register' && registration(root, state, options)
+  const externalOwner = (integration !== 'none' || (action === 'migrate' && !state.file)) && await checkAccess(item.repo, options)
   const active = join(root, PROJECT_FILE), saved = join(root, disabled)
   await ensureIgnored(['.bruma/'])
   if (!state.folder) mkdirSync(dirname(active))
   await checkIgnored(root)
-  const pathFile = projectPathFile(settingsPath, root)
-  const remember = item.needsPath && action !== 'unregister'
-  if (remember) mkdirSync(dirname(pathFile), { recursive: true, mode: 0o700 })
   let message
   if (action === 'migrate') message = await migrate(root, state, options)
   else if (action === 'unregister') {
@@ -159,15 +183,14 @@ export async function changeProject(settings, action, cwd, options = {}) {
     move(saved, active)
     message = '已原样恢复登记'
   } else message = '已登记，原配置未改动'
-  if (remember) replaceFile(pathFile, root)
-  else if (present(pathFile)) unlinkSync(pathFile)
+  rememberProject(settingsPath, root)
   const current = await checked(item)
   if (action === 'register' && (current.config.ci || current.config.cd)) {
     if (current.source !== (text || state.source)) throw new Error('项目配置已变化，请刷新后重试')
     const approval = readApprovedConfig(settingsPath, root)
     const alreadyApproved = approval?.revision === current.revision && approval.repo === item.repo && approval.integration === current.config.integration
     if (!options.noApprove && (options.integration !== undefined || alreadyApproved)) {
-      approveProjectConfig(settingsPath, root, { repo: item.repo, revision: current.revision, integration: current.config.integration })
+      approveProjectConfig(settingsPath, root, { repo: item.repo, revision: current.revision, integration: current.config.integration, externalOwner })
     }
   }
   const project = projectInfo(item, current, settingsPath)
@@ -187,6 +210,7 @@ export async function confirmProject(settings, cwd, options = {}) {
   if (options.revision !== undefined && (options.revision !== state.revision || options.repo !== item.repo)) {
     throw new Error('项目配置或仓库已变化，请刷新并重新核对摘要')
   }
-  approveProjectConfig(settingsPath, root, { repo: item.repo, revision: state.revision, integration: state.config.integration })
+  const externalOwner = await checkAccess(item.repo, options)
+  approveProjectConfig(settingsPath, root, { repo: item.repo, revision: state.revision, integration: state.config.integration, externalOwner })
   return { ...projectInfo(item, state, settingsPath), message: '已确认启用 ' + integrationName(state.config.integration) }
 }

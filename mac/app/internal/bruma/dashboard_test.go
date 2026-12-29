@@ -95,7 +95,7 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 			}
 			var request map[string]any
 			if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != action || request["path"] != "/projects/demo" ||
-				(i == 1 && request["draft"] != true) || (i == 2 && (request["revision"] != "sha" || request["repo"] != "example/demo")) {
+				(i != 0 && request["confirmExternalOwner"] != true) || (i == 1 && request["draft"] != true) || (i == 2 && (request["revision"] != "sha" || request["repo"] != "example/demo")) {
 				connection.Close()
 				return
 			}
@@ -132,11 +132,11 @@ func TestStandaloneProjectInspectionUsesWorker(t *testing.T) {
 	if project.ConfigState != "pending-confirm" || project.IntendedIntegration != "full" || summary == nil || summary.EvaluateStage != "eval" || summary.EvaluateJunit != "$OUT/eval.xml" || summary.Merge != "merge" || summary.Publish != "./deploy.sh" || len(summary.CriticalPaths) != 1 || len(summary.ConfirmPaths) != 1 || summary.ConfirmPaths[0] != "db/**" || len(summary.CheckStages) != 1 {
 		t.Fatalf("配置摘要：%+v", project)
 	}
-	draft, err := service.RegisterProject(project.Path, "demo", "full", "", "", true)
+	draft, err := service.RegisterProject(project.Path, "demo", "full", "", "", true, true)
 	if err != nil || draft.ConfigState != "draft" {
 		t.Fatalf("骨架：%+v %v", draft, err)
 	}
-	approved, err := service.ConfirmProject(project.Path, project.Revision, project.Repo)
+	approved, err := service.ConfirmProject(project.Path, project.Revision, project.Repo, true)
 	if err != nil || approved.ConfigState != "approved" {
 		t.Fatalf("确认摘要版本：%+v %v", approved, err)
 	}

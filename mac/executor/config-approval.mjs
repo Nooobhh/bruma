@@ -6,7 +6,8 @@ export const approvedConfigsFile = settingsPath => join(dirname(settingsPath), '
 
 function validate(data, file) {
   const map = value => value && typeof value === 'object' && !Array.isArray(value)
-  const valid = ([path, entry]) => isAbsolute(path) && map(entry) && Object.keys(entry).length === 4 &&
+  const valid = ([path, entry]) => isAbsolute(path) && map(entry) &&
+    (Object.keys(entry).length === 4 || (Object.keys(entry).length === 5 && entry.externalOwner === true)) &&
     typeof entry.revision === 'string' && /^[a-f0-9]{64}$/.test(entry.revision) &&
     typeof entry.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(entry.repo) &&
     ['ci', 'cd', 'full'].includes(entry.integration) && typeof entry.approvedAt === 'string' &&
@@ -51,8 +52,8 @@ function update(settingsPath, projectPath, entry) {
   }
 }
 
-export function approveProjectConfig(settingsPath, projectPath, { revision, repo, integration }) {
-  update(settingsPath, projectPath, { revision, repo, integration, approvedAt: new Date().toISOString() })
+export function approveProjectConfig(settingsPath, projectPath, { revision, repo, integration, externalOwner }) {
+  update(settingsPath, projectPath, { revision, repo, integration, ...(externalOwner ? { externalOwner: true } : {}), approvedAt: new Date().toISOString() })
 }
 
 export function clearApprovedConfig(settingsPath, projectPath) {

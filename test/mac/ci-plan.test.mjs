@@ -418,11 +418,12 @@ async function approve(f, dir, commands, env) {
   try {
     rmSync(join(path, config))
     f.g('remote', 'set-url', 'origin', 'https://github.com/example/sample.git')
-    const draft = await changeProject(settings, 'register', path, { settingsPath, integration: 'ci', description: '示例', draft: true })
+    const gh = async route => route === 'user' ? 'Example' : JSON.stringify({ owner: 'example', push: true })
+    const draft = await changeProject(settings, 'register', path, { gh, settingsPath, integration: 'ci', description: '示例', draft: true })
     assert.equal(draft.configState, 'draft')
     const source = `description: 示例\nintegration: ci\nlanes: {critical: [value.mjs]}\nci:\n  local: [test, eval]\n  env:\n${Object.entries(env).map(([key, value]) => `    ${key}: ${JSON.stringify(value)}`).join('\n')}\n  stages:\n    test: [test -f base]\n    eval:\n${commands.map(command => `      - ${JSON.stringify(command)}`).join('\n')}\n  check: [test]\n  evaluate: {stage: eval, dir: ${dir}, junit: eval.xml}\n`
     f.put(config, source)
-    const confirmed = await confirmProject(settings, path, { settingsPath, repo: f.project.repo, revision: digest(source) })
+    const confirmed = await confirmProject(settings, path, { gh, settingsPath, repo: f.project.repo, revision: digest(source) })
     assert.equal(confirmed.runnable, true)
     const admission = (await import('../../mac/executor/local-projects.mjs')).admission
     Object.assign(f.project, await admission(settings, path, settingsPath), { registered: true, ci: true })

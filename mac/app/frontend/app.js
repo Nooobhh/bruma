@@ -101,12 +101,22 @@ function configSummary(summary) {
   ].filter(Boolean).join('\n')
 }
 
+async function projectAction(method, ...args) {
+  try { return await service(method, ...args, false) }
+  catch (error) {
+    const message = error.message || String(error)
+    if (!message.includes('--confirm-external-owner')) throw error
+    if (!window.confirm(message.split('确认后请加')[0] + '确认继续？')) return
+    return service(method, ...args, true)
+  }
+}
+
 async function confirmProject(project) {
   if (changing || !canEdit) return
   changing = true
   renderProjectList()
   try {
-    Object.assign(project, await service('ConfirmProject', project.path, project.revision, project.repo))
+    Object.assign(project, await projectAction('ConfirmProject', project.path, project.revision, project.repo))
   } catch (error) { showError(error) }
   finally {
     changing = false
@@ -131,7 +141,7 @@ function projectManagementRow(project) {
   const configuredCD = project.configuredCD ?? activeCD
   badges.append(element('span', activeCI ? 'badge on' : 'badge', configuredCI ? activeCI ? 'CI 已接入' : 'CI 已暂停' : 'CI 未配置'))
   badges.append(element('span', activeCD ? 'badge on' : 'badge', configuredCD ? activeCD ? 'CD 已接入' : 'CD 已暂停' : 'CD 未配置'))
-  const status = element('small', 'project-status', project.error || project.deliveryError || (!project.repo ? '无 GitHub origin，仅限本机登记' : project.deliveryEligible ? project.repo : '非允许的 GitHub owner，仅限本机登记'))
+  const status = element('small', 'project-status', project.error || project.deliveryError || project.repo ? (project.deliveryEligible ? project.repo : 'origin 不是 GitHub 仓库，仅限本机登记') : '无 GitHub origin，仅限本机登记')
   const actions = element('div', 'project-actions')
   const edit = element('button', 'project-register', project.registered ? '编辑接入' : '恢复登记')
   edit.disabled = !!project.error || !!project.deliveryError || changing || !canEdit
@@ -212,7 +222,6 @@ function updateRegisterForm() {
   byId('register-publish').required = !byId('publish-field').hidden
   byId('register-hint').textContent = draft ? '' : [
     !selectedProject.repo && '当前是纯本地仓库，未配置 GitHub origin；可登记，但不能启用 PR 型 CI/CD',
-    selectedProject.repo && !selectedProject.deliveryEligible && 'origin 不在允许的 GitHub owner 列表内，只能本机登记',
     usesCD && hasDelivery && '将导入 .bruma/delivery.yml',
     usesCI && hasCI && '保留检查阶段 ' + selectedProject.checkStages.join('、'),
     usesCI && selectedProject.configuredCI && !hasCI && '填写现有 CI 检查阶段名',
@@ -237,7 +246,8 @@ async function saveProject(project, integration, description, check, publish) {
   renderProjectList()
   try {
     const draft = integration !== 'unregister' && !byId('draft-hint').hidden
-    const updated = await service('RegisterProject', project.path, description, integration, check, publish, draft)
+    const updated = await projectAction('RegisterProject', project.path, description, integration, check, publish, draft)
+    if (!updated) return
     Object.assign(project, updated)
     byId('register-dialog').close()
     void refresh()

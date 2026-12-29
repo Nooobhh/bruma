@@ -1,13 +1,12 @@
-// 独立执行方和 CLI 共用：只读本机 Git 元数据、主仓库和本机开关，不请求远端。
-import { createHash } from 'node:crypto'
+// 独立执行方和 CLI 共用：只用本机 Git 元数据、主仓库和本机清单，不请求远端。
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { boxciPart, validateConfig } from '../cli/boxci.mjs'
-import { projectOf } from '../hooks/sync.mjs'
-import { excluded, githubRepo, ownedBy, parseSettings, settingsFile } from '../hooks/settings.mjs'
+import { githubRepo, parseSettings, settingsFile } from '../hooks/settings.mjs'
 import { readApprovedConfig } from './config-approval.mjs'
 import { childEnv } from './proxy.ts'
 import { repos } from './discover.ts'
@@ -125,17 +124,31 @@ export async function checkIgnored(dir) {
   }
 }
 
-export async function canRegister(dir, settings) {
-  const mine = parseSettings(settings)
-  return ownedBy(await git(dir, ['remote', 'get-url', 'origin'], 2), mine.owners)
-}
-
-// 只给常驻发现范围外的手动登记留路径。每个路径一份，互不覆盖。
+// 真实主仓路径是清单的身份；注销后仍保留，便于恢复。
 const pathDirectory = settingsPath => join(dirname(settingsPath), 'project-paths')
 export const projectPathFile = (settingsPath, dir) => join(pathDirectory(settingsPath), createHash('sha256').update(dir).digest('hex'))
-function savedPaths(settingsPath) {
-  const folder = pathDirectory(settingsPath)
-  if (!present(folder, true)) return []
+export function rememberProject(settingsPath, dir) {
+  const file = projectPathFile(settingsPath, dir), temp = `${file}.${randomUUID()}.tmp`
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  writeFileSync(temp, dir, { mode: 0o600, flag: 'wx' })
+  try { renameSync(temp, file) } finally { rmSync(temp, { force: true }) }
+}
+
+// 仅升级时遍历两层；全部补录成功才标记，中断后可以安全重试。
+function savedPaths(settings, settingsPath) {
+  const folder = pathDirectory(settingsPath), marker = join(folder, '.migrated')
+  if (!present(folder, true)) mkdirSync(folder, { recursive: true, mode: 0o700 })
+  if (!present(marker)) {
+    const { projects } = parseSettings(settings)
+    if (present(projects, true)) {
+      for (const dir of repos(projects, { strict: true })) {
+        if ([PROJECT_FILE, disabled].some(file => lstatSync(join(dir, file), { throwIfNoEntry: false })?.isFile())) {
+          rememberProject(settingsPath, dir)
+        }
+      }
+      writeFileSync(marker, '', { mode: 0o600, flag: 'a' })
+    }
+  }
   const paths = []
   for (const name of readdirSync(folder)) {
     if (!/^[a-f0-9]{64}$/.test(name)) continue
@@ -149,45 +162,39 @@ function savedPaths(settingsPath) {
   return paths
 }
 
-async function identity(dir, mine, explicit) {
+async function identity(dir) {
   const origin = await git(dir, ['remote', 'get-url', 'origin'], 2)
-  const project = projectOf(dir, mine, origin)
   const repo = githubRepo(origin)
-  if (!explicit && !(project && repo)) return
   const head = await git(dir, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], 1)
   const defaultBranch = head.match(/^refs\/remotes\/origin\/(.+)$/)?.[1] ?? null
-  return { name: project?.name ?? basename(dir), path: dir, repo, defaultBranch,
-    deliveryEligible: !!repo && ownedBy(origin, mine.owners) }
+  return { name: basename(dir), path: dir, repo, defaultBranch,
+    deliveryEligible: !!repo }
 }
 
-function conflicts(items) {
+function conflicts(items, selected) {
   const seen = new Map()
   for (const item of items) {
-    if (!item.deliveryEligible) continue
+    if (!item.repo || (item.path !== selected && !lstatSync(join(item.path, PROJECT_FILE), { throwIfNoEntry: false }))) continue
     const previous = seen.get(item.repo)
-    if (previous) item.deliveryError = previous.deliveryError = `仓库 ${item.repo} 重复，请在 exclude 中排除多余副本：${previous.path}、${item.path}`
+    if (previous) item.deliveryError = previous.deliveryError = `仓库 ${item.repo} 重复登记，请注销多余副本：${previous.path}、${item.path}`
     else seen.set(item.repo, item)
   }
   return items
 }
 
-// 定时发现只看项目根下两层和显式登记的主仓库。额外候选只在登记时传入。
+// selected 只用于本次操作，不因预览就写入清单。
 export async function candidates(settings, settingsPath = settingsFile(homedir()), selected) {
-  const mine = parseSettings(settings)
-  const dirs = present(mine.projects, true) ? repos(mine.projects, { strict: true, skip: dir => excluded(dir, mine) }) : []
-  const extra = new Set(savedPaths(settingsPath))
-  if (selected) extra.add(selected)
+  const dirs = new Set(savedPaths(settings, settingsPath))
+  if (selected) dirs.add(selected)
   const found = []
-  for (const dir of new Set([...dirs, ...extra])) {
-    if (excluded(dir, mine)) continue
+  for (const dir of dirs) {
     try {
       const marker = lstatSync(join(dir, '.git'), { throwIfNoEntry: false })
       if (!marker || marker.isSymbolicLink() || (!marker.isDirectory() && !marker.isFile()) || realpathSync(dir) !== dir) continue
-      const item = await identity(dir, mine, extra.has(dir))
-      if (item) found.push({ ...item, needsPath: !dirs.includes(dir) || !item.deliveryEligible })
+      found.push(await identity(dir))
     } catch (error) { found.push({ name: basename(dir), path: dir, error: error.message }) }
   }
-  return conflicts(found)
+  return conflicts(found, selected)
 }
 
 export function checkTracking({ tracked }) {
@@ -199,7 +206,6 @@ export async function checked(item) {
   checkTracking(result)
   if (result.file) await checkIgnored(item.path)
   if (result.file === PROJECT_FILE && (result.config.draft || result.config.ci || result.config.cd) && !item.repo) throw new Error('本地仓库未配置 GitHub origin；可仅登记，不能启用 PR 型 CI/CD')
-  if (result.file === PROJECT_FILE && (result.config.draft || result.config.ci || result.config.cd) && !item.deliveryEligible) throw new Error('接入 CI/CD 需要 origin 属于允许的 GitHub owner')
   if (result.file === PROJECT_FILE && result.config.ci && !result.config.ci.check.length) throw new Error('接入 CI 需要有效的检查阶段（ci.check 或 test 阶段）')
   if (result.file === PROJECT_FILE && result.config.ci && !result.config.ci.evaluate) throw new Error('接入 CI 需要配置评估阶段（ci.evaluate）')
   return result
@@ -286,8 +292,6 @@ export async function inspectProject(settings, selected, settingsPath = settings
   if (realpathSync(directory) !== directory) throw new Error('请选择真实仓库目录，不能通过软链接登记')
   const root = await projectRoot(directory)
   if (directory !== root) throw new Error('请选择仓库根目录，而不是仓库内的子目录')
-  const mine = parseSettings(settings)
-  if (excluded(root, mine)) throw new Error('所选项目位于排除目录，不能登记')
   const item = (await candidates(settings, settingsPath, root)).find(project => project.path === root)
   if (!item) throw new Error('无法读取所选仓库的 origin')
   if (item.error) throw new Error(item.error)

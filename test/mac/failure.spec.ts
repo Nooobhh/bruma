@@ -1,7 +1,36 @@
 /** 失败摘要：从完整输出里挑出真正没过的测试和报错，日志噪声不进通知。 */
 import { describe, expect, it } from 'vitest'
 import { DIGEST_LINES, describeFailure, digest, logPath } from '../../mac/executor/failure.ts'
-import { noisyBoxciRun } from './fake-github.ts'
+
+const INFO_LINE = (n: number) => `{"level":"INFO","msg":"[CacheWarm] ${n}"}`
+/**
+ * 模拟一次 Go 项目 `boxci run test` 的输出：被测程序打满 INFO 日志，真正的失败（Go 的 `--- FAIL`）夹在中间。
+ * `log` 是 boxci 记下的完整日志；`screen` 是它屏幕上的输出：日志最后 40 行（全是 INFO）加结果和日志路径。
+ */
+function noisyBoxciRun(logFile: string): { log: string; screen: string } {
+  const noise = (from: number, count: number) => Array.from({ length: count }, (_, index) => INFO_LINE(from + index))
+  const log = [
+    '::boxci:: start test 1',
+    ...noise(0, 3000),
+    '2026/11/20 03:59:46 ERROR cache refresh: upstream rejected key=k2 error="error: code=400"',
+    '--- FAIL: TestOrderTotalsRoundDown (0.01s)',
+    '    order_total_test.go:85: ',
+    INFO_LINE(-1),
+    '        \tError Trace:\t/tmp/example/internal/service/order_total_test.go:85',
+    '        \tError:      \t"31" is not less than "16"',
+    '        \tTest:       \tTestOrderTotalsRoundDown',
+    ...noise(3000, 2000),
+    'FAIL',
+    'FAIL\texample.com/app/internal/service\t220.329s',
+    'ok  \texample.com/app/migrations\t0.006s',
+    ...noise(5000, 60),
+    'FAIL',
+    '::boxci:: end test 1 1 382',
+  ].join('\n') + '\n'
+  const screen = ['上传 app cb688c3e1', '▶ test 1/1: cd backend && go test -tags=unit ./...', '  失败（退出码 1），382 秒',
+    '', '—— 日志最后 40 行 ——', ...noise(5020, 40), '', 'app cb688c3e1（v1.4.0）在 worker 上：未通过', '  test 1: 失败（退出码 1）382 秒', `  日志 ${logFile}`].join('\n')
+  return { log, screen }
+}
 
 describe('失败摘要', () => {
   it('Go 测试：几千行 INFO 日志里挑出 --- FAIL 和它的断言、失败的包、退出原因；夹在中间的日志跳过', () => {
@@ -11,7 +40,7 @@ describe('失败摘要', () => {
     expect(found.lines).toEqual([
       '--- FAIL: TestOrderTotalsRoundDown (0.01s)',
       '    order_total_test.go:85:',
-      '         Error Trace: /data/home/ci/app/src/backend/internal/service/order_total_test.go:85',
+      '         Error Trace: /tmp/example/internal/service/order_total_test.go:85',
       '         Error:       "31" is not less than "16"',
       '         Test:        TestOrderTotalsRoundDown',
       'FAIL example.com/app/internal/service 220.329s',

@@ -2,7 +2,7 @@
  * 版本号：每次交付出一个版本。合并后、发布前，看上一个版本 tag 以来合进默认分支的提交（英文 Conventional Commits，12-06 定）：
  *   有 feat 或不兼容的（`feat!:`、正文里 `BREAKING CHANGE:`）→ MINOR；只有 fix、perf、revert → PATCH；
  *   别的（docs、chore、test、refactor…）和不是这种写法的标题不出版本。MAJOR 不自动升：用户说了才升，那次的提交正文里写一行 `Release-As: x.y.z`。
- * 版本说明由这些提交的标题拼成，写进带注释的 tag（GitHub Release 由 delivery.ts 跟着建）。CHANGELOG 不再碰。
+ * 版本说明由这些提交的标题拼成，写进带注释的 tag（GitHub Release 由 cd-publish.mjs 跟着建）。CHANGELOG 不再碰。
  * manifest（package.json）改成同一个号就出一个版本提交，tag 打在它上面、一起推上默认分支，接着发布的就是它；没有要改的，tag 打在合并提交上。
  * 版本号还记在别处的项目（Cargo.toml、tauri.conf.json、锁文件）在 project.yml 里写 `delivery.version`：一条改这些文件的命令，
  * 拿得到 `BRUMA_VERSION`；它改了什么就一起提交什么。

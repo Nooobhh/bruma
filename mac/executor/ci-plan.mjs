@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
-import { shipPlan } from '../cli/ship.ts'
 import { boxRun, CheckFailure, ciGit, EvalTestRunError, fromFile, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
 import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { goMissingAddition } from './ci-go.mjs'
@@ -425,6 +424,21 @@ export function standaloneJudge(settings, { settingsPath, modelEnv, envFile, sen
     try { config = evaluationModel(current, env, envFile) } catch { throw new ModelMissing() }
     return modelJudge(config, send)(input)
   }
+}
+
+/** 独立常驻实例的入口。PR 和合入提交分别占位，只有显式配置的能力才交给步骤。 */
+function shipPlan(kind, ci, run, cd) {
+  const steps = []
+  if (kind === 'pr') {
+    if (ci && !ci.check.length) return steps
+    if (ci) steps.push({ name: ci.evaluate ? '检查合并结果并对照评估' : '检查合并结果', capability: 'ci', run })
+    if (cd) steps.push({ name: '合并', capability: 'cd', run: cd.merge })
+  } else if (kind === 'publish' && cd) {
+    if (cd.version) steps.push({ name: '版本', capability: 'cd', run: cd.version })
+    if (cd.publish) steps.push({ name: '发布', capability: 'cd', run: cd.publish })
+    if (cd.verify) steps.push({ name: '核对', capability: 'cd', run: cd.verify })
+  }
+  return steps
 }
 
 export function ciShip(settings, { settingsPath, modelEnv, ...overrides } = {}, delivery) {

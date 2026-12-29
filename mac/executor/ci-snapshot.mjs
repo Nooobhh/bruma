@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
 import { evaluationCommand, nodeJUnit, planSteps } from '../cli/boxci.mjs'
-import { shipCheck } from '../cli/ship.ts'
 import { failedTest } from './failure.ts'
 import { assertionFailure, junitCases } from './junit.ts'
 import { mergedHead } from './merged.ts'
@@ -81,9 +80,10 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
   const dir = mkdtempSync(join(tmpdir(), 'bruma-result-'))
   try {
     await guard()
-    const code = await shipCheck(commit, () => tree.run(['rev-parse', 'HEAD']), () => box(entry, tree.dir,
+    const code = await box(entry, tree.dir,
       [...stages, '--config', join(project.path, PROJECT_FILE)], { BRUMA_RUN_DIR: dir, BRUMA_CONFIG_REVISION: project.revision,
-        BRUMA_TEST_FILES: JSON.stringify(files.map(f => [f.path, digest(f.content)])) }))
+        BRUMA_TEST_FILES: JSON.stringify(files.map(f => [f.path, digest(f.content)])) })
+    if ((await tree.run(['rev-parse', 'HEAD'])).trim() !== commit) throw new SnapshotFailure(`检查期间 HEAD 变动，不能确认结果属于 ${commit.slice(0, 7)}`)
     if (code === 75) throw new Unavailable('BoxCI 机器暂不可用')
     if (code !== 0 && code !== 1) throw new SnapshotFailure('BoxCI 未完成，检查配置或归档')
     let result

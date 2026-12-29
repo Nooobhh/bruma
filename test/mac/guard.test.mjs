@@ -590,10 +590,10 @@ test('~/Project 下没有 origin 的仓库，提交前先建 GitHub 私有仓库
 })
 
 test('能直推 main 的文档名单：拦截规则和交付用的是同一份', async () => {
-  const delivery = await import('../../mac/executor/delivery.ts')
+  const lanes = await import('../../mac/executor/lanes.ts')
   const project = await import('../../mac/executor/project.ts')
-  assert.deepEqual(FREE_DOCS, delivery.FREE_DOCS)
-  assert.deepEqual(DOCS, delivery.DOCS)
+  assert.deepEqual(FREE_DOCS, lanes.FREE_DOCS)
+  assert.deepEqual(DOCS, lanes.DOCS)
   assert.deepEqual(DELIVERY_FILES, project.DELIVERY_FILES)
 })
 

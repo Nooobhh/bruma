@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +42,6 @@ type DashboardProject struct {
 	DefaultBranch       string          `json:"defaultBranch"`
 	CI                  bool            `json:"ci"`
 	CD                  bool            `json:"cd"`
-	Delivery            bool            `json:"delivery"`
 	DeliveryEligible    bool            `json:"deliveryEligible"`
 	DeliveryError       string          `json:"deliveryError"`
 	CheckStages         []string        `json:"checkStages"`
@@ -55,9 +52,6 @@ type DashboardProject struct {
 	ConfiguredCI        bool            `json:"configuredCI"`
 	ConfiguredCD        bool            `json:"configuredCD"`
 	Integration         string          `json:"integration"`
-	Reviewer            *struct {
-		Effort string `json:"effort"`
-	} `json:"reviewer"`
 }
 
 type DashboardDecision struct {
@@ -77,8 +71,6 @@ type DashboardTask struct {
 	Kind     string             `json:"kind"`
 	Number   int                `json:"number"`
 	Merge    string             `json:"merge"`
-	Title    string             `json:"title"`
-	Project  string             `json:"project"`
 	State    string             `json:"state"`
 	Reason   string             `json:"reason"`
 	URL      string             `json:"url"`
@@ -92,7 +84,6 @@ type DashboardProblem struct {
 }
 
 type DashboardSnapshot struct {
-	Mode    string `json:"mode"`
 	Worker  string `json:"worker"`
 	Status  Status `json:"status"`
 	Detail  string `json:"detail"`
@@ -109,7 +100,7 @@ type DashboardSnapshot struct {
 type DashboardService struct {
 	SettingsPath    string
 	Settings        Settings
-	Children        []*Child
+	Executor        *Child
 	Visible         func(bool) bool
 	Problem         error
 	ShowMain        func()
@@ -118,7 +109,6 @@ type DashboardService struct {
 	Models          ModelConfig
 	Restart         func() error
 	restarting      atomic.Bool
-	hubSecretSaved  atomic.Bool
 }
 
 func (s *DashboardService) RestartApp() error {
@@ -157,10 +147,7 @@ func (s *DashboardService) SetCICD(enabled bool) error {
 	if s.Problem != nil {
 		return s.Problem
 	}
-	if s.Settings.Mode != "standalone" {
-		return fmt.Errorf("中台模式没有本机 CI/CD 总开关")
-	}
-	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
 	return callWorker(status.generation, map[string]any{"action": "set-cicd", "enabled": enabled}, nil)
 }
 
@@ -168,10 +155,7 @@ func (s *DashboardService) SelectProjectDirectory() (string, error) {
 	if s.Problem != nil {
 		return "", s.Problem
 	}
-	if s.Settings.Mode != "standalone" {
-		return "", fmt.Errorf("中台模式不能登记本机项目")
-	}
-	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
 	if status.Level == Down {
 		return "", fmt.Errorf("本机 Worker 不在线")
 	}
@@ -201,13 +185,10 @@ func (s *DashboardService) projectRequest(path string, request map[string]any) (
 	if s.Problem != nil {
 		return result.Project, s.Problem
 	}
-	if s.Settings.Mode != "standalone" {
-		return result.Project, fmt.Errorf("中台模式不能登记本机项目")
-	}
 	if !filepath.IsAbs(path) {
 		return result.Project, fmt.Errorf("项目路径必须是绝对路径")
 	}
-	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
 	if status.Level == Down {
 		return result.Project, fmt.Errorf("本机 Worker 不在线")
 	}
@@ -223,16 +204,13 @@ func (s *DashboardService) Decide(repo, key, id, choice string) (DashboardTask, 
 	if s.Problem != nil {
 		return result.Task, s.Problem
 	}
-	if s.Settings.Mode != "standalone" {
-		return result.Task, fmt.Errorf("中台模式不能在本机裁决任务")
-	}
 	if choice != "approve" && choice != "reject" {
 		return result.Task, fmt.Errorf("裁决结果只能是 approve 或 reject")
 	}
 	if strings.TrimSpace(id) == "" {
 		return result.Task, fmt.Errorf("缺少裁决编号")
 	}
-	status, _ := Probe(s.SettingsPath, s.Settings, s.Children)
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
 	if status.Level == Down {
 		return result.Task, fmt.Errorf("本机 Worker 不在线")
 	}
@@ -245,87 +223,19 @@ func (s *DashboardService) Snapshot(compact bool) *DashboardSnapshot {
 	if !s.Visible(compact) {
 		return nil
 	}
-	d := &DashboardSnapshot{Mode: s.Settings.Mode, Worker: s.Settings.Worker}
+	d := &DashboardSnapshot{Worker: s.Settings.Worker}
 	if s.Problem != nil {
 		d.Status, d.Detail = Status{Level: Down, Text: "设置读不到"}, s.Problem.Error()
 		return d
 	}
-	d.Status, d.Detail = Probe(s.SettingsPath, s.Settings, s.Children)
-	if d.Mode == "standalone" && d.Status.Level != Down {
+	d.Status, d.Detail = Probe(s.SettingsPath, s.Settings, s.Executor)
+	if d.Status.Level != Down {
 		if err := callWorker(d.Status.generation, map[string]string{"action": "dashboard"}, d); err != nil {
 			d.Problem = "读取 Worker 数据失败：" + err.Error()
 			d.CICD = nil
 		}
-	} else if d.Mode == "hub" && d.Status.Level == Up {
-		d.loadHub(s.Settings)
 	}
 	return d
-}
-
-func (d *DashboardSnapshot) loadHub(settings Settings) {
-	var projects struct {
-		Projects []DashboardProject `json:"projects"`
-	}
-	if err := fetchJSON(settings.Hub+"/projects?host="+url.QueryEscape(settings.Host), &projects); err != nil {
-		d.Problem = "暂时无法读取项目：" + err.Error()
-	} else {
-		d.Projects = projects.Projects
-		for i := range d.Projects {
-			d.Projects[i].Registered = true
-		}
-	}
-	var result struct {
-		Tickets []struct {
-			Title, Project, Stage, PR string
-			Execution                 *struct{ Host, Agent string }
-			Report                    *struct{ Summary string }
-			Attention                 *struct{ Question string }
-		}
-	}
-	if err := fetchJSON(settings.Hub+"/tickets", &result); err != nil {
-		d.Problem = "暂时无法读取工单：" + err.Error()
-		return
-	}
-	for _, ticket := range result.Tickets {
-		if ticket.Execution == nil || ticket.Execution.Host != settings.Host {
-			continue
-		}
-		state := stageState(ticket.Stage)
-		task := DashboardTask{Title: ticket.Title, Project: ticket.Project, Kind: ticket.Execution.Agent, State: state, URL: ticket.PR}
-		if ticket.Report != nil {
-			task.Reason = ticket.Report.Summary
-		}
-		if state == "answer" && ticket.Attention != nil {
-			task.Reason = ticket.Attention.Question
-		}
-		d.Tasks = append(d.Tasks, task)
-	}
-}
-
-func stageState(stage string) string {
-	switch stage {
-	case "working:queued":
-		return "queued"
-	case "working":
-		return "running"
-	case "idle":
-		return "waiting"
-	default:
-		return strings.TrimPrefix(stage, "person:")
-	}
-}
-
-func fetchJSON(address string, target any) error {
-	client := http.Client{Timeout: 4 * time.Second}
-	response, err := client.Get(address)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("接口返回 %d", response.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target)
 }
 
 // 和 mac/cli/worker-ipc.mjs 共用一问一答的协议。只联系 Probe 核对过的子进程。

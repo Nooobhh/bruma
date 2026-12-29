@@ -63,7 +63,7 @@ test('同一执行方的每次评估重读模型和密钥，在途请求不受�
   assert.deepEqual(calls.at(-1), ['https://memory.invalid/v1/chat/completions', 'memory', 'Bearer inherited'])
 })
 
-test('等待重启切换运行模式时停止独立评估，恢复 standalone 后可继续', async t => {
+test('磁盘配置不再是独立 Worker 时拒绝评估', async t => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-pending-mode-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const settingsPath = join(root, 'executor.json')
@@ -75,7 +75,7 @@ test('等待重启切换运行模式时停止独立评估，恢复 standalone �
     send: async (url, options) => { calls.push([url, JSON.parse(options.body).model]); return response },
   })
   await assert.rejects(judge(input), /运行模式已变更，请重启 Bruma.app 后再评估/)
-  assert.equal(calls.length, 0, '等待重启时不能调用磁盘上的中台模型配置')
+  assert.equal(calls.length, 0, '不能使用非独立配置发起评估')
   save('standalone')
   await judge(input)
   assert.deepEqual(calls, [['https://standalone.invalid/v1/chat/completions', 'standalone']])
@@ -83,13 +83,26 @@ test('等待重启切换运行模式时停止独立评估，恢复 standalone �
 
 
 test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交互', { timeout: 30000 }, async t => {
-  const root = process.cwd(), profile = mkdtempSync(join(tmpdir(), 'bruma-chrome-'))
+  const root = resolve('mac/app/frontend'), profile = mkdtempSync(join(tmpdir(), 'bruma-chrome-'))
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css' }
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
     if (path === '/wails/runtime.js') {
       res.setHeader('content-type', 'text/javascript')
-      res.end(`export const Events={On(){}}; export const Call={ByName:async(name,...args)=>{(window.calls??=[]).push([name,args]); if(name.endsWith('.SaveSettings')) return {...window.settings, ...args[0], needsRestart: window.settings.needsRestart ?? args[0].mode !== 'standalone'}; if(name.endsWith('.SetSecret')) return; if(name.endsWith('.GetSettings')) return {...window.settings, needsRestart:false}; if(name.endsWith('.RestartApp')) return; if(name.endsWith('.Snapshot')) return {tasks:window.tasks,status:{level:1,text:'ok'}}; return {}}}`)
+      res.end(`
+        export const Events = { On() {} }
+        window.calls = []
+        window.settings = {worker:'w', host:'h', workRoot:'/work', projectsRoot:'/projects', evaluate:[{env:'KEY',model:'old'}], secrets:{models:{KEY:true}}}
+        export const Call = { async ByName(name, ...args) {
+          const method = name.split('.').at(-1)
+          window.calls.push([method, args])
+          if (method === 'SaveSettings') {
+            window.settings = {...window.settings, ...args[0], needsRestart: args[0].worker !== 'w' || args[0].host !== 'h'}
+          }
+          if (method === 'GetSettings' || method === 'SaveSettings') return window.settings
+          if (method === 'Snapshot') return {tasks:window.tasks, status:{level:1,text:'ok'}}
+        }}
+      `)
       return
     }
     const file = resolve(root, '.' + path)
@@ -99,7 +112,7 @@ test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交�
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   const port = server.address().port, debugPort = 9500 + port % 1000, chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*', `http://127.0.0.1:${port}/test/mac/settings-ui.html`], { stdio: 'ignore' })
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*', `http://127.0.0.1:${port}/index.html`], { stdio: 'ignore' })
   t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => setTimeout(resolve, 500)); rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
   const until = async check => {
     for (let i = 0; i < 100; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 100)) }
@@ -120,19 +133,26 @@ test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交�
     const current = ++id; replies.set(current, result => result.error ? reject(Error(result.error.message)) : resolve(result.result.result?.value))
     socket.send(JSON.stringify({ id: current, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }))
   })
-  await evaluate(`window.settings={mode:'standalone',worker:'w',host:'h',evaluate:[{env:'KEY',model:'old'}],secrets:{models:{KEY:true}}}; window.tasks=[]; window.calls=[]; window.confirm=()=>true`)
-  await until(() => evaluate('window.uiReady'))
+  await until(() => evaluate(`window.calls?.some(([method]) => method === 'Snapshot')`))
+  await evaluate(`document.querySelector('[data-route="settings"]').click()`)
+  await until(() => evaluate(`document.querySelector('#setting-worker').value === 'w'`))
+  assert.equal(await evaluate(`document.querySelectorAll('#setting-mode, [data-hub-only], #setting-hub, .tunnel-fields').length`), 0)
   await evaluate(`document.querySelector('#settings-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`)
   await until(() => evaluate(`document.querySelector('#error').textContent.includes('立即生效')`))
   assert.equal(await evaluate(`document.querySelector('#settings-restart').hidden`), true)
-  await evaluate(`window.settings.needsRestart=true; window.settings.evaluate=[{env:'KEY',model:'new'}]; document.querySelector('#setting-model-name').value='new'; document.querySelector('#setting-model-key').value='secret'; document.querySelector('#save-model-api-key').click()`)
-  await until(() => evaluate(`window.calls.some(x=>x[0].endsWith('.SetSecret')) && document.querySelector('#error').textContent.includes('API Key')`))
+  assert.deepEqual(await evaluate(`Object.keys(window.calls.find(([method]) => method === 'SaveSettings')[1][0]).sort()`),
+    ['cicdEnabled', 'evaluate', 'host', 'modelBaseURL', 'projectsRoot', 'workRoot', 'worker'])
+  await evaluate(`document.querySelector('#setting-model-name').value='new'; document.querySelector('#setting-model-key').value='secret'; document.querySelector('#save-model-api-key').click()`)
+  await until(() => evaluate(`window.calls.some(x=>x[0].endsWith('SetSecret')) && document.querySelector('#error').textContent.includes('API Key')`))
   assert.match(await evaluate(`document.querySelector('#error').textContent`), /API Key 已保存并立即生效/)
   assert.equal(await evaluate(`document.querySelector('#settings-restart').hidden`), true)
-  await evaluate(`window.setTasks([{state:'running'}]); document.querySelector('#settings-restart').hidden=false; window.confirm=()=>false; document.querySelector('#restart-app').click()`); await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(await evaluate(`window.calls.filter(x=>x[0]==='RestartApp').length`), 0)
-  await evaluate(`window.setTasks([]); window.settings.needsRestart=true; const form=document.querySelector('#settings-form'); form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`)
+  assert.deepEqual(await evaluate(`window.calls.find(([method]) => method === 'SetSecret')[1]`), ['KEY', 'secret'])
+  await evaluate(`window.tasks=[{state:'running',kind:'pr',number:1,repo:'example/demo'}]; document.querySelector('#refresh').click()`)
+  await until(() => evaluate(`document.querySelector('#active').textContent === '1'`))
+  await evaluate(`document.querySelector('#setting-worker').value='new'; document.querySelector('#settings-save').click()`)
   await until(() => evaluate(`!document.querySelector('#settings-restart').hidden`))
+  await evaluate(`window.confirm=()=>false; document.querySelector('#restart-app').click()`)
+  assert.equal(await evaluate(`window.calls.filter(x=>x[0]==='RestartApp').length`), 0)
   assert.equal(await evaluate(`document.querySelector('#restart-app').textContent`), '立即重启')
   await evaluate(`window.confirm=()=>true; document.querySelector('#restart-app').click()`)
   await until(() => evaluate(`window.calls.some(x=>x[0]==='RestartApp')`))

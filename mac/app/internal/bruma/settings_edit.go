@@ -5,70 +5,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 )
 
 // EditableSettings exposes the user-managed subset of executor.json.
 type EditableSettings struct {
-	Mode          string            `json:"mode"`
-	Worker        string            `json:"worker"`
-	Host          string            `json:"host"`
-	Hub           string            `json:"hub,omitempty"`
-	Tunnel        *Tunnel           `json:"tunnel,omitempty"`
-	WorkRoot      string            `json:"workRoot"`
-	ProjectsRoot  string            `json:"projectsRoot"`
-	Owners        []string          `json:"owners"`
-	Exclude       []string          `json:"exclude"`
-	Production    []string          `json:"production"`
-	ModelBaseURL  string            `json:"modelBaseURL"`
-	Evaluate      []EvaluationModel `json:"evaluate"`
-	EvaluationBox string            `json:"evaluationBox"`
-	ConfirmPaths  []string          `json:"confirmPaths"`
-	CICDEnabled   bool              `json:"cicdEnabled"`
-	Secrets       SecretStatus      `json:"secrets"`
-	NeedsRestart  bool              `json:"needsRestart"`
+	Worker       string            `json:"worker"`
+	Host         string            `json:"host"`
+	WorkRoot     string            `json:"workRoot"`
+	ProjectsRoot string            `json:"projectsRoot"`
+	ModelBaseURL string            `json:"modelBaseURL"`
+	Evaluate     []EvaluationModel `json:"evaluate"`
+	CICDEnabled  bool              `json:"cicdEnabled"`
+	Secrets      SecretStatus      `json:"secrets"`
+	NeedsRestart bool              `json:"needsRestart"`
 }
 
 type SecretStatus struct {
-	JevAPIKey bool            `json:"jevApiKey"`
-	Models    map[string]bool `json:"models"`
+	Models map[string]bool `json:"models"`
 }
 
 type SettingsInput struct {
-	Mode          string            `json:"mode"`
-	Worker        string            `json:"worker"`
-	Host          string            `json:"host"`
-	Hub           string            `json:"hub"`
-	Tunnel        *Tunnel           `json:"tunnel"`
-	WorkRoot      string            `json:"workRoot"`
-	ProjectsRoot  string            `json:"projectsRoot"`
-	Owners        []string          `json:"owners"`
-	Exclude       []string          `json:"exclude"`
-	Production    []string          `json:"production"`
-	ModelBaseURL  string            `json:"modelBaseURL"`
-	Evaluate      []EvaluationModel `json:"evaluate"`
-	EvaluationBox string            `json:"evaluationBox"`
-	ConfirmPaths  []string          `json:"confirmPaths"`
-	CICDEnabled   bool              `json:"cicdEnabled"`
+	Worker       string            `json:"worker"`
+	Host         string            `json:"host"`
+	WorkRoot     string            `json:"workRoot"`
+	ProjectsRoot string            `json:"projectsRoot"`
+	ModelBaseURL string            `json:"modelBaseURL"`
+	Evaluate     []EvaluationModel `json:"evaluate"`
+	CICDEnabled  bool              `json:"cicdEnabled"`
 }
 
-func (s *DashboardService) editableFrom(raw map[string]any) EditableSettings {
+func editableFrom(raw map[string]any) EditableSettings {
 	var out EditableSettings
 	encoded, _ := json.Marshal(raw)
 	_ = json.Unmarshal(encoded, &out)
 	if len(out.Evaluate) > 1 {
 		out.Evaluate = out.Evaluate[:1]
-	}
-	if out.Mode == "" {
-		out.Mode = s.Settings.Mode
-	}
-	if out.Mode == "" {
-		out.Mode = "standalone"
-	}
-	if out.EvaluationBox == "" {
-		out.EvaluationBox = "worker"
 	}
 	return out
 }
@@ -78,45 +51,19 @@ func (s *DashboardService) GetSettings() (EditableSettings, error) {
 	if err != nil {
 		return EditableSettings{}, err
 	}
-	out := s.editableFrom(raw)
-	out.Secrets, err = s.secretStatus(out.Mode, out.Evaluate)
+	out := editableFrom(raw)
+	out.Secrets, err = s.secretStatus(out.Evaluate)
 	if err != nil {
 		return EditableSettings{}, err
 	}
 	out.NeedsRestart = s.needsRestart(out)
-	if out.ModelBaseURL == "" && s.Settings.Mode == "hub" {
-		out.ModelBaseURL = s.legacyValue("JEV_BASE_URL")
-	}
-	out.CICDEnabled = out.Mode == "standalone" && cicdEnabled(s.SettingsPath)
+	out.CICDEnabled = cicdEnabled(s.SettingsPath)
 	return out, nil
 }
 
 func (s *DashboardService) needsRestart(saved EditableSettings) bool {
 	running := s.Settings
-	if saved.Mode != running.Mode || saved.Worker != running.Worker || saved.Host != running.Host {
-		return true
-	}
-	if running.Mode == "standalone" {
-		return false
-	}
-	var raw map[string]any
-	if s.hubSecretSaved.Load() || json.Unmarshal(running.source, &raw) != nil {
-		return true
-	}
-	// 中台仍使用启动快照。界面状态和空列表的不同表示不算配置变化。
-	normalize := func(v EditableSettings) EditableSettings {
-		v.Secrets, v.CICDEnabled, v.NeedsRestart = SecretStatus{}, false, false
-		for _, list := range []*[]string{&v.Owners, &v.Exclude, &v.Production, &v.ConfirmPaths} {
-			if len(*list) == 0 {
-				*list = nil
-			}
-		}
-		if len(v.Evaluate) == 0 {
-			v.Evaluate = nil
-		}
-		return v
-	}
-	return !reflect.DeepEqual(normalize(saved), normalize(s.editableFrom(raw)))
+	return saved.Worker != running.Worker || saved.Host != running.Host
 }
 
 func (s *DashboardService) SetSecret(account, value string) error {
@@ -129,31 +76,15 @@ func (s *DashboardService) SetSecret(account, value string) error {
 	if !environmentName.MatchString(account) {
 		return fmt.Errorf("不允许保存这个密钥名")
 	}
-	allowed := account == "JEV_API_KEY" && s.Settings.Mode == "hub"
-	if !allowed {
-		raw, err := readSettingsObject(s.SettingsPath)
-		if err != nil {
-			return err
-		}
-		if configured, ok := raw["mode"].(string); ok && configured != "" && configured != s.Settings.Mode {
-			return fmt.Errorf("请先重启 Bruma.app 以应用新的运行模式")
-		}
-		allowed = account == "JEV_API_KEY" && s.Settings.Mode == "hub"
-		if models, ok := raw["evaluate"].([]any); ok && len(models) > 0 {
-			model, ok := models[0].(map[string]any)
-			allowed = ok && model["env"] == account
-		}
-	}
-	if !allowed {
-		return fmt.Errorf("请先保存使用这个密钥名的评估模型")
-	}
-	if err := s.Models.Store.Set(account, value); err != nil {
+	raw, err := readSettingsObject(s.SettingsPath)
+	if err != nil {
 		return err
 	}
-	if s.Settings.Mode == "hub" {
-		s.hubSecretSaved.Store(true)
+	models := editableFrom(raw).Evaluate
+	if raw["mode"] != "standalone" || len(models) == 0 || models[0].Env != account {
+		return fmt.Errorf("请先保存使用这个密钥名的评估模型")
 	}
-	return nil
+	return s.Models.Store.Set(account, value)
 }
 
 func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, error) {
@@ -167,91 +98,59 @@ func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, 
 	if err != nil {
 		return EditableSettings{}, err
 	}
+	if raw["mode"] != "standalone" {
+		return EditableSettings{}, fmt.Errorf("executor.json 已不再是独立 Worker 设置，拒绝保存过期表单")
+	}
 	putEditable(raw, input)
-	var oldWorker []byte
-	workerExists := false
-	if input.Mode == "standalone" {
-		oldWorker, workerExists, err = readCICDState(s.SettingsPath)
-		if err != nil {
-			return EditableSettings{}, err
-		}
-		if err := writeCICDEnabled(s.SettingsPath, input.CICDEnabled); err != nil {
-			return EditableSettings{}, err
-		}
+	oldWorker, workerExists, err := readCICDState(s.SettingsPath)
+	if err != nil {
+		return EditableSettings{}, err
+	}
+	if err := writeCICDEnabled(s.SettingsPath, input.CICDEnabled); err != nil {
+		return EditableSettings{}, err
 	}
 	if err := writeSettingsObject(s.SettingsPath, raw); err != nil {
-		if input.Mode == "standalone" {
-			worker := filepath.Join(filepath.Dir(s.SettingsPath), "worker.json")
-			if workerExists {
-				if rollbackErr := writeAtomicBytes(worker, oldWorker); rollbackErr != nil {
-					return EditableSettings{}, fmt.Errorf("保存 executor.json 失败，恢复 CI/CD 开关也失败：%v；%w", rollbackErr, err)
-				}
-			} else if rollbackErr := os.Remove(worker); rollbackErr != nil && !os.IsNotExist(rollbackErr) {
-				return EditableSettings{}, fmt.Errorf("保存 executor.json 失败，撤销 CI/CD 开关也失败：%v；%w", rollbackErr, err)
+		worker := filepath.Join(filepath.Dir(s.SettingsPath), "worker.json")
+		if workerExists {
+			if rollbackErr := writeAtomicBytes(worker, oldWorker); rollbackErr != nil {
+				return EditableSettings{}, fmt.Errorf("保存 executor.json 失败，恢复 CI/CD 开关也失败：%v；%w", rollbackErr, err)
 			}
+		} else if rollbackErr := os.Remove(worker); rollbackErr != nil && !os.IsNotExist(rollbackErr) {
+			return EditableSettings{}, fmt.Errorf("保存 executor.json 失败，撤销 CI/CD 开关也失败：%v；%w", rollbackErr, err)
 		}
 		return EditableSettings{}, err
 	}
-	status, statusErr := s.secretStatus(input.Mode, input.Evaluate)
+	status, statusErr := s.secretStatus(input.Evaluate)
 	if statusErr != nil {
 		return EditableSettings{}, statusErr
 	}
-	out := s.editableFrom(raw)
+	out := editableFrom(raw)
 	out.Secrets = status
 	out.NeedsRestart = s.needsRestart(out)
-	out.CICDEnabled = input.Mode == "standalone" && input.CICDEnabled
+	out.CICDEnabled = input.CICDEnabled
 	return out, nil
 }
 
 func putEditable(raw map[string]any, input SettingsInput) {
-	raw["mode"] = input.Mode
+	raw["mode"] = "standalone"
 	raw["worker"] = input.Worker
 	raw["host"] = input.Host
 	raw["workRoot"] = input.WorkRoot
 	raw["projectsRoot"] = input.ProjectsRoot
 	raw["modelBaseURL"] = input.ModelBaseURL
-	delete(raw, "criticModel")
-	delete(raw, "criticFallback")
 	raw["evaluate"] = input.Evaluate
-	if input.Mode == "hub" {
-		raw["owners"] = input.Owners
-		raw["exclude"] = input.Exclude
-		raw["production"] = input.Production
-		raw["evaluationBox"] = input.EvaluationBox
-		raw["confirmPaths"] = input.ConfirmPaths
-		raw["hub"] = input.Hub
-		if input.Tunnel == nil {
-			delete(raw, "tunnel")
-		} else {
-			raw["tunnel"] = input.Tunnel
-		}
-	} else {
-		delete(raw, "hub")
-		delete(raw, "tunnel")
-		delete(raw, "owners")
-		delete(raw, "exclude")
-		delete(raw, "production")
-		delete(raw, "confirmPaths")
-		delete(raw, "evaluationBox")
+	for _, key := range []string{"hub", "ssh", "tunnel", "criticModel", "criticFallback", "owner", "owners", "exclude", "production", "confirmPaths", "evaluationBox"} {
+		delete(raw, key)
 	}
 }
 
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func validateSettingsInput(input SettingsInput) error {
-	if input.Mode != "standalone" && input.Mode != "hub" {
-		return fmt.Errorf("运行模式只支持 standalone 或 hub")
-	}
 	for name, value := range map[string]string{"Worker 名称": input.Worker, "主机名称": input.Host, "工作目录": input.WorkRoot, "项目目录": input.ProjectsRoot} {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s 不能为空", name)
 		}
-	}
-	if input.Mode == "hub" && strings.TrimSpace(input.Hub) == "" {
-		return fmt.Errorf("中台地址不能为空")
-	}
-	if input.Tunnel != nil && (strings.TrimSpace(input.Tunnel.Host) == "" || input.Tunnel.Local <= 0 || input.Tunnel.Remote <= 0) {
-		return fmt.Errorf("SSH 隧道要写主机、本地端口和远端端口")
 	}
 	if len(input.Evaluate) > 1 {
 		return fmt.Errorf("只支持配置一个评估模型")
@@ -388,26 +287,13 @@ func cicdEnabled(path string) bool {
 	return value.Enabled
 }
 
-func (s *DashboardService) legacyValue(account string) string {
-	if s.Models.Lookup != nil {
-		if value := s.Models.Lookup(account); value != "" {
-			return value
-		}
-	}
-	values, err := readEnvFile(s.Models.EnvFile)
-	if err != nil {
-		return ""
-	}
-	return values[account]
-}
-
-func (s *DashboardService) secretStatus(mode string, models []EvaluationModel) (SecretStatus, error) {
+func (s *DashboardService) secretStatus(models []EvaluationModel) (SecretStatus, error) {
 	var status SecretStatus
-	values, err := s.Models.values(mode, models)
+	values, err := s.Models.values(models)
 	if err != nil {
 		return status, err
 	}
-	status = SecretStatus{JevAPIKey: mode == "hub" && values["JEV_API_KEY"] != "", Models: map[string]bool{}}
+	status = SecretStatus{Models: map[string]bool{}}
 	if len(models) > 0 && models[0].Env != "" {
 		status.Models[models[0].Env] = values[models[0].Env] != ""
 	}

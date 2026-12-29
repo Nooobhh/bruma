@@ -8,11 +8,11 @@ byId(panel ? 'panel' : 'app').hidden = false
 const labels = {
   queued: '排队中', running: '执行中', waiting: '等待响应', retry: '等待重试', paused: '已暂停',
   manual: '需人工处理', verify: '待核对', blocked: '受阻', failed: '失败', repair: '待修复',
-  success: '已完成', cancelled: '已取消', review: '待审查', delivery: '投递异常', answer: '待回复'
+  success: '已完成', cancelled: '已取消'
 }
-const attention = new Set(['paused', 'manual', 'verify', 'blocked', 'repair', 'failed', 'answer', 'delivery'])
+const attention = new Set(['paused', 'manual', 'verify', 'blocked', 'repair', 'failed'])
 let settingsData, hasQueuedOrRunningTasks
-const active = new Set(['queued', 'running', 'retry', 'waiting', 'review'])
+const active = new Set(['queued', 'running', 'retry', 'waiting'])
 const priority = task => attention.has(task.state) ? 0 : active.has(task.state) ? 1 : 2
 
 function element(tag, className, text = '') {
@@ -26,11 +26,10 @@ function taskRow(task) {
   const canDecide = !panel && task.state === 'manual' && task.decision?.id
   const row = element(task.url && !canDecide ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
   const copy = element('div', 'copy')
-  const name = task.title || (task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7))
-  const origin = task.repo || [task.project, task.kind].filter(Boolean).join(' · ')
+  const name = task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7)
   const heading = canDecide && task.url ? element('button', 'task-link', name) : element('strong', '', name)
   if (canDecide && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
-  copy.append(heading, element('p', '', origin))
+  copy.append(heading, element('p', '', task.repo))
   if (canDecide) {
     const detail = [task.decision.testId && '测试：' + task.decision.testId, task.decision.evidence].filter(Boolean).join(' · ')
     if (detail) copy.append(element('p', 'decision-evidence', detail))
@@ -66,7 +65,7 @@ function taskRow(task) {
   return row
 }
 
-function projectRow(project, hub) {
+function projectRow(project) {
   const row = element('article', 'row project')
   const name = project.name || project.repo || project.path
   const copy = element('div', 'copy')
@@ -74,8 +73,8 @@ function projectRow(project, hub) {
   row.title = [project.path, project.repo, project.description].filter(Boolean).join('\n')
   row.append(element('span', 'avatar', name.slice(0, 1).toUpperCase()), copy)
   if (project.defaultBranch) row.append(element('p', 'branch', project.defaultBranch))
-  const waiting = !hub && ['draft', 'pending-confirm'].includes(project.configState)
-  const capabilities = waiting ? {} : hub ? { 交付: project.delivery, 审查: project.delivery && project.reviewer } : { CI: project.ci, CD: project.cd }
+  const waiting = ['draft', 'pending-confirm'].includes(project.configState)
+  const capabilities = waiting ? {} : { CI: project.ci, CD: project.cd }
   for (const [label, enabled] of Object.entries(capabilities)) {
     const badge = element('span', enabled ? 'badge on' : 'badge', label)
     badge.title = label + (enabled ? ' 已配置' : ' 未启用')
@@ -275,53 +274,34 @@ function list(id, rows, empty) {
   byId(id).replaceChildren(...(rows.length ? rows : [element('p', 'empty', empty)]))
 }
 
-function lines(value) {
-  return (value || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean)
-}
-
 function settingsInput() {
   const name = byId('setting-model-name').value.trim()
   const current = settingsData?.evaluate?.[0]
   return {
-    mode: byId('setting-mode').value, worker: byId('setting-worker').value.trim(), host: byId('setting-host').value.trim(),
-    hub: byId('setting-hub').value.trim(), tunnel: byId('setting-tunnel-host').value.trim() ? { host: byId('setting-tunnel-host').value.trim(), local: Number(byId('setting-tunnel-local').value), remote: Number(byId('setting-tunnel-remote').value) } : null,
+    worker: byId('setting-worker').value.trim(), host: byId('setting-host').value.trim(),
     workRoot: byId('setting-work-root').value.trim(), projectsRoot: byId('setting-projects-root').value.trim(),
-    owners: lines(byId('setting-owners').value), exclude: lines(byId('setting-exclude').value), production: lines(byId('setting-production').value),
-    confirmPaths: lines(byId('setting-confirm-paths').value), modelBaseURL: byId('setting-model-url').value.trim(),
+    modelBaseURL: byId('setting-model-url').value.trim(),
     evaluate: name ? [{ env: current?.env || 'EVAL_MODEL_KEY', model: name, ...(current?.reasoning ? { reasoning: true } : {}) }] : [],
-    evaluationBox: byId('setting-evaluation-box').value.trim(), cicdEnabled: byId('setting-cicd-enabled').checked,
+    cicdEnabled: byId('setting-cicd-enabled').checked,
   }
 }
 
 function settingsDirty() {
   return settingsData && JSON.stringify(settingsInput()) !== JSON.stringify({
-    mode: settingsData.mode, worker: settingsData.worker, host: settingsData.host, hub: settingsData.hub || '',
-    tunnel: settingsData.tunnel || null, workRoot: settingsData.workRoot, projectsRoot: settingsData.projectsRoot,
-    owners: settingsData.owners || [], exclude: settingsData.exclude || [], production: settingsData.production || [],
-    confirmPaths: settingsData.confirmPaths || [], modelBaseURL: settingsData.modelBaseURL || '',
-    evaluate: settingsData.evaluate || [], evaluationBox: settingsData.evaluationBox || 'worker', cicdEnabled: !!settingsData.cicdEnabled,
+    worker: settingsData.worker, host: settingsData.host,
+    workRoot: settingsData.workRoot, projectsRoot: settingsData.projectsRoot,
+    modelBaseURL: settingsData.modelBaseURL || '',
+    evaluate: settingsData.evaluate || [], cicdEnabled: !!settingsData.cicdEnabled,
   })
-}
-
-function showSettingsMode(mode) {
-  const hub = mode === 'hub'
-  for (const field of document.querySelectorAll('[data-hub-only]')) field.hidden = !hub
-  byId('projects-legend').textContent = hub ? '项目与安全' : '项目目录'
-  byId('projects-root-label').textContent = hub ? '项目根目录' : '默认项目目录'
 }
 
 function renderSettings(data) {
   settingsData = data
-  for (const [id, value] of [['setting-mode', data.mode], ['setting-worker', data.worker], ['setting-host', data.host], ['setting-hub', data.hub],
-    ['setting-tunnel-host', data.tunnel?.host], ['setting-tunnel-local', data.tunnel?.local], ['setting-tunnel-remote', data.tunnel?.remote],
+  for (const [id, value] of [['setting-worker', data.worker], ['setting-host', data.host],
     ['setting-work-root', data.workRoot], ['setting-projects-root', data.projectsRoot], ['setting-model-url', data.modelBaseURL],
-    ['setting-model-name', data.evaluate?.[0]?.model], ['setting-model-key', ''],
-    ['setting-evaluation-box', data.evaluationBox]]) byId(id).value = value || ''
-  for (const [id, value] of [['setting-owners', data.owners], ['setting-exclude', data.exclude], ['setting-production', data.production], ['setting-confirm-paths', data.confirmPaths]]) byId(id).value = (value || []).join('\n')
-  showSettingsMode(data.mode)
+    ['setting-model-name', data.evaluate?.[0]?.model], ['setting-model-key', '']]) byId(id).value = value || ''
   byId('model-secret-status').textContent = data.evaluate?.[0]?.env && data.secrets?.models?.[data.evaluate[0].env] ? 'API Key 已配置' : 'API Key 未配置'
   byId('setting-cicd-enabled').checked = !!data.cicdEnabled
-  byId('secret-status').textContent = data.secrets?.jevApiKey ? '评估网关 API Key：已配置' : '评估网关 API Key：未配置'
   byId('settings-restart').hidden = !data.needsRestart
 }
 
@@ -332,21 +312,18 @@ async function refreshSettings() {
 
 function render(data) {
   const { status, worker, detail, problem, cicd } = data
-  const hub = data.mode === 'hub'
-  const mode = hub ? '中台 Worker' : data.mode === 'standalone' ? '本机独立 Worker' : 'Mac Worker'
-  projects = data.mode === 'hub' ? data.projects || [] : (data.projects || []).filter(project => project.registered || project.disabled)
+  projects = (data.projects || []).filter(project => project.registered || project.disabled)
   const tasks = (data.tasks || []).sort((a, b) => priority(a) - priority(b))
   hasQueuedOrRunningTasks = tasks.some(task => task.state === 'queued' || task.state === 'running')
   const visibleProjects = projects
   const registered = visibleProjects.filter(project => project.registered).length
-  const unavailable = status.level === 0 || (hub && status.level !== 2)
+  const unavailable = status.level === 0
   const message = problem || (unavailable ? status.text : '')
   const count = number => message ? '—' : number
   const busy = count(tasks.filter(task => active.has(task.state)).length)
   const pending = count(tasks.filter(task => attention.has(task.state)).length)
   document.body.dataset.level = status.level
   if (panel) {
-    byId('panel-mode').textContent = mode
     byId('panel-status').textContent = status.text
     byId('panel-detail').textContent = problem || detail
     byId('panel-projects').textContent = count(projects.length)
@@ -356,7 +333,6 @@ function render(data) {
     list('panel-tasks', tasks.slice(0, 4).map(taskRow), message || '当前没有交付任务')
     return
   }
-  byId('mode').textContent = mode
   byId('worker-name').textContent = worker || 'Mac Worker'
   byId('status').textContent = status.text
   byId('detail').textContent = detail
@@ -367,22 +343,18 @@ function render(data) {
   byId('task-count').textContent = count(tasks.length)
   byId('active').textContent = busy
   byId('attention').textContent = pending
-  byId('active-info').textContent = hub ? '分配给这台 Mac 的工单' : 'PR 与发布任务'
   byId('registered').textContent = message ? '' : registered + ' 个已登记'
   byId('project-summary').textContent = message ? '项目登记' : '已登记 ' + registered + ' 个项目'
-  byId('task-summary').textContent = hub ? '这台 Mac 的未结束工单' : '本机 PR 与发布任务'
   list('overview-tasks', tasks.slice(0, 4).map(taskRow), message || '当前没有交付任务')
   list('deliveries-list', tasks.map(taskRow), message || '当前没有交付任务')
-  list('overview-projects', visibleProjects.slice(0, 4).map(project => projectRow(project, hub)), message || '尚未发现项目')
-  byId('project-filter-row').hidden = hub
+  list('overview-projects', visibleProjects.slice(0, 4).map(projectRow), message || '尚未发现项目')
   byId('project-problems').replaceChildren(...(data.problems || []).map(item =>
     element('p', 'warning', [item.name || item.repo, item.error].filter(Boolean).join(' · '))))
   control = cicd
-  canEdit = !hub && !!control
-  if (hub) list('projects-list', projects.map(project => projectRow(project, true)), message || '尚未发现项目')
-  else renderProjectList()
+  canEdit = !!control
+  renderProjectList()
   const toggle = byId('cicd-toggle')
-  toggle.hidden = hub || !control
+  toggle.hidden = !control
   toggle.disabled = changing || !!control?.error
   toggle.textContent = control?.enabled ? '关闭本机 CI/CD' : '开启本机 CI/CD'
   toggle.title = control?.error || ''
@@ -462,7 +434,6 @@ for (const button of document.querySelectorAll('[data-route]')) {
   })
 }
 byId('settings-refresh').addEventListener('click', refreshSettings)
-byId('setting-mode').addEventListener('change', event => showSettingsMode(event.target.value))
 byId('restart-app').addEventListener('click', async event => {
   const button = event.currentTarget
   if (hasQueuedOrRunningTasks && !window.confirm('有任务正在排队或执行，重启可能中断任务。仍要立即重启吗？')) return
@@ -496,18 +467,6 @@ byId('save-model-api-key').addEventListener('click', async () => {
     const current = await service('GetSettings')
     renderSettings(current)
     showToast(current.needsRestart ? '评估模型 API Key 已保存' : '评估模型 API Key 已保存并立即生效')
-  } catch (error) { showError(error) }
-})
-byId('save-jev-api-key').addEventListener('click', async () => {
-  const value = byId('setting-jev-api-key').value
-  if (!value) return showError(new Error('请输入 API Key'))
-  try {
-    await service('SetSecret', 'JEV_API_KEY', value)
-    byId('setting-jev-api-key').value = ''
-    const current = await service('GetSettings')
-    byId('settings-restart').hidden = !current.needsRestart
-    byId('secret-status').textContent = '评估网关 API Key：已配置'
-    showError({ message: '中台评估 API Key 已保存到本机密钥文件（0600 权限，不写入仓库和环境变量）' })
   } catch (error) { showError(error) }
 })
 byId('cicd-toggle').addEventListener('click', async () => {

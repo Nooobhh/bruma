@@ -405,6 +405,9 @@ function readModelFile(path, optional = false) {
 export function standaloneJudge(settings, { settingsPath, modelEnv, envFile, send } = {}) {
   return async input => {
     const current = settingsPath ? readModelFile(settingsPath) : settings
+    if (settingsPath && current.mode !== settings.mode) {
+      throw new Error('运行模式已变更，请重启 Bruma.app 后再评估')
+    }
     let env = modelEnv
     if (settingsPath) {
       const secrets = readModelFile(join(dirname(settingsPath), 'secrets.json'), true)

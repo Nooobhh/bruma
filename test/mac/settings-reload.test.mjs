@@ -63,6 +63,24 @@ test('同一执行方的每次评估重读模型和密钥，在途请求不受�
   assert.deepEqual(calls.at(-1), ['https://memory.invalid/v1/chat/completions', 'memory', 'Bearer inherited'])
 })
 
+test('等待重启切换运行模式时停止独立评估，恢复 standalone 后可继续', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-pending-mode-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const settingsPath = join(root, 'executor.json')
+  const save = mode => writeFileSync(settingsPath, JSON.stringify({ mode, modelBaseURL: 'https://standalone.invalid', evaluate: [{ env: 'KEY', model: 'standalone' }] }))
+  save('hub')
+  const calls = []
+  const judge = standaloneJudge({ mode: 'standalone', modelBaseURL: 'https://startup.invalid', evaluate: [{ env: 'KEY', model: 'startup' }] }, {
+    settingsPath, modelEnv: { KEY: 'inherited' }, envFile: join(root, 'missing.env'),
+    send: async (url, options) => { calls.push([url, JSON.parse(options.body).model]); return response },
+  })
+  await assert.rejects(judge(input), /运行模式已变更，请重启 Bruma.app 后再评估/)
+  assert.equal(calls.length, 0, '等待重启时不能调用磁盘上的中台模型配置')
+  save('standalone')
+  await judge(input)
+  assert.deepEqual(calls, [['https://standalone.invalid/v1/chat/completions', 'standalone']])
+})
+
 
 test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交互', { timeout: 30000 }, async t => {
   const root = process.cwd(), profile = mkdtempSync(join(tmpdir(), 'bruma-chrome-'))

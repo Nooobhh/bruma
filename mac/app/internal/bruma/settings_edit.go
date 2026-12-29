@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 )
@@ -82,20 +83,40 @@ func (s *DashboardService) GetSettings() (EditableSettings, error) {
 	if err != nil {
 		return EditableSettings{}, err
 	}
-	s.settingsMu.Lock()
-	out.NeedsRestart = s.needsRestart
-	s.settingsMu.Unlock()
-	if out.ModelBaseURL == "" {
+	out.NeedsRestart = s.needsRestart(out)
+	if out.ModelBaseURL == "" && s.Settings.Mode == "hub" {
 		out.ModelBaseURL = s.legacyValue("JEV_BASE_URL")
 	}
 	out.CICDEnabled = out.Mode == "standalone" && cicdEnabled(s.SettingsPath)
 	return out, nil
 }
 
-func (s *DashboardService) markNeedsRestart() {
-	s.settingsMu.Lock()
-	s.needsRestart = true
-	s.settingsMu.Unlock()
+func (s *DashboardService) needsRestart(saved EditableSettings) bool {
+	running := s.Settings
+	if saved.Mode != running.Mode || saved.Worker != running.Worker || saved.Host != running.Host {
+		return true
+	}
+	if running.Mode == "standalone" {
+		return false
+	}
+	var raw map[string]any
+	if s.hubSecretSaved.Load() || json.Unmarshal(running.source, &raw) != nil {
+		return true
+	}
+	// 中台仍使用启动快照。界面状态和空列表的不同表示不算配置变化。
+	normalize := func(v EditableSettings) EditableSettings {
+		v.Secrets, v.CICDEnabled, v.NeedsRestart = SecretStatus{}, false, false
+		for _, list := range []*[]string{&v.Owners, &v.Exclude, &v.Production, &v.ConfirmPaths} {
+			if len(*list) == 0 {
+				*list = nil
+			}
+		}
+		if len(v.Evaluate) == 0 {
+			v.Evaluate = nil
+		}
+		return v
+	}
+	return !reflect.DeepEqual(normalize(saved), normalize(s.editableFrom(raw)))
 }
 
 func (s *DashboardService) SetSecret(account, value string) error {
@@ -114,9 +135,10 @@ func (s *DashboardService) SetSecret(account, value string) error {
 		if err != nil {
 			return err
 		}
-		if configured, ok := raw["mode"].(string); ok && configured != "" {
-			allowed = account == "JEV_API_KEY" && configured == "hub"
+		if configured, ok := raw["mode"].(string); ok && configured != "" && configured != s.Settings.Mode {
+			return fmt.Errorf("请先重启 Bruma.app 以应用新的运行模式")
 		}
+		allowed = account == "JEV_API_KEY" && s.Settings.Mode == "hub"
 		if models, ok := raw["evaluate"].([]any); ok && len(models) > 0 {
 			model, ok := models[0].(map[string]any)
 			allowed = ok && model["env"] == account
@@ -128,7 +150,9 @@ func (s *DashboardService) SetSecret(account, value string) error {
 	if err := s.Models.Store.Set(account, value); err != nil {
 		return err
 	}
-	s.markNeedsRestart()
+	if s.Settings.Mode == "hub" {
+		s.hubSecretSaved.Store(true)
+	}
 	return nil
 }
 
@@ -168,14 +192,13 @@ func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, 
 		}
 		return EditableSettings{}, err
 	}
-	s.markNeedsRestart()
 	status, statusErr := s.secretStatus(input.Mode, input.Evaluate)
 	if statusErr != nil {
 		return EditableSettings{}, statusErr
 	}
 	out := s.editableFrom(raw)
 	out.Secrets = status
-	out.NeedsRestart = true
+	out.NeedsRestart = s.needsRestart(out)
 	out.CICDEnabled = input.Mode == "standalone" && input.CICDEnabled
 	return out, nil
 }

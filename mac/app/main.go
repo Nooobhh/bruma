@@ -57,12 +57,22 @@ func main() {
 		Store:   bruma.FileSecretStore{Path: filepath.Join(share, "secrets.json")},
 		EnvFile: filepath.Join(home, ".config", "bruma", "jev.env"), Lookup: os.Getenv,
 	}
+	runtimeModels := models
+	if settings.Mode == "standalone" {
+		// 文件密钥由执行方每次评估时读取，不能把可能被删除的旧密钥当作环境兜底。
+		runtimeModels.Store = nil
+	}
 	var input []byte
 	var env []string
 	if problem == nil && !check {
-		input, env, problem = models.RuntimeInput(settings, os.Environ())
+		input, env, problem = runtimeModels.RuntimeInput(settings, os.Environ())
 	}
 	var children []*bruma.Child
+	stopChildren := func() {
+		for i := len(children) - 1; i >= 0; i-- {
+			children[i].Stop(10 * time.Second)
+		}
+	}
 	if problem == nil && !check {
 		if settings.Tunnel != nil {
 			children = append(children, &bruma.Child{Name: "通道", Path: "/usr/bin/ssh", Args: settings.Tunnel.Args(), Log: out})
@@ -74,12 +84,23 @@ func main() {
 		born, _ := os.Stat(exe)
 		executor.Exited = func() {
 			if now, err := os.Stat(exe); born == nil || (err == nil && os.SameFile(born, now)) {
+				if settings.Mode == "standalone" {
+					// 只在身份不变时刷新启动输入，不能提前切换运行模式或 Worker。
+					latest, err := bruma.Load(path)
+					if err != nil {
+						logger.Printf("重读设置失败，沿用上次的启动输入：%v", err)
+					} else if latest.Mode == settings.Mode && latest.Worker == settings.Worker && latest.Host == settings.Host {
+						if nextInput, nextEnv, err := runtimeModels.RuntimeInput(latest, os.Environ()); err == nil {
+							executor.Input, executor.Env = nextInput, nextEnv
+						} else {
+							logger.Printf("刷新执行方启动输入失败：%v", err)
+						}
+					}
+				}
 				return
 			}
 			logger.Print("Bruma.app 换了新版本，退出由 launchd 用新的重起")
-			for _, child := range children {
-				child.Stop(10 * time.Second)
-			}
+			stopChildren()
 			os.Exit(75)
 		}
 		children = append(children, executor)
@@ -95,6 +116,15 @@ func main() {
 	dashboard := &bruma.DashboardService{
 		SettingsPath: path, Settings: settings, Children: children, Problem: problem,
 		Models: models,
+		Restart: func() error {
+			go func() {
+				time.Sleep(150 * time.Millisecond) // 让 Wails 先返回本次调用。
+				logger.Print("设置页请求立即重启，停止子进程后由 launchd 重新启动 Bruma.app")
+				stopChildren()
+				os.Exit(75)
+			}()
+			return nil
+		},
 		Visible: func(compact bool) bool {
 			if compact {
 				return panel.IsVisible()
@@ -117,9 +147,7 @@ func main() {
 		Services: []application.Service{application.NewService(dashboard)},
 		OnShutdown: func() {
 			// 先停执行方：它收到 SIGTERM 会等手上排着的事最多 5 秒。
-			for i := len(children) - 1; i >= 0; i-- {
-				children[i].Stop(10 * time.Second)
-			}
+			stopChildren()
 			logger.Print("Bruma.app 退出")
 		},
 	})

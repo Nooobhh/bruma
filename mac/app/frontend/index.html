@@ -79,7 +79,10 @@
         </section>
         <section id="settings" hidden>
           <div class="section-title"><h2>设置</h2><button id="settings-refresh">重新读取</button></div>
-          <p id="settings-restart" class="warning" hidden>设置已保存。登记项目时会立即使用新目录。请在任务结束后重启 Bruma.app，让执行方读取新设置。</p>
+          <p id="settings-restart" class="warning" hidden>
+            <span>运行模式、Worker 名称、主机名称或中台配置有变更，重启后生效。</span>
+            <button type="button" id="restart-app">立即重启</button>
+          </p>
           <form id="settings-form">
             <fieldset><legend>Worker</legend>
               <label>运行模式<select id="setting-mode"><option value="standalone">本机独立运行</option><option value="hub">连接中台</option></select></label>

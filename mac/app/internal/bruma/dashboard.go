@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -116,8 +116,23 @@ type DashboardService struct {
 	OpenURL         func(string) error
 	ChooseDirectory func() (string, error)
 	Models          ModelConfig
-	settingsMu      sync.Mutex
-	needsRestart    bool
+	Restart         func() error
+	restarting      atomic.Bool
+	hubSecretSaved  atomic.Bool
+}
+
+func (s *DashboardService) RestartApp() error {
+	if s.Restart == nil {
+		return fmt.Errorf("当前无法重启 Bruma.app")
+	}
+	if !s.restarting.CompareAndSwap(false, true) {
+		return fmt.Errorf("Bruma.app 正在重启")
+	}
+	if err := s.Restart(); err != nil {
+		s.restarting.Store(false)
+		return err
+	}
+	return nil
 }
 
 func (s *DashboardService) OpenMain() { s.ShowMain() }

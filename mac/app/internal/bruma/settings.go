@@ -19,7 +19,7 @@ type Settings struct {
 	Log           string            `json:"log"`  // 执行方自己的日志
 	Node          string            `json:"node"` // 跑执行方的 node
 	Tunnel        *Tunnel           `json:"tunnel,omitempty"`
-	source        json.RawMessage   // 应用启动时的完整配置，子进程自动重起时仍用同一份
+	source        json.RawMessage   // 本次加载的完整配置
 	EvaluationBox string            `json:"evaluationBox,omitempty"`
 	ConfirmPaths  []string          `json:"confirmPaths,omitempty"`
 	Evaluate      []EvaluationModel `json:"evaluate,omitempty"`

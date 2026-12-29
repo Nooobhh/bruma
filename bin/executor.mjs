@@ -18,10 +18,13 @@ const launch = process.env.BRUMA_APP_INPUT === '1' ? JSON.parse(readFileSync(0, 
 delete process.env.BRUMA_APP_INPUT
 const settings = launch?.settings ?? JSON.parse(readFileSync(values.settings, 'utf8'))
 const modelEnv = { ...(launch?.keys ?? process.env) }
-if (settings.modelBaseURL) modelEnv.JEV_BASE_URL = settings.modelBaseURL
-if (settings.criticModel) modelEnv.CRITIC_MODEL = settings.criticModel
-if (settings.criticFallback) modelEnv.CRITIC_FALLBACK = settings.criticFallback
 const mode = workerMode(settings)
+// 独立模式每次评估才叠加文件设置；清空地址后不能回退到启动时的旧地址。
+if (mode === 'hub') {
+  if (settings.modelBaseURL) modelEnv.JEV_BASE_URL = settings.modelBaseURL
+  if (settings.criticModel) modelEnv.CRITIC_MODEL = settings.criticModel
+  if (settings.criticFallback) modelEnv.CRITIC_FALLBACK = settings.criticFallback
+}
 if (!mode || (process.env.BRUMA_APP_MODE && process.env.BRUMA_APP_MODE !== mode)) throw new Error('执行方模式缺失或与 Bruma.app 不一致，请停下应用再切换')
 const instance = randomUUID()
 let queues

@@ -11,7 +11,7 @@ const labels = {
   success: '已完成', cancelled: '已取消', review: '待审查', delivery: '投递异常', answer: '待回复'
 }
 const attention = new Set(['paused', 'manual', 'verify', 'blocked', 'repair', 'failed', 'answer', 'delivery'])
-let settingsData
+let settingsData, hasQueuedOrRunningTasks
 const active = new Set(['queued', 'running', 'retry', 'waiting', 'review'])
 const priority = task => attention.has(task.state) ? 0 : active.has(task.state) ? 1 : 2
 
@@ -336,6 +336,7 @@ function render(data) {
   const mode = hub ? '中台 Worker' : data.mode === 'standalone' ? '本机独立 Worker' : 'Mac Worker'
   projects = data.mode === 'hub' ? data.projects || [] : (data.projects || []).filter(project => project.registered || project.disabled)
   const tasks = (data.tasks || []).sort((a, b) => priority(a) - priority(b))
+  hasQueuedOrRunningTasks = tasks.some(task => task.state === 'queued' || task.state === 'running')
   const visibleProjects = projects
   const registered = visibleProjects.filter(project => project.registered).length
   const unavailable = status.level === 0 || (hub && status.level !== 2)
@@ -394,6 +395,7 @@ function showError(error) {
   clearTimeout(errorTimer)
   errorTimer = setTimeout(() => { byId('error').hidden = true }, 6000)
 }
+function showToast(message) { showError({ message }) }
 
 async function refresh() {
   if (loading) {
@@ -461,12 +463,24 @@ for (const button of document.querySelectorAll('[data-route]')) {
 }
 byId('settings-refresh').addEventListener('click', refreshSettings)
 byId('setting-mode').addEventListener('change', event => showSettingsMode(event.target.value))
+byId('restart-app').addEventListener('click', async event => {
+  const button = event.currentTarget
+  if (hasQueuedOrRunningTasks && !window.confirm('有任务正在排队或执行，重启可能中断任务。仍要立即重启吗？')) return
+  button.disabled = true
+  try {
+    await service('RestartApp')
+    showError({ message: '正在重启 Bruma.app…' })
+  } catch (error) {
+    button.disabled = false
+    showError(error)
+  }
+})
 byId('settings-form').addEventListener('submit', async event => {
   event.preventDefault()
   try {
     const saved = await service('SaveSettings', settingsInput())
     renderSettings(saved)
-    showError({ message: '设置已保存' })
+    showToast(saved.needsRestart ? '设置已保存，重启后生效' : '设置已保存并立即生效')
   } catch (error) { showError(error) }
 })
 byId('save-model-api-key').addEventListener('click', async () => {
@@ -479,8 +493,9 @@ byId('save-model-api-key').addEventListener('click', async () => {
     const account = saved.evaluate[0].env
     await service('SetSecret', account, value)
     byId('setting-model-key').value = ''
-    renderSettings({ ...saved, secrets: { ...saved.secrets, models: { ...saved.secrets?.models, [account]: true } }, needsRestart: true })
-    showError({ message: '评估模型 API Key 已保存到本机密钥文件（0600 权限，不写入仓库和环境变量）' })
+    const current = await service('GetSettings')
+    renderSettings(current)
+    showToast(current.needsRestart ? '评估模型 API Key 已保存' : '评估模型 API Key 已保存并立即生效')
   } catch (error) { showError(error) }
 })
 byId('save-jev-api-key').addEventListener('click', async () => {
@@ -489,11 +504,9 @@ byId('save-jev-api-key').addEventListener('click', async () => {
   try {
     await service('SetSecret', 'JEV_API_KEY', value)
     byId('setting-jev-api-key').value = ''
-    if (settingsData) {
-      settingsData.secrets.jevApiKey = true
-      settingsData.needsRestart = true
-    }
-    byId('settings-restart').hidden = false
+    const current = await service('GetSettings')
+    byId('settings-restart').hidden = !current.needsRestart
+    byId('secret-status').textContent = '评估网关 API Key：已配置'
     showError({ message: '中台评估 API Key 已保存到本机密钥文件（0600 权限，不写入仓库和环境变量）' })
   } catch (error) { showError(error) }
 })

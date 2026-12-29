@@ -28,7 +28,7 @@ func TestGetSettingsHidesSecretsAndReadsLegacyValues(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte("JEV_BASE_URL=https://legacy.example\nCRITIC_MODEL=legacy-critic\nJEV_API_KEY=do-not-return\nMODEL_KEY=model-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{"MODEL_KEY": "model-key"}}, EnvFile: legacy}}
+	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "hub"}, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{"MODEL_KEY": "model-key"}}, EnvFile: legacy}}
 	got, err := service.GetSettings()
 	if err != nil {
 		t.Fatal(err)
@@ -142,12 +142,18 @@ func TestSaveSettingsPreservesUnknownFieldsAndWorkerMetadata(t *testing.T) {
 	if err := os.WriteFile(worker, []byte(`{"enabled":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{}}}}
-	got, err := service.SaveSettings(testSettingsInput())
+	running, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.NeedsRestart || got.CICDEnabled {
+	service := &DashboardService{SettingsPath: path, Settings: running, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{}}}}
+	input := testSettingsInput()
+	input.Worker, input.Host = running.Worker, running.Host
+	got, err := service.SaveSettings(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NeedsRestart || got.CICDEnabled {
 		t.Fatalf("保存结果：%+v", got)
 	}
 	var saved, savedWorker map[string]any
@@ -160,8 +166,8 @@ func TestSaveSettingsPreservesUnknownFieldsAndWorkerMetadata(t *testing.T) {
 		t.Fatalf("原子写入临时文件残留：%v", err)
 	}
 	again, err := service.GetSettings()
-	if err != nil || !again.NeedsRestart {
-		t.Fatalf("待重启状态没有持续：%+v %v", again, err)
+	if err != nil || again.NeedsRestart {
+		t.Fatalf("独立模式热更新不应要求重启：%+v %v", again, err)
 	}
 }
 

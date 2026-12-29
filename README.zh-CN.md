@@ -54,7 +54,7 @@ bruma pending
 
 `lanes.critical` 强制走完整流程；`lanes.confirm` 还要求合并前由人确认。生成的测试有误时，可用 `bruma dispute` 提交证据。待裁决项只由人在 Bruma.app 或通过 `bruma approve` 处理。
 
-详见[配置与失败处理指南](docs/worker-pr-handoff.md)和 [Coding Agent 技能](skills/bruma/SKILL.md)。
+详见[配置与失败处理指南](docs/worker-pr-handoff.md)和 [Coding Agent 技能](skills/bruma/SKILL.md)。旧版中台文档保存在 [`archive/hub-v1` 归档标签](https://github.com/Nooobhh/bruma/tree/archive/hub-v1)中。
 
 ## 命令在哪里执行
 

@@ -54,7 +54,7 @@ bruma pending
 
 `lanes.critical` forces the full path; `lanes.confirm` also requires a human decision before merging. If a generated test is wrong, submit evidence with `bruma dispute`. Only a person should resolve a pending decision in Bruma.app or with `bruma approve`.
 
-See the [configuration and failure recovery guide](docs/worker-pr-handoff.md) and the [coding agent skill](skills/bruma/SKILL.md).
+See the [configuration and failure recovery guide](docs/worker-pr-handoff.md) and the [coding agent skill](skills/bruma/SKILL.md). Legacy hub documentation is preserved under the [`archive/hub-v1` tag](https://github.com/Nooobhh/bruma/tree/archive/hub-v1).
 
 ## Where commands run
 

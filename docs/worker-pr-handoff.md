@@ -54,7 +54,17 @@ Agent 推送功能分支，创建或复用同仓、面向默认分支的正式 P
 | `manual` | 用 `bruma pending` 核对待裁决项。用户在 Bruma.app 处理，或运行 `bruma approve <裁决编号>`，拒绝时加 `--reject`。 |
 | `retry` | 等 Worker 重试；先看停因，不重复推送相同代码。 |
 
-评估预期与公开契约冲突时，按 [Agent 技能](../skills/bruma/SKILL.md) 用 `bruma dispute` 提交逐例证据。证据会写入 GitHub PR 评论，提交前脱敏。评论不是批准渠道。
+评估预期与公开契约冲突时，先在 `refs/bruma/eval/<PR>` 原件引用中核对本轮元数据文件 `.bruma-evaluation.json`，并确认它记录的 base、head 与 PR 失败评论一致。准备脱敏证据文件，说明契约出处、最小输入、实际和预期输出及复现命令，再按失败评论中的原件提交、测试 ID 与失败信息发起争议：
+
+```bash
+bruma dispute owner/repo#123 --head '<失败的 PR 头提交>' \\
+  --eval-ref refs/bruma/eval/123 --test-id '<文件路径::用例名>' \\
+  --kind '<用例类型>' --scenario '<场景>' --expect '<测试预期>' \\
+  --failure '<失败输出>' --evidence-file '<脱敏证据文件路径>'
+bruma pending
+```
+
+争议证据会写入 GitHub PR 评论，提交前脱敏。评论不是批准渠道；等用户在 Bruma.app 或运行 `bruma approve` 裁决。
 
 ## 合并与发布
 

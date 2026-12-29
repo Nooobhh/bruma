@@ -56,10 +56,10 @@ describe('independent evaluator', () => {
     const judge = modelJudge(config, async (_url, init) => {
       requested.push(JSON.parse(String(init?.body)).model)
       return new Response(JSON.stringify(body), { status })
-    })
+    }, { wait: async () => {} })
     await expect(judge({ goal: 'goal', diff: 'diff', description: 'app', paths: [], dir: 'tests/eval', examples: [], pr: 19 }))
       .rejects.toThrow('only-model: ' + error)
-    expect(requested).toEqual(['only-model'])
+    expect(requested).toEqual(status === 503 ? ['only-model', 'only-model', 'only-model'] : ['only-model'])
   })
 
   it('passes the single model through the production executor settings parser', () => {

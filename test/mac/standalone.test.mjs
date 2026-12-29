@@ -58,7 +58,8 @@ function setup(t) {
     cp.execFile = (cmd, ...args) => {
       if (cmd === 'gh') {
         const visibility = args[0].join(' ') === 'api repos/example/demo --jq .visibility'
-        const path = process.env.HOME + (visibility ? '/bin/gh' : '/bin/read-github')
+        const access = args[0].slice(0, 3).join(' ') === 'api --hostname github.com' && args[0][4] === '--jq'
+        const path = process.env.HOME + (access ? '/bin/access' : visibility ? '/bin/gh' : '/bin/read-github')
         if (!require('node:fs').existsSync(path)) return fail('unexpected gh')
         cmd = path
       }
@@ -76,6 +77,15 @@ function setup(t) {
     require('node:module').syncBuiltinESMExports()`)
   const fake = (name, script) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   for (const name of ['ssh', 'alma', 'gh', 'hc', 'codex', 'claude']) fake(name, `printf '${name}\\n' >> "$CALLS"; exit 1`)
+  fake('access', `printf '%s\\n' "$*" >> "$HOME/access.log"
+    case "$4" in
+      user) printf Example ;;
+      repos/other/*) printf '{"owner":"other","admin":true}' ;;
+      repos/example/readonly) printf '{"owner":"example","push":false,"admin":false}' ;;
+      repos/example/broken) exit 1 ;;
+      repos/example/*) printf '{"owner":"example","push":true}' ;;
+      *) exit 1 ;;
+    esac`)
   fake('go', `while [ "$1" != -o ]; do shift; done; printf '#!/bin/sh\\nexit 0\\n' > "$2"; chmod +x "$2"`)
   fake('codesign', 'exit 0')
   fake('launchctl', `case "$1" in
@@ -410,7 +420,12 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   const config = { repo: release, worker: 'w', host: 'h', projectsRoot: root, owners: ['example'], exclude: [], log: join(home, 'log'), scanMs: 60000 }
   mkdirSync(root)
   save(path, config)
-  const worker = standalone(path, config, 'v1', 'dashboard-test')
+  const original = process.env
+  process.env = { ...original, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), GIT_CONFIG_GLOBAL: join(home, '.gitconfig') }
+  t.after(() => { process.env = original })
+  const requests = []
+  const gh = async route => { requests.push(route); return route === 'user' ? 'collaborator' : JSON.stringify({ owner: 'Example', push: true }) }
+  const worker = standalone(path, config, 'v1', 'dashboard-test', { gh })
   const stop = worker.start()
   t.after(stop)
   const health = join(home, '.local/share/bruma/worker-health.json')
@@ -455,13 +470,20 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   assert.equal(pausedProject?.configuredCD, true)
   assert.equal(localConfig(readFileSync(join(demo, '.bruma/project.yml'), 'utf8')).integration, 'none')
   await call({ action: 'set-cicd', enabled: false })
-  const draft = await call({ action: 'register-project', path: demo, integration: 'full', draft: true })
+  assert.deepEqual(requests, [])
+  const register = { action: 'register-project', path: demo, integration: 'full', draft: true }
+  await assert.rejects(call(register), /confirm-external-owner/)
+  const draft = await call({ ...register, confirmExternalOwner: true })
   assert.equal(draft.project.configState, 'draft')
   assert.match(readFileSync(join(demo, '.bruma/project.yml'), 'utf8'), /npm test/)
   save(join(demo, '.bruma/project.yml'), { description: 'demo', cd: { merge: 'merge' } })
   const pending = (await call({ action: 'inspect-project', path: demo })).project
   assert.equal(pending.configState, 'pending-confirm')
-  assert.equal((await call({ action: 'confirm-project', path: demo, revision: pending.revision, repo: pending.repo })).project.configState, 'approved')
+  const confirm = { action: 'confirm-project', path: demo, revision: pending.revision, repo: pending.repo }
+  await assert.rejects(call({ ...confirm, confirmExternalOwner: 'true' }), /confirm-external-owner/)
+  assert.equal((await call({ ...confirm, confirmExternalOwner: true })).project.configState, 'approved')
+  assert.equal(readApprovedConfig(path, demo).externalOwner, true)
+  assert.deepEqual(requests, Array(4).fill(['user', 'repos/example/demo']).flat())
   assert.deepEqual(await call({ action: 'dashboard' }).then(result => result.cicd), { enabled: false, runnable: false, cdRunnable: false, reason: '总开关关闭' })
   assert.deepEqual(read(join(home, '.local/share/bruma/worker.json')), { enabled: false })
 })
@@ -476,35 +498,87 @@ test('项目复核：按实际拉取地址认归属，展开 insteadOf 后再去
   git(alias, 'config', 'url.https://github.com/Example/.insteadOf', 'mine:')
   const first = list()
   assert.deepEqual(first.problems, [])
-  assert.deepEqual(first.projects.map(p => p.repo).sort(), ['example/good', 'example/real'])
+  assert.deepEqual(first.projects, [])
+  assert.equal(ok('project', 'register', good, '--description', '本人').repo, 'example/good')
   assert.equal(ok('project', 'register', foreign, '--description', '非本人').registered, true)
   const empty = repo('no-remote')
   git(empty, 'remote', 'remove', 'origin')
   assert.equal(ok('project', 'register', empty, '--description', 'local').registered, true)
   assert.equal(ok('project', 'register', alias, '--description', '别名').repo, 'example/real')
-  repo('same', 'git@github.com:example/real.git')
+  ok('project', 'register', repo('same', 'git@github.com:example/real.git'), '--description', '副本')
   assert.deepEqual(list().problems.filter(p => p.deliveryError).map(p => p.repo), ['example/real', 'example/real'])
   fail(/重复/, 'project', 'register', alias, '--integration', 'ci', '--check', 'npm test')
   quiet()
 })
 
-test('项目复核：排除目录不进入，未排除的读目录错误仍须报告', t => {
-  const { home, repo, settings, ok, list, fail, quiet } = projects(t)
-  const dir = repo('group/app'), blocked = join(home, 'Project/private')
-  mkdirSync(blocked)
+test('首次回填两层内现有配置及注销路径，此后只读清单，不再遍历项目根或依赖 exclude', t => {
+  const { home, repo, settings, share, ok, list, quiet } = projects(t)
+  const legacy = (name, suffix = '') => {
+    const dir = repo(name)
+    writeFileSync(join(dir, '.gitignore'), '.bruma/\n')
+    mkdirSync(join(dir, '.bruma'))
+    writeFileSync(join(dir, '.bruma/project.yml' + suffix), 'description: old\n')
+    return dir
+  }
+  // 项目盘还没挂载时不能把迁移标成已完成。
+  assert.deepEqual(list().projects, [])
+  assert.equal(existsSync(join(share, 'project-paths/.migrated')), false)
+  const dir = legacy('private/app'), paused = legacy('paused', '.disabled')
+  legacy('a/b/c'); repo('unregistered')
+  const first = list()
+  assert.deepEqual(first.projects.map(p => p.path).sort(), [dir, paused].sort())
+  assert.equal(first.projects.find(p => p.path === paused).disabled, true)
+  for (const path of [dir, paused]) assert.equal(readFileSync(projectPathFile(settings, path), 'utf8'), path)
+  assert.ok(existsSync(join(share, 'project-paths/.migrated')))
+  const later = legacy('private/later')
   appendFileSync(join(home, 'trap.cjs'), `
     const fs = require('node:fs'), dirs = fs.readdirSync
     fs.readdirSync = (dir, ...args) => {
-      if (dir === ${JSON.stringify(blocked)}) fail('EACCES ' + dir)
+      if (dir === process.env.HOME + '/Project') fail('不应再次扫描项目根')
       return dirs(dir, ...args)
     }
     require('node:module').syncBuiltinESMExports()`)
-  assert.equal(list().projects[0].path, dir)
-  assert.ok(ok('project', 'register', dir, '--description', '示例').registered)
-  assert.equal(readFileSync(join(dir, '.bruma/project.yml'), 'utf8'), 'description: 示例\n')
+  assert.equal(list().projects.length, 2)
+  assert.ok(ok('project', 'register', later).registered)
+  assert.equal(list().projects.length, 3)
+  ok('project', 'unregister', later)
+  assert.equal(readFileSync(projectPathFile(settings, later), 'utf8'), later)
+  assert.ok(list().projects.find(p => p.path === later).disabled)
   quiet()
-  save(settings, { ...read(settings), exclude: [] })
-  fail(/EACCES.*private/, 'project', 'list')
+})
+
+test('独立接入校验 gh 写权限与外部 owner，列表和队列准入只读本机批准', async t => {
+  const { home, repo, settings, ok, fail, list, quiet } = projects(t)
+  save(settings, { ...read(settings), owners: ['obsolete'] })
+  const log = join(home, 'access.log')
+  const own = repo('own'), other = repo('shared', 'git@github.com:other/shared.git'), denied = repo('readonly')
+  const register = dir => ['project', 'register', dir, '--description', 'demo', '--integration', 'cd', '--publish', './deploy.sh']
+  ok('project', 'register', denied, '--description', 'demo', '--integration', 'none')
+  assert.ok(!existsSync(log))
+  assert.equal(ok(...register(own)).configState, 'approved')
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['api --hostname github.com user --jq .login',
+    'api --hostname github.com repos/example/own --jq {owner: .owner.login, push: (.permissions.push // false), admin: (.permissions.admin // false)}'])
+  fail(/Example.*example\/readonly.*没有写权限.*fork.*none/, ...register(denied), '--confirm-external-owner')
+  assert.equal(readApprovedConfig(settings, denied), undefined)
+  fail(/无法通过 gh 查询/, ...register(repo('broken')))
+  mkdirSync(join(other, '.bruma'), { recursive: true })
+  const otherFile = join(other, '.bruma/project.yml')
+  writeFileSync(otherFile, composeLocalProjectFile({ description: 'demo', integration: 'cd', publish: './deploy.sh' }))
+  fail(/other\/shared.*Example.*--confirm-external-owner/, ...register(other))
+  assert.equal(existsSync(join(other, '.bruma')), true)
+  assert.equal(ok(...register(other), '--confirm-external-owner').configState, 'approved')
+  assert.equal(readApprovedConfig(settings, other).externalOwner, true)
+  appendFileSync(join(other, '.bruma/project.yml'), '\n')
+  fail(/--confirm-external-owner/, 'project', 'confirm', other)
+  ok('project', 'confirm', other, '--confirm-external-owner')
+  const before = readFileSync(log, 'utf8')
+  assert.equal(list().projects.filter(p => p.configState === 'approved' && p.cd).length, 2)
+  writeFileSync(join(other, '.gitignore'), '.bruma/\n')
+  assert.equal((await admission(read(settings), other, settings)).repo, 'other/shared')
+  assert.equal(readFileSync(log, 'utf8'), before)
+  writeFileSync(join(home, 'bin/access'), '#!/bin/sh\nexit 1\n')
+  fail(/gh auth login/, ...register(repo('offline')))
+  quiet()
 })
 
 test('项目复核：新装时显式的相对项目根也从 HOME 算', async t => {
@@ -612,8 +686,7 @@ test('共享 review.md 可随代码跟踪，仍拦截本机配置，迁移只取
   mkdirSync(folder)
   writeFileSync(join(folder, 'review.md'), '# shared review')
   git(dir, 'add', '-f', '.bruma/review.md'); git(dir, 'commit', '-qm', 'review')
-  assert.equal(list().projects.length, 1)
-  assert.equal(list().projects[0].error, undefined)
+  assert.deepEqual(list().projects, [])
   ok('project', 'register', dir, '--description', 'Bruma')
   assert.equal(list().projects[0].registered, true)
   assert.equal(git(dir, 'status', '--porcelain'), '')
@@ -627,31 +700,21 @@ test('共享 review.md 可随代码跟踪，仍拦截本机配置，迁移只取
   quiet()
 })
 
-test('项目发现范围一致，重复身份全报错，排除和不归属不能登记', t => {
+test('登记不受目录和归属限制，注销多余副本即可解除冲突', t => {
   const { repo, ok, fail, list, quiet } = projects(t)
-  const dir = repo('demo')
+  const dir = repo('private/demo'), clone = repo('copy', 'git@github.com:EXAMPLE/Demo.git')
   const register = path => ['project', 'register', path, '--description', 'test']
-  const deep = repo('a/b/c')
-  const foreign = repo('foreign', 'git@github.com:other/demo.git')
-  const excluded = repo('private/demo')
-  fail(/不在本机发现范围/, ...register(excluded))
-  assert.ok(!existsSync(join(excluded, '.bruma')))
-  assert.ok(ok(...register(foreign)).registered)
-  const foreignCI = repo('foreign-ci', 'git@github.com:other/ci.git')
-  fail(/GitHub owner/, ...register(foreignCI), '--integration', 'ci', '--check', 'npm test')
-  assert.ok(!existsSync(join(foreignCI, '.bruma')))
-  assert.ok(ok(...register(deep)).registered)
-  assert.equal(list().projects.find(project => project.path === deep).registered, true)
+  for (const path of [repo('a/b/c'), repo('foreign', 'git@github.com:other/demo.git'), dir]) {
+    assert.ok(ok(...register(path)).registered)
+  }
   assert.equal(list().projects.find(project => project.path === dir).defaultBranch, null)
-  ok(...register(dir))
-  const clone = repo('copy', 'git@github.com:EXAMPLE/Demo.git')
-  fail(/重复/, ...register(clone), '--integration', 'ci', '--check', 'npm test')
-  assert.equal(ok('project', 'unregister', dir).registered, false)
+  const enable = [...register(clone), '--integration', 'cd', '--publish', './deploy.sh']
+  fail(/仓库 example\/demo 重复登记，请注销多余副本/, ...enable)
   assert.equal(ok(...register(clone)).registered, true)
-  fail(/重复/, ...register(clone), '--integration', 'ci', '--check', 'npm test')
-  const result = list()
-  assert.equal(result.problems.filter(project => project.deliveryError).length, 2)
-  assert.equal(result.problems.filter(project => project.repo === 'example/demo').length, 2)
+  assert.equal(list().problems.filter(project => project.deliveryError).length, 2)
+  assert.equal(ok('project', 'unregister', dir).registered, false)
+  assert.equal(ok(...enable).configState, 'approved')
+  assert.deepEqual(list().problems, [])
   quiet()
 })
 
@@ -668,7 +731,10 @@ test('项目忽略校验拒绝反选、仅单文件、软链、双份与损坏�
   fail(/普通文件/, ...register); rmSync(saved)
   writeFileSync(saved, 'description: [')
   fail(/YAML/, ...register); assert.equal(readFileSync(saved, 'utf8'), 'description: [')
+  rmSync(saved)
+  ok(...register)
   writeFileSync(active, 'description: 手写\n')
+  writeFileSync(saved, 'description: 已注销\n')
   fail(/同时存在/, ...register); fail(/同时存在/, 'project', 'unregister', dir)
   assert.match(list().problems[0].error, /同时存在/)
   assert.equal(readFileSync(active, 'utf8'), 'description: 手写\n')
@@ -710,7 +776,7 @@ test('项目迁移：先核验、先备份，取消跟踪必须显式选择且�
   const migrate = ['project', 'migrate', dir, '--description', '旧项目']
   fail(/已被 Git 跟踪/, 'project', 'register', dir)
   fail(/--untrack/, ...migrate)
-  assert.match(list().problems[0].error, /跟踪/)
+  assert.deepEqual(list().problems, [])
   writeFileSync(legacy, 'check: missing'); git(dir, 'add', '-f', '.bruma/delivery.yml')
   fail(/暂存改动/, ...migrate, '--untrack')
   assert.equal(git(dir, 'show', ':.bruma/delivery.yml'), 'check: missing')
@@ -1022,7 +1088,8 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
   const localRepo = repo('pure-local')
   git(localRepo, 'remote', 'remove', 'origin')
   ok('project', 'register', localRepo, '--description', '纯本地')
-  guard(localRepo, 'git commit -m "本地提交"', 0)
+  guard(localRepo, 'git commit -m "本地提交"', 2)
+  guard(localRepo, 'git commit -m "feat: add report"', 0)
   guard(localRepo, 'git push origin HEAD:trunk', 0)
   ok('worker', 'cicd', 'off'); guard(work, command, 0); guard(work, 'gh pr merge 1', 0)
   guard(work, 'npm test', 2); guard(work, 'git commit -m bad', 2); guard(work, 'git worktree add ../../bad', 2)
@@ -1030,7 +1097,11 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
   ok('worker', 'cicd', 'on'); guard(work, command, 2)
   save(file, { description: 'demo', cd, delivery: cd }); guard(work, command, 0)
   save(file, { description: 'demo', delivery: cd }); guard(work, command, 2)
-  const before = read(settings); save(settings, { ...before, exclude: ['demo'] }); guard(work, command, 0); save(settings, before)
+  const before = read(settings); save(settings, { ...before, exclude: ['demo'], owners: ['elsewhere'] })
+  guard(work, command, 2); guard(work, 'git commit -m bad', 2); guard(work, 'go build ./...', 2)
+  save(settings, before)
+  const unregistered = repo('group/new')
+  for (const cmd of ['go build ./...', 'git commit -m bad', 'git worktree add ../copy']) guard(unregistered, cmd, 0)
   ok('project', 'unregister', work); guard(work, command, 0); guard(home, 'gh pr merge 1 -R example/demo', 0)
   ok('hooks', 'remove'); assert.deepEqual(readdirSync(share).filter(name => name.endsWith('.mjs')), [])
   quiet()

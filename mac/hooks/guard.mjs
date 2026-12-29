@@ -656,8 +656,11 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     return `bruma 拦下了：\`${found.what}\`。中台派的工单没人在场，不连线上的机器（${host}），线上出了事没人兜：`
       + `查不下去要线上的日志或状态时，用 \`bruma report <单号> failed\` 写清要哪些数据、为什么，用户取来再接着做。`
   }
+  if (['build', 'commit', 'worktree'].includes(found.kind)) {
+    if (!project) return null
+    if (project.standalone ? !project.registered : project.excluded || (found.kind !== 'build' && !project.workspace)) return null
+  }
   if (found.kind === 'build') {
-    if (!project || project.excluded) return null
     if (project.stages) {
       // Go、Rust 整仓和镜像构建独立于项目设置，不能仅靠 local 豁免。
       const box = project.box
@@ -673,17 +676,15 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能在 .bruma/project.yml 写好 ci.stages 和 ci.box，再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
   }
   if (found.kind === 'commit') {
-    if (!project?.workspace || project.excluded) return null
     // 项目根下的开发项目第一次提交前要建好 GitHub 私有仓库（独立模式允许纯本地 Git 项目正常提交）。
-    const origin = project.remote?.()
-    if (origin === '' && !project.standalone && !look.standalone) {
+    if (!project.standalone && !look.standalone && project.remote?.() === '') {
       // 建在 gh 登录的账号下，不替你挑账号；只提醒它要在设置的 owners 里。
       const owners = project.owners?.length ? `（gh 登录的账号要是 ${project.owners.join('、')} 之一，不然同步和交付不认这个仓库）` : ''
       return `bruma 拦下了：\`${found.what}\`。${basename(project.root)} 还没有 origin：开发项目第一次提交前，先在仓库根目录跑 \`gh repo create ${basename(project.root)} --private --source . --remote origin\``
         + `建好 GitHub 上的私有仓库${owners}，再提交。接不接交付由用户定，要接时再跑 \`bruma init\`。`
     }
-    // 自己的仓库（origin 在设置的 owners 下）提交标题要英文；别人的仓库按它自己的规矩。看不到标题的（-F、编辑器、变量）不管。
-    if (!project.mine()) return null
+    // 独立模式看登记，中台看 origin 归属。看不到标题的（-F、编辑器、变量）不管。
+    if (!project.standalone && !project.mine()) return null
     const title = titleOf(found.message)
     const problem = title === undefined ? null : titleProblem(title)
     if (!problem) return null
@@ -692,7 +693,6 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   if (found.kind === 'worktree') {
     // ~/Project 下只放项目本身：worktree 建在仓库里面的 .worktrees/（桌面版自己建的 .claude/worktrees/ 也行）。
     // 建在仓库旁边的话 boxci 把它当成另一个项目、Claude 要重新问信不信任、合并后也没人清。别处（临时目录、执行方的工作目录）不管。
-    if (!project?.workspace || project.excluded) return null
     const target = found.path === '~' || found.path.startsWith('~/') ? join(homedir(), found.path.slice(1)) : resolve(found.dir ? resolve(dir, found.dir) : dir, found.path)
     const home = project.main()
     // 只管建到“放项目的那个目录”里的（仓库旁边、仓库里别的位置）。
@@ -966,6 +966,7 @@ export function lookAt(dir, projects) {
     /** 主仓库的目录：当前目录是 worktree 时（.git 是个指向主仓库的文件），返回主仓库那个；否则就是 root。 */
     main: () => mainOf(root),
     standalone: !!projects,
+    get registered() { return projects ? !!row() : undefined },
     get stages() { const stages = row()?.stages; return stages?.length ? stages : boxci },
     get box() { return row()?.stages?.length ? row().box : boxOf(ci ?? source) },
     /** 声明在本机跑的轻阶段。 */

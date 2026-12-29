@@ -35,7 +35,7 @@ const short = version => version ? `（${version.slice(0, 7)}）` : ''
 const halt = stop => Promise.race([stop(), new Promise(resolve => setTimeout(resolve, 5_000))])
 
 // Node 按地址缓存模块，原地导入的话改了的依赖文件不会重读：每次加载把 mac、shared 复制到发布目录下一个新目录再导入（放那里找得到 node_modules）。
-// 旧的复制只在进程起来时清：换代码时旧执行方还在用它那份。发布时 rsync 不碰这个目录（deploy.sh 的 excludes）。
+// 旧的复制只在进程起来时清：换代码时旧执行方还在用它那份。发布时 rsync 不碰这个目录（deploy-local.sh 的 excludes）。
 const runtime = join(settings.repo, '.runtime')
 rmSync(runtime, { recursive: true, force: true })
 

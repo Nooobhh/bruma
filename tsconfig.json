@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["server/**/*.ts", "mac/**/*.ts", "shared/**/*.ts", "test/**/*.spec.ts", "vitest.config.ts"]
+  "include": ["mac/**/*.ts", "shared/**/*.ts", "test/**/*.spec.ts", "vitest.config.ts"]
 }

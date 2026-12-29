@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// bruma：中台和 Mac 执行方的命令行。
+// bruma：Mac 执行方的命令行。
 import { parseArgs } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve as absolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ConfigError, DEFAULT_PORT, fixedJudge, loadHubConfig } from '../server/hub/config.ts'
+import { parse } from 'yaml'
+import { readExecutor, workerMode, projectsRoot } from '../mac/hooks/settings.mjs'
+
+const DEFAULT_PORT = 4517
 
 const USAGE = `用法:
-  bruma serve                                  启动常驻进程（一直开着）
-  bruma judge <文字>                           直接问一次 Jev 和大模型，看它们怎么判；不经过常驻进程
-
   Alma 这一头:
   bruma request <文字> [--id <消息编号>] [--title <标题>]
                                                交给中台研判、派给执行方去做
@@ -93,7 +93,7 @@ const USAGE = `用法:
 class UsageError extends Error {}
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
-/** 发布脚本把提交号写进发布目录的 VERSION；开发目录里没有。/health 每次现读：中台用到的代码没变时发布只换这个文件、不重启（scripts/deploy.sh）。 */
+/** 发布脚本把提交号写进发布目录的 VERSION；开发目录里没有。 */
 const readVersion = () => { try { return readFileSync(join(REPO, 'VERSION'), 'utf8').trim() || undefined } catch { return undefined } }
 
 const { values: flags, positionals } = (() => {
@@ -128,7 +128,11 @@ const worker = () => defined({ worker: flags.worker, host: flags.host })
 function baseUrl() {
   if (process.env.BRUMA_URL) return process.env.BRUMA_URL.replace(/\/+$/, '')
   let port = DEFAULT_PORT
-  try { port = loadHubConfig(flags.config).port } catch { /* 没有配置文件时用默认端口 */ }
+  try {
+    const file = flags.config ?? join(homedir(), '.config', 'bruma', 'hub.yml')
+    const configured = parse(readFileSync(file, 'utf8')).port
+    if (Number.isInteger(configured) && configured > 0 && configured <= 65535) port = configured
+  } catch { /* 没有配置文件时用默认端口 */ }
   return `http://127.0.0.1:${port}`
 }
 async function call(method, path, body) {
@@ -136,7 +140,7 @@ async function call(method, path, body) {
   try {
     response = await fetch(baseUrl() + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
   } catch {
-    console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的雁群图标）起的通道通不通。`)
+    console.error(`连不上中台（${baseUrl()}）。`)
     process.exit(75)
   }
   const data = await response.json().catch(() => ({}))
@@ -170,84 +174,11 @@ function show(data, text) {
   console.log(flags.json ? JSON.stringify(data, null, 2) : text)
 }
 
-async function serve() {
-  const config = loadHubConfig(flags.config)
-  const [{ Hub }, { SqliteStore }, { startServer }] = await Promise.all([import('../server/hub/hub.ts'), import('../server/hub/sqlite.ts'), import('../server/hub/server.ts')])
-  let judge, llm
-  if ('model' in config.judge) {
-    const [{ jevJudge }, { loadJevConfig }, { llmJudge, JUDGE_FALLBACK }] = await Promise.all([import('../server/hub/jev.ts'), import('../shared/jev-config.ts'), import('../server/hub/llm.ts')])
-    // 大模型和 Jev 都经同一个模型网关，用同一份接入信息。
-    const access = loadJevConfig()
-    judge = jevJudge(access)
-    llm = llmJudge({ baseUrl: access.baseUrl, apiKey: access.apiKey, model: config.judge.model, fallback: JUDGE_FALLBACK })
-  } else judge = fixedJudge(config.judge)
-  const store = new SqliteStore(config.db)
-  const { ALERTS_ENV_FILE, alertsFeed, loadAlertsConfig } = await import('../server/hub/alerts.ts')
-  const feed = loadAlertsConfig(config.alerts)
-  const hub = new Hub({ owner: config.owner, projects: config.projects, judge, ...(llm ? { llm } : {}), store, waitMs: config.wait * 60_000, alertSources: config.alerts,
-    ...(feed ? { alerts: alertsFeed(feed, config.alerts), alertTickets: feed.tickets } : {}) })
-  let sender
-  if (config.notify === 'alma') {
-    const [{ almaChannel }, { Sender }] = await Promise.all([import('../server/hub/alma-channel.ts'), import('../server/hub/sender.ts')])
-    sender = new Sender(hub.outbox, almaChannel())
-  } else if (config.notify === 'apprise') {
-    // 经收件服务的 /notify 转给 apprise：地址挨着拉告警的 /events，令牌也是同一把。
-    if (!feed) { console.error(`notify: apprise 要经收件服务发，先配好告警的事件接口（${ALERTS_ENV_FILE} 的 ALERTS_URL、ALERTS_TOKEN）`); process.exit(2) }
-    const [{ appriseChannel }, { Sender }, feishu] = await Promise.all([import('../server/hub/apprise-channel.ts'), import('../server/hub/sender.ts'), import('../server/hub/feishu.ts')])
-    // 配了飞书应用：待决定发成按钮卡片，点了经长连接直接回到这里；别的通知照旧走 apprise。
-    const channel = await feishu.withFeishu(hub, appriseChannel({ url: new URL('notify', feed.url).href, token: feed.token }), line => { console.error(line) })
-    sender = new Sender(hub.outbox, channel)
-  }
-  const running = await startServer(hub, { port: config.port, agents: config.agents, ...(sender ? { sender } : {}), version: readVersion })
-  const version = readVersion()
-  console.log(`中台已启动：http://127.0.0.1:${running.port}${version ? `，版本 ${version.slice(0, 7)}` : '（开发目录，没有版本号）'}`)
-  console.log(`数据库：${config.db}`)
-  console.log(`认得的项目：${hub.projects.map(project => project.name).join('、') || '（还没有，等执行方扫描后报上来）'}`)
-  console.log('model' in config.judge ? `判断器：Jev 初筛，大模型 ${config.judge.model} 判断` : `判断器：固定答案（只用于联调，什么都接）→ ${config.judge.project ?? '无项目'}，${config.judge.mode}`)
-  console.log(config.notify === 'alma' ? '通知：待决定和结果由本机的 Alma 在主对话里说给你'
-    : config.notify === 'apprise' ? `通知：经 ${new URL(feed.url).host} 的收件服务交给 apprise 发出去`
-    : '通知：中台自己不发，只排在发件箱里（bruma outbox 看得到）')
-  console.log(!feed ? '告警：没配事件接口（~/.config/bruma/alerts.env），不拉'
-    : `告警：每分钟从 ${new URL(feed.url).host} 拉一次，${feed.tickets.length ? `${feed.tickets.join('、')} 开工单，其余只记账` : '只记账、不开单'}`)
-  const stop = async () => { await running.close(); store.close(); process.exit(0) }
-  process.on('SIGINT', stop)
-  process.on('SIGTERM', stop)
-}
-
-async function judgeOnce() {
-  const [text] = need(1, '要判断的文字')
-  const config = loadHubConfig(flags.config)
-  const [{ jevJudge }, { loadJevConfig }, { llmJudge, DEFAULT_MODEL, JUDGE_FALLBACK }, { FILTER, ruled }] = await Promise.all([import('../server/hub/jev.ts'), import('../shared/jev-config.ts'), import('../server/hub/llm.ts'), import('../server/hub/assessor.ts')])
-  const access = loadJevConfig()
-  const model = 'model' in config.judge ? config.judge.model : DEFAULT_MODEL
-  const request = { text, projects: config.projects }
-  const timed = async ask => { const started = Date.now(); try { return { value: await ask(), ms: Date.now() - started } } catch (error) { return { error: error.message, ms: Date.now() - started } } }
-  const percent = p => `${Math.round(p * 100)}%`
-  const jev = await timed(() => jevJudge(access)(request))
-  const filtered = jev.value && !jev.value.work.value && jev.value.work.p >= FILTER
-  // 和中台一样：主模型不行换备用的；答出来的是哪个模型，看结论里的 model。
-  const llm = filtered ? undefined : await timed(() => llmJudge({ baseUrl: access.baseUrl, apiKey: access.apiKey, model, fallback: JUDGE_FALLBACK })(request))
-  const trigger = { id: 'probe', source: 'alma', threads: [{ source: 'alma', id: 'probe' }], actor: config.owner, human: true, at: new Date().toISOString(), text, meta: {} }
-  const result = llm?.value && ruled({ evalId: 'probe', thread: {}, triggers: [trigger], strength: 'explicit', policyVersion: 'probe', tickets: [] }, llm.value, {})
-  const j = jev.value
-  const conclusion = filtered ? 'Jev 有把握这不是要做的事，筛掉了，没问大模型'
-    : !result ? '判断器出错，这次没判成'
-    : result.outcome.kind === 'accept' ? `接单「${result.outcome.title}」，项目 ${result.outcome.project ?? '无'}，方式 ${result.outcome.mode}`
-    : result.unsure ? '拿不准，不接并通知你' : '不接'
-  show({ jev, llm: llm ? { model, ...llm } : null, outcome: result?.outcome ?? null }, [
-    j ? `Jev：${j.work.value ? '是' : '不是'}要做的事（${percent(j.work.p)}），项目 ${j.project.value ?? '无'}（${percent(j.project.p)}），方式 ${j.mode.value}（${percent(j.mode.p)}），${jev.ms} 毫秒`
-      : `Jev 出错（${jev.error}），照样交给大模型`,
-    ...(llm?.value ? [`大模型 ${llm.value.model}：${llm.value.work ? '是' : '不是'}要做的事，项目 ${llm.value.project ?? '无'}，方式 ${llm.value.mode}，${llm.value.sure ? '有把握' : '没把握'}，${llm.ms} 毫秒`,
-      `标题：${llm.value.title || '（没给）'}`, `理由：${llm.value.reason || '（没给）'}`] : llm ? [`大模型出错：${llm.error}`] : []),
-    `结论：${conclusion}`,
-  ].join('\n'))
-}
-
 async function listen() {
   const query = new URLSearchParams(worker())
   let response
   try { response = await fetch(`${baseUrl()}/events?${query}`) }
-  catch { console.error(`连不上中台（${baseUrl()}）。中台在本机就先运行 bruma serve；在别的机器上就看 Bruma.app（菜单栏的雁群图标）起的通道通不通。`); process.exit(75) }
+  catch { console.error(`连不上中台（${baseUrl()}）。`); process.exit(75) }
   const decoder = new TextDecoder()
   let buffer = ''
   for await (const chunk of response.body) {
@@ -271,7 +202,6 @@ async function listen() {
 const almaApi = () => (process.env.ALMA_API_URL ?? 'http://localhost:23001').replace(/\/+$/, '')
 /** 执行方的设置：Bruma.app 起执行方时读它（bin/executor.mjs --settings）。 */
 const SETTINGS = join(homedir(), '.local', 'share', 'bruma', 'executor.json')
-const { readExecutor, workerMode, projectsRoot } = command === 'serve' ? {} : await import('../mac/hooks/settings.mjs')
 const readText = file => { try { return readFileSync(file, 'utf8') } catch { return undefined } }
 /** 执行方的设置：命令行没写的沿用上次的。 */
 function executorSettings(before) {
@@ -551,7 +481,6 @@ async function localCommand() {
 }
 
 const commands = {
-  serve,
   project: localCommand,
   worker: localCommand,
   async dispute() {
@@ -644,9 +573,9 @@ const commands = {
       if (!health.online) process.exitCode = 1
       return
     }
-    const { released } = await import('../server/hub/server.ts')
     const data = await call('GET', '/health')
-    const version = released(data)
+    const executors = data.executors ?? []
+    const version = executors.length && executors.every(item => item.version === data.version) ? data.version : undefined
     // 交付读最后一行 JSON 里的 version；说不出时照样输出各方版本，核对失败的通知里看得到差在哪。
     console.log(JSON.stringify({ ...(version ? { version } : {}), hub: data.version ?? null, executors: data.executors ?? [] }))
   },
@@ -665,7 +594,6 @@ const commands = {
   },
   app,
   hooks,
-  judge: judgeOnce,
   listen,
   async track() {
     const [text] = need(1, '他的原话')
@@ -900,7 +828,7 @@ try {
       `已提交 ${project.repo}#${number} 的 ${test.testId} 争议评论并交给本机 Worker（${result.task.state}：${result.task.reason}）。${id ? `\n裁决编号：${id}；运行 bruma approve ${id} 或 bruma approve ${id} --reject（或在 Bruma.app 中处理）。` : ''}`)
     process.exit(0)
   }
-  if (!['app', 'health', 'hooks', 'serve', 'project', 'worker'].includes(command) && workerMode(readExecutor()) === 'standalone') {
+  if (!['app', 'health', 'hooks', 'project', 'worker'].includes(command) && workerMode(readExecutor()) === 'standalone') {
     if (command === 'ship') {
       const { shipGate } = await import('../mac/executor/task-scheduler.mjs')
       shipGate(SETTINGS, true)
@@ -930,7 +858,7 @@ try {
   }
   await commands[command]()
 } catch (error) {
-  if (error instanceof UsageError || error instanceof ConfigError) { console.error(error.message); process.exit(2) }
+  if (error instanceof UsageError) { console.error(error.message); process.exit(2) }
   console.error(error instanceof Error ? error.message : error)
   process.exit(error?.exit ?? 1)
 }

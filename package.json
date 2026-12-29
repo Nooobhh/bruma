@@ -3,7 +3,7 @@
   "version": "0.41.0",
   "private": true,
   "type": "module",
-  "description": "个人 Super Agent 中台：接事件、做研判、派工单，只在需要拍板时找你",
+  "description": "独立运行的 macOS Worker，按项目配置检查、评估和交付拉取请求",
   "bin": {
     "boxci": "bin/boxci.mjs",
     "bruma": "bin/bruma.mjs"
@@ -16,7 +16,6 @@
     "node": ">=22.18"
   },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "1.77.0",
     "yaml": "^2.8.0"
   },
   "devDependencies": {

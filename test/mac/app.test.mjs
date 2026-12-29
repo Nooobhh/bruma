@@ -89,10 +89,27 @@ function fakeApp(hupFile) {
   return spawn(process.execPath, ['-e', `process.on('SIGHUP', () => require('fs').appendFileSync(${JSON.stringify(hupFile)}, 'hup\\n')); setInterval(() => {}, 1000)`])
 }
 
+test('health 缺少服务端字段时仍输出可解析的诊断信息', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'app-health-')))
+  const release = join(home, 'release')
+  mkdirSync(release)
+  for (const dir of ['bin', 'mac', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
+  cpSync(join(REPO, 'package.json'), join(release, 'package.json'))
+  symlinkSync(NODE_MODULES, join(release, 'node_modules'))
+  mkdirSync(join(home, '.local/share/bruma'), { recursive: true })
+  writeFileSync(join(home, '.local/share/bruma/executor.json'), JSON.stringify({ mode: 'hub', hub: 'placeholder' }))
+  const server = createServer((request, response) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true })))
+  t.after(() => { server.closeAllConnections(); server.close(); rmSync(home, { recursive: true, force: true }) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const result = await cli(release, ['health'], { HOME: home, BRUMA_URL: `http://127.0.0.1:${server.address().port}` })
+  assert.equal(result.code, 0, result.output)
+  assert.deepEqual(JSON.parse(result.output), { hub: null, executors: [] })
+})
+
 test('app install：算装好要见到这台执行方以这份代码的版本在线；在跑的发 SIGHUP、不改它的设置；新构建的自检过才换；remove 停掉了才算', async () => {
   // 发布目录用一份临时的副本：要写 VERSION
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'app-home-'))), release = join(home, 'release')
-  for (const dir of ['bin', 'mac', 'server', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
+  for (const dir of ['bin', 'mac', 'shared']) cpSync(join(REPO, dir), join(release, dir), { recursive: true })
   cpSync(join(REPO, 'package.json'), join(release, 'package.json')); symlinkSync(NODE_MODULES, join(release, 'node_modules'))
   writeFileSync(join(release, 'VERSION'), 'v2\n')
   const bin = join(home, 'fakebin'), log = join(home, 'calls.log'), pidFile = join(home, 'app.pid'), loaded = join(home, 'loaded'), hup = join(home, 'hup')

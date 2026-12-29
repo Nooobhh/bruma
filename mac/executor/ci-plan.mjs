@@ -1,4 +1,5 @@
-import { join, posix } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { dirname, join, posix } from 'node:path'
 import { shipPlan } from '../cli/ship.ts'
 import { boxRun, CheckFailure, ciGit, EvalTestRunError, fromFile, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
 import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
@@ -388,13 +389,43 @@ async function runCI(ctx) {
 }
 
 class ModelMissing extends Error {}
-export function ciShip(settings, { modelEnv, ...overrides } = {}, delivery) {
-  const judge = async input => {
-    if (!settings.evaluate?.length) throw new ModelMissing()
-    let config
-    try { config = evaluationModel(settings, modelEnv) } catch { throw new ModelMissing() }
-    return modelJudge(config)(input)
+
+function readModelFile(path, optional = false) {
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
+    return data
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return {}
+    // JSON 解析错误可能包含密钥原文。
+    throw new Error(`无法读取 ${optional ? 'secrets.json' : 'executor.json'}，请检查权限和 JSON 对象格式`)
   }
+}
+
+export function standaloneJudge(settings, { settingsPath, modelEnv, envFile, send } = {}) {
+  return async input => {
+    const current = settingsPath ? readModelFile(settingsPath) : settings
+    let env = modelEnv
+    if (settingsPath) {
+      const secrets = readModelFile(join(dirname(settingsPath), 'secrets.json'), true)
+      if (Object.values(secrets).some(value => typeof value !== 'string')) throw new Error('secrets.json 格式错误，密钥必须是字符串')
+      const account = current.evaluate?.[0]?.env
+      const stored = Object.hasOwn(secrets, account) && secrets[account].trim() ? secrets[account] : undefined
+      env = {
+        [account]: stored || process.env[account] || modelEnv?.[account],
+        // 新配置优先；清空时只回退到进程环境，不能复用启动时注入的旧地址。
+        JEV_BASE_URL: current.modelBaseURL || process.env.JEV_BASE_URL,
+      }
+    }
+    if (!current.evaluate?.length) throw new ModelMissing()
+    let config
+    try { config = evaluationModel(current, env, envFile) } catch { throw new ModelMissing() }
+    return modelJudge(config, send)(input)
+  }
+}
+
+export function ciShip(settings, { settingsPath, modelEnv, ...overrides } = {}, delivery) {
+  const judge = standaloneJudge(settings, { settingsPath, modelEnv })
   const ship = context => {
     const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), judge, ...overrides, ...context }
     const step = run => controls => {

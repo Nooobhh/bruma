@@ -108,7 +108,9 @@ fieldset input, fieldset textarea, fieldset select { width: 100%; padding: 9px 1
 fieldset textarea { resize: vertical; }
 .tunnel-fields { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
 .tunnel-fields label { margin: 0; }
-#settings-save, #save-model-api-key, #save-jev-api-key { padding: 8px 12px; color: var(--surface); background: var(--accent); }
+#settings-restart { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#restart-app { flex: none; }
+#restart-app, #settings-save, #save-model-api-key, #save-jev-api-key { padding: 8px 12px; color: var(--surface); background: var(--accent); }
 #settings-refresh { color: var(--accent); padding: 6px 8px; }
 .scanned-project { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 16px; }
 .project-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }

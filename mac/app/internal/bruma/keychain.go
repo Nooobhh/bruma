@@ -108,7 +108,7 @@ func (m ModelConfig) values(mode string, models []EvaluationModel) (map[string]s
 	return values, nil
 }
 
-// 两种模式都通过 stdin 传递模型密钥。重启子进程时仍用应用启动时的快照。
+// 只通过 stdin 传递模型凭据；独立模式启动时仅传环境兜底。
 func (m ModelConfig) RuntimeInput(settings Settings, inherited []string) ([]byte, []string, error) {
 	values, err := m.values(settings.Mode, settings.Evaluate)
 	if err != nil {

@@ -49,7 +49,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
         writeFileSync(temp, JSON.stringify({ ...identity, generation, heartbeat: Date.now(), scan, cicd: cicd(path), ...scheduler.status() }), { mode: 0o600 })
         renameSync(temp, file)
       }
-      scheduler = taskScheduler(path, settings, { ship: workerShip(settings, { modelEnv, decisionsPath: decisionsFile(path) }), ...io, shared, changed() {
+      scheduler = taskScheduler(path, settings, { ship: workerShip(settings, { settingsPath: path, modelEnv, decisionsPath: decisionsFile(path) }), ...io, shared, changed() {
         if (!pending && !stopped) pending = setImmediate(() => { pending = undefined; beat() })
       } })
       const closeWorker = serveWorker(generation, async request => {

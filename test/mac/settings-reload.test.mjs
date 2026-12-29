@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import test from 'node:test'
 import { standaloneJudge } from '../../mac/executor/ci-plan.mjs'
 import { file, item } from './ci-fixture.mjs'
@@ -58,4 +61,63 @@ test('同一执行方的每次评估重读模型和密钥，在途请求不受�
     { modelEnv: { ...modelEnv, JEV_BASE_URL: 'https://memory.invalid' }, envFile, send })
   await memory(input)
   assert.deepEqual(calls.at(-1), ['https://memory.invalid/v1/chat/completions', 'memory', 'Bearer inherited'])
+})
+
+
+test('Chrome headless 模拟 Wails：设置提示、API Key 与立即重启交互', { timeout: 30000 }, async t => {
+  const root = process.cwd(), profile = mkdtempSync(join(tmpdir(), 'bruma-chrome-'))
+  const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css' }
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
+    if (path === '/wails/runtime.js') {
+      res.setHeader('content-type', 'text/javascript')
+      res.end(`export const Events={On(){}}; export const Call={ByName:async(name,...args)=>{(window.calls??=[]).push([name,args]); if(name.endsWith('.SaveSettings')) return {...window.settings, ...args[0], needsRestart: args[0].mode !== 'standalone'}; if(name.endsWith('.SetSecret')) return; if(name.endsWith('.GetSettings')) return {...window.settings, needsRestart:false}; if(name.endsWith('.RestartApp')) return; if(name.endsWith('.Snapshot')) return {tasks:window.tasks,status:{level:1,text:'ok'}}; return {}}}`)
+      return
+    }
+    const file = resolve(root, '.' + path)
+    if (!file.startsWith(root + '/')) { res.writeHead(403).end(); return }
+    try { const data = await import('node:fs/promises').then(fs => fs.readFile(file)); res.setHeader('content-type', mime[file.slice(file.lastIndexOf('.'))] || 'application/octet-stream'); res.end(data) }
+    catch { res.writeHead(404).end() }
+  })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  const port = server.address().port, chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, '--remote-debugging-port=9341', '--remote-allow-origins=*', `http://127.0.0.1:${port}/test/mac/settings-ui.html`], { stdio: 'ignore' })
+  t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => setTimeout(resolve, 500)); rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
+  const until = async check => {
+    for (let i = 0; i < 100; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 100)) }
+    throw new Error('Chrome UI test timed out')
+  }
+  let targets
+  for (let i = 0; i < 100; i++) {
+    try { targets = await fetch('http://127.0.0.1:9341/json').then(r => r.json()); if (targets.length) break } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  const target = targets?.find(row => row.type === 'page')
+  assert.ok(target, 'Chrome 页面未启动')
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+  await once(socket, 'open')
+  let id = 0; const replies = new Map()
+  socket.addEventListener('message', event => { const data = JSON.parse(event.data); if (data.id && replies.has(data.id)) { replies.get(data.id)(data); replies.delete(data.id) } })
+  const evaluate = expression => new Promise((resolve, reject) => {
+    const current = ++id; replies.set(current, result => result.error ? reject(Error(result.error.message)) : resolve(result.result.result?.value))
+    socket.send(JSON.stringify({ id: current, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }))
+  })
+  await evaluate(`window.settings={mode:'standalone',worker:'w',host:'h',evaluate:[{env:'KEY',model:'old'}],secrets:{models:{KEY:true}}}; window.tasks=[]; window.calls=[]; window.confirm=()=>true`)
+  await until(() => evaluate('window.uiReady'))
+  await evaluate(`document.querySelector('#settings-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`)
+  await until(() => evaluate(`document.querySelector('#error').textContent.includes('立即生效')`))
+  assert.equal(await evaluate(`document.querySelector('#settings-restart').hidden`), true)
+  await evaluate(`window.settings.needsRestart=true; window.settings.evaluate=[{env:'KEY',model:'new'}]; document.querySelector('#setting-model-name').value='new'; document.querySelector('#setting-model-key').value='secret'; document.querySelector('#save-model-api-key').click()`)
+  await until(() => evaluate(`window.calls.some(x=>x[0].endsWith('.SetSecret')) && document.querySelector('#error').textContent.includes('API Key')`))
+  assert.match(await evaluate(`document.querySelector('#error').textContent`), /API Key 已保存并立即生效/)
+  assert.equal(await evaluate(`document.querySelector('#settings-restart').hidden`), true)
+  await evaluate(`window.setTasks([{state:'running'}]); document.querySelector('#settings-restart').hidden=false; window.confirm=()=>false; document.querySelector('#restart-app').click()`); await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(await evaluate(`window.calls.filter(x=>x[0]==='RestartApp').length`), 0)
+  await evaluate(`window.setTasks([]); window.settings.needsRestart=true; const form=document.querySelector('#settings-form'); form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`)
+  await until(() => evaluate(`!document.querySelector('#settings-restart').hidden`))
+  assert.equal(await evaluate(`document.querySelector('#restart-app').textContent`), '立即重启')
+  await evaluate(`window.confirm=()=>true; document.querySelector('#restart-app').click()`)
+  await until(() => evaluate(`window.calls.some(x=>x[0]==='RestartApp')`))
+  assert.equal(await evaluate(`document.querySelector('#restart-app').disabled`), true)
+  socket.close()
 })

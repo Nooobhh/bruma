@@ -659,8 +659,11 @@ test('读真的仓库：仅有 .boxci.yml 时忽略阶段和 local，写进 proj
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
 })
 
-test('project.yml 的阶段名', () => {
+test('project.yml 阶段名和本机阶段支持嵌套、行内与任意一致缩进', () => {
   assert.deepEqual(stagesOf('# 注释\nstages:\n  test:\n    - npm test\n  build:\n    - |\n      docker build .\nenv:\n  A: b\n'), ['test', 'build'])
+  assert.deepEqual(stagesOf('ci:\n  stages: { test: npm test, build: npm run build }\n  local: [test]\n'), ['test', 'build'])
+  assert.deepEqual(stagesOf('ci:\n    stages:\n        test:\n          - npm test\n        lint:\n          - npm run lint\n    local: [lint]\n'), ['test', 'lint'])
+  assert.deepEqual(localOf('ci:\n    stages: { test: npm test, lint: npm run lint }\n    local: [lint]\n'), ['lint'])
 })
 
 test('读真的仓库：接了 boxci、接了交付（origin 上有配置；只有工作区里有是说不准）、当前分支', () => {

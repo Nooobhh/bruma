@@ -792,33 +792,73 @@ export function mainOf(root) {
   } catch { return root }
 }
 
-/** project.yml 里声明在本机跑的阶段：顶层 `local: [a, b]`，或者下面缩进着一行一个 `- a`。不引 yaml，认不出就当没写。 */
-export function localOf(text) {
+/** 取 YAML 映射中一个键的内容，并移除它的缩进层级。 */
+function yamlSection(text, key) {
   const lines = text.split('\n')
-  const at = lines.findIndex(line => /^local:/.test(line))
+  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
+  if (at === -1) return undefined
+  const tail = lines[at].slice(key.length + 1).trim()
+  if (tail.startsWith('{')) return tail
+  const body = []
+  for (const line of lines.slice(at + 1)) {
+    if (line.trim() && !line.trimStart().startsWith('#') && !/^\s/.test(line)) break
+    body.push(line)
+  }
+  const indent = Math.min(...body.filter(line => line.trim() && !line.trimStart().startsWith('#')).map(line => /^\s*/.exec(line)[0].length), Infinity)
+  return Number.isFinite(indent) ? body.map(line => line.slice(indent)).join('\n') : ''
+}
+
+/** 读取简单 YAML 列表值，支持行内列表和缩进列表。 */
+function yamlList(text, key) {
+  const lines = text.split('\n')
+  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
   if (at === -1) return []
-  const inline = /^local:\s*\[(.*)\]\s*(#.*)?$/.exec(lines[at])
-  const clean = word => word.trim().replace(/^['"]|['"]$/g, '')
+  const match = /^(\s*)[\w.-]+:\s*(.*?)(?:\s+#.*)?$/.exec(lines[at])
+  if (!match) return []
+  const indent = match[1].length
+  const value = match[2]
+  const clean = item => item.trim().replace(/^['"]|['"]$/g, '')
+  const inline = /^\[(.*)\]$/.exec(value)
   if (inline) return inline[1].split(',').map(clean).filter(Boolean)
-  const single = /^local:\s*([\w.-]+)\s*(#.*)?$/.exec(lines[at])
-  if (single) return [single[1]]
+  if (value) return /^[\w.-]+$/.test(value) ? [value] : []
   const names = []
   for (const line of lines.slice(at + 1)) {
-    const item = /^\s+-\s*(.+?)\s*(#.*)?$/.exec(line)
-    if (item) names.push(clean(item[1])); else if (line.trim() && !line.trim().startsWith('#')) break
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const item = /^(\s*)-\s*(.+?)(?:\s+#.*)?$/.exec(line)
+    if (!item || item[1].length <= indent) break
+    names.push(clean(item[2]))
   }
   return names
 }
 
-/** 不引 yaml，只认 `stages:` 下面缩进两格的键。 */
+/** project.yml 里声明在本机跑的轻阶段，支持顶层和 ci 下的 local。 */
+export function localOf(text) {
+  const flow = /(?:^|[, {])local:\s*\[([^\]]*)\]/.exec(text)
+  if (flow) return flow[1].split(',').map(item => item.trim().replace(/^['"]|['"]$/g, '')).filter(item => /^[\w.-]+$/.test(item))
+  const ci = yamlSection(text, 'ci')
+  const local = yamlList(ci ?? text, 'local')
+  return local.filter(item => /^[\w.-]+$/.test(item))
+}
+
+/** 读取 stages 下的阶段名，支持任意一致缩进和行内映射。 */
 export function stagesOf(text) {
+  const lines = text.split('\n')
+  const at = lines.findIndex(line => /^\s*stages:/.test(line))
+  if (at === -1) return []
+  const parentIndent = /^\s*/.exec(lines[at])[0].length
+  const tail = lines[at].slice(lines[at].indexOf('stages:') + 7).trim()
+  const inline = /^\{(.*)\}$/.exec(tail)
+  if (inline) return [...inline[1].matchAll(/(?:^|,)\s*([\w.-]+):/g)].map(match => match[1])
   const names = []
-  let inside = false
-  for (const line of text.split('\n')) {
-    if (/^stages:\s*$/.test(line)) { inside = true; continue }
-    if (inside && /^\S/.test(line)) break
-    const key = inside && /^ {2}([\w.-]+):/.exec(line)
-    if (key) names.push(key[1])
+  let childIndent
+  for (const line of lines.slice(at + 1)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const indent = /^\s*/.exec(line)[0].length
+    if (indent <= parentIndent) break
+    const key = /^\s*([\w.-]+):/.exec(line)
+    if (!key) continue
+    if (childIndent === undefined) childIndent = indent
+    if (indent === childIndent) names.push(key[1])
   }
   return names
 }
@@ -873,10 +913,8 @@ export function lookAt(dir, projects) {
   const row = () => projects?.().find(p => p.path === main)
   const file = join(main, PROJECT_FILE)
   const source = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  // 未登记的项目也可独立用 boxci；把 ci 下的阶段和 local 还原成顶层写法。
-  const ci = source.split(/^ci:[ \t]*(?:#.*)?\r?\n/m)[1]
-  const text = ci === undefined ? source : ci.split(/^[^\s#]/m, 1)[0].replace(/^  /gm, '')
-  const declared = stagesOf(text)
+  const ci = yamlSection(source, 'ci')
+  const declared = stagesOf(ci ?? source)
   const boxci = declared.length ? declared : null
   let base
   const settings = localSettings()
@@ -901,7 +939,7 @@ export function lookAt(dir, projects) {
     standalone: !!projects,
     get stages() { const stages = row()?.stages; return stages?.length ? stages : boxci },
     /** 声明在本机跑的轻阶段。 */
-    get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(text).filter(stage => boxci.includes(stage)) : [] },
+    get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(ci ?? source).filter(stage => boxci.includes(stage)) : [] },
     base: () => base ??= (git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']) ?? '').replace(/^origin\//, ''),
     // 分离 HEAD 时没有分支名，返回 null；刚 init 还没提交的也认得出分支名。
     branch: () => git(root, ['symbolic-ref', '--short', 'HEAD']),

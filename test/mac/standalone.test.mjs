@@ -123,7 +123,12 @@ test('独立安装、重载、重启和退出：不加载中台执行方、无�
   assert.equal(run([cli, 'app', 'install', '--mode', 'hub']).status, 1)
   assert.deepEqual(read(settings), config)
   assert.equal(run([cli, 'app', 'install', '--tunnel', 'test']).status, 2)
-  const status = () => JSON.parse(run([cli, 'health']).stdout)
+  const status = () => {
+    const result = run([cli, 'health'])
+    const data = JSON.parse(result.stdout)
+    assert.equal(result.status, data.online ? 0 : 1, result.stderr)
+    return data
+  }
   assert.equal(status().online, false)
   const args = [entry, '--settings', settings]
   writeFileSync(version, 'old')

@@ -7,7 +7,25 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { APP_LABEL, infoPlist, launchAgent, stamp } from '../../mac/cli/app.mjs'
+import { APP_LABEL, infoPlist, launchAgent, stamp, waitServiceStopped } from '../../mac/cli/app.mjs'
+
+for (const [name, statuses, error] of [
+  ['已卸载', [113]],
+  ['等到延迟卸载', [0, 0, 113]],
+  ['超时不算卸载', [0], /等待超时/],
+  ['查询失败不算卸载', [5], /查询状态：5/],
+]) {
+  test(`等待停止：${name}`, async () => {
+    const pending = [...statuses]
+    const result = waitServiceStopped((command, target) => {
+      assert.equal(command, 'print'); assert.equal(target, APP_LABEL)
+      return { status: pending.shift() }
+    }, APP_LABEL, { intervalMs: 1, timeoutMs: statuses.at(-1) === 0 ? 0 : 1000 })
+    if (error) await assert.rejects(result, error)
+    else await result
+    assert.deepEqual(pending, [])
+  })
+}
 
 test('LaunchAgent：登录就起，崩了拉起、自己退出（菜单里点退出）不拉起；路径里的特殊字符转义', () => {
   const plist = launchAgent({ program: '/Users/a&b/Applications/Bruma.app/Contents/MacOS/Bruma.app', log: '/tmp/app.log' })
@@ -85,9 +103,12 @@ test('app install：算装好要见到这台执行方以这份代码的版本在
   fake(bin, 'go', 'while [ $# -gt 0 ]; do [ "$1" = -o ] && { printf \'#!/bin/sh\\nexit %s\\n\' "${FAKE_CHECK:-0}" > "$2"; chmod +x "$2"; }; shift; done')
   fake(bin, 'codesign', '')
   fake(bin, 'launchctl', `case "$1" in
-  print) [ -f "${loaded}" ] || exit 113; [ -f "${pidFile}" ] && printf '\\tpid = %s\\n' "$(cat "${pidFile}")"; exit 0 ;;
+  print) [ -f "${loaded}" ] || exit 113
+    [ -z "$FAKE_ERROR" ] || exit 5
+    [ ! -f "${home}/stopping" ] || rm -f "${loaded}"
+    [ -f "${pidFile}" ] && printf '\\tpid = %s\\n' "$(cat "${pidFile}")"; exit 0 ;;
   bootstrap) touch "${loaded}" ;;
-  bootout) [ -n "$FAKE_STUCK" ] || rm -f "${loaded}" ;;
+  bootout) touch "${home}/stopping" ;;
 esac`)
   const state = { requests: [], version: 'v2' }, server = await fakeServer(state)
   const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }
@@ -161,9 +182,9 @@ esac`)
     assert.equal(readFileSync(stampFile, 'utf8'), stamp(join(release, 'mac', 'app')))
     assert.ok(existsSync(hup))
 
-    // remove：launchd 里还在就不算停掉，LaunchAgent 留着；停掉了才删
-    const stuck = await cli(release, ['app', 'remove'], { ...env, FAKE_STUCK: '1' })
-    assert.equal(stuck.code, 1, stuck.output); assert.ok(existsSync(agent))
+    const unknown = await cli(release, ['app', 'remove'], { ...env, FAKE_ERROR: '1' })
+    assert.equal(unknown.code, 1, unknown.output); assert.ok(existsSync(agent))
+    // bootout 之后第一次 print 仍能查到，第二次才返回 113。
     const removed = await cli(release, ['app', 'remove'], env)
     assert.equal(removed.code, 0, removed.output); assert.ok(!existsSync(agent))
   } finally { for (const menubar of running) menubar.kill(); await server.close() }

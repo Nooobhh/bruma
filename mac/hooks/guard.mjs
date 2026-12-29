@@ -259,7 +259,7 @@ export function classify(words) {
     const run = subs.findIndex(sub => sub === 'run' || sub === 'run-script')
     const script = run !== -1 ? subs[run + 1] : subs.find(sub => ['test', 't', 'tst', 'build'].includes(sub))
     const stage = script && (['t', 'tst'].includes(script) ? 'test' : script)
-    return stage && (BUILD_SCRIPT.test(stage) || ['t', 'tst'].includes(script)) ? build(false, script === 'build' ? undefined : stage) : null
+    return stage && (BUILD_SCRIPT.test(stage) || ['t', 'tst'].includes(script)) ? build(false, stage) : null
   }
   if (name === 'npx' || name === 'bunx') return classify(args.filter(arg => !['-y', '--yes', '--'].includes(arg) && !arg.startsWith('--package')))
   if (name === 'vitest' || name === 'jest') {
@@ -660,7 +660,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     if (!project || project.excluded) return null
     if (project.stages) {
       // 项目声明了轻阶段在本机跑（project.yml 的 local）：全量测试这类不拦；Go、Rust 整仓、镜像构建照旧上机器。
-      if (!found.always && project.local?.length && (!found.stage || project.local.includes(found.stage))) return null
+      if (!found.always && (project.local?.includes(found.stage) || !found.stage && project.local?.length)) return null
       return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑：在 ${project.root} 运行 \`boxci run <阶段>\``
         + `（这个项目的阶段：${project.stages.join('、') || '见 .bruma/project.yml 的 stages'}）。只测改动的那个包或文件可以在本机跑。`
     }
@@ -843,6 +843,8 @@ export function localOf(text) {
 
 /** 读取 stages 下的阶段名，支持任意一致缩进和行内映射。 */
 export function stagesOf(text) {
+  const flow = /(?:^|[, {])stages:\s*\{([^}]*)\}/.exec(text)
+  if (flow) return [...flow[1].matchAll(/(?:^|,)\s*([\w.-]+):/g)].map(match => match[1])
   const lines = text.split('\n')
   const at = lines.findIndex(line => /^\s*stages:/.test(line))
   if (at === -1) return []

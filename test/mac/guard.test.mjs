@@ -73,9 +73,9 @@ test('整仓编译和全量测试：接了 boxci 的项目拦，只测一个包�
 
 test('项目声明了轻阶段在本机跑：全量测试不拦；Go、Rust 整仓和镜像构建照旧拦', () => {
   assert.ok(!blocked('npm test', '/work/light'))
-  assert.ok(!blocked('npm run build', '/work/light'))
+  assert.ok(blocked('npm run build', '/work/light'), '只有 test 在 local，build 仍应上机器')
   assert.equal(classify(['npm', 'run', 'test']).stage, 'test')
-  assert.equal(classify(['npm', 'run', 'build']).stage, undefined)
+  assert.equal(classify(['npm', 'run', 'build']).stage, 'build')
   assert.ok(blocked('go build ./...', '/work/light'))
   assert.ok(blocked('docker build -t x .', '/work/light'))
   assert.ok(blocked('npm test', '/work/boxci'), '没声明的照旧拦')
@@ -659,6 +659,17 @@ test('读真的仓库：仅有 .boxci.yml 时忽略阶段和 local，写进 proj
   writeFileSync(join(root, '.bruma/project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\n')
   assert.match(verdict('npm test', root, lookAt), /boxci run/, '没写 local：全量测试上机器')
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
+})
+
+test('Hook 识别行内 ci.stages，并只豁免配置为 local 的阶段', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-flow-ci-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: { stages: { test: npm test, build: npm run build }, local: [test] }\n')
+  assert.deepEqual(lookAt(root).stages, ['test', 'build'])
+  assert.deepEqual(lookAt(root).local, ['test'])
+  assert.equal(verdict('npm test', root, lookAt), null)
+  assert.match(verdict('npm run build', root, lookAt), /boxci run/)
 })
 
 test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量测试', () => {

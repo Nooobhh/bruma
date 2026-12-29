@@ -100,6 +100,27 @@ test('缺报告、错误提交、重复和跳过用例均不放行', async t => 
   assert.throws(() => matchCases([item], [{ ...row, state: 'invalid' }]), /未运行/)
 })
 
+test('JUnit 不匹配显示空报告或前五条实际来源和名称', async () => {
+  const rows = await reportRows('<testsuite/>')
+  assert.throws(() => matchCases([item], rows), /报告实际用例：空/)
+  const actual = await reportRows(`<testsuite>${Array.from({ length: 6 }, (_, i) =>
+    `<testcase classname="cls${i}" file="wrong${i}" name="${i ? 'other' + i : item.name}"/>`).join('')}</testsuite>`)
+  assert.throws(() => matchCases([item], actual), error => error instanceof EvalTestRunError &&
+    error.message.includes(`wrong0::${item.name}`) && /wrong4::other4/.test(error.message) && !/other5/.test(error.message))
+  assert.throws(() => matchCases([item], [{ classname: item.file, name: 'another' }]), /::another/)
+})
+
+test('Go testing 和 testify 断言可判，panic、编译错和普通异常不能作证', async () => {
+  const report = (text, attrs = '') => reportRows(`<testsuite><testcase classname="pkg/pr1_test.go" name="TestValue"><failure ${attrs}>${text}</failure></testcase></testsuite>`)
+  for (const text of ['pr1_test.go:12: value mismatch', 'expected 2', 'got 1, want 2', 'Error Trace: /src/pr1_test.go:7\nError: Not equal:', 'assert.Equal failed', 'require.NoError failed']) {
+    assert.equal((await report(text, 'message="Failed"'))[0].state, 'failed', text)
+  }
+  for (const text of ['panic: expected something\n /src/pr1_test.go:12 +0x33', 'pr1_test.go:12:3: undefined: x', 'timeout']) {
+    await assert.rejects(report(text), /无法确认断言/)
+  }
+  await assert.rejects(report('expected 2', 'type="TypeError"'), /无法确认断言/)
+})
+
 test('JUnit 以明确的 file 为准；无 file 时接受可定位的 classname，不认裸名或通用类名', () => {
   const xml = attrs => `<testsuite><testcase name="value" ${attrs}/></testsuite>`
   const run = attrs => matchCases([item], junitCases(xml(attrs)))[0]

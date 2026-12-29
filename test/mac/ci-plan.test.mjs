@@ -9,6 +9,7 @@ import { taskScheduler } from '../../mac/executor/task-scheduler.mjs'
 import { setWorkerEnabled } from '../../mac/cli/worker.mjs'
 import { ciShip, weakenedExpectation } from '../../mac/executor/ci-plan.mjs'
 import { ciGit } from '../../mac/executor/ci-snapshot.mjs'
+import { goMissingAddition } from '../../mac/executor/ci-go.mjs'
 import { evaluatorStatus, REVIEW_STATUS } from '../../mac/executor/evidence.ts'
 import { reconcileCI } from '../../mac/executor/ci-evidence.mjs'
 import { EVALUATOR_SYSTEM, evaluatorMessage } from '../../mac/executor/evaluator.ts'
@@ -470,6 +471,68 @@ if (pytestPython.status === 0) for (const hidden of [false, true]) test(`真实 
     : 'import pytest, value\ndef test_value():\n    with pytest.raises(ValueError):\n        if value.value == 2: raise ValueError()\n')
 })
 
+
+test('JUnit 名称不匹配时自修输入包含实际来源与名称', async t => {
+  const f = setup(t)
+  f.state.answer.files = [{ ...file, content: file.content.replace("test('value'", "test('different'") }]
+  f.state.repaired = { ...f.state.answer, files: [file] }
+  assert.equal((await f.run()).state, 'success')
+  assert.match(JSON.parse(f.inputs[1].repair).diagnostic, /报告实际用例：test::different/)
+})
+
+test('Go 双快照：目录级 build 错误保留原文，只认评估文件引用的新增声明', async t => {
+  const f = setup(t), path = 'backend/eval/pr1_test.go'
+  mkdirSync(join(f.project.path, 'backend/api'), { recursive: true })
+  f.g('switch', '-q', 'trunk')
+  f.put('backend/go.mod', 'module example.org/app\n')
+  f.put('backend/api/api.go', 'package api\n')
+  f.task.base = f.commit('Go base')
+  f.g('switch', '-q', 'author'); f.g('merge', '-q', '--no-edit', 'trunk')
+  f.put('backend/api/api.go', 'package api\nfunc Added() int { return 1 }\n')
+  f.task.head = f.commit('add Go function'); f.publish()
+  await approve(f, 'backend/eval', [`if grep -q Added backend/api/api.go; then
+    printf '%s' '<testsuite><testcase classname="${path}" name="TestValue"/></testsuite>' > "$OUT/eval.xml"
+  else
+    printf '%s' '<testsuite><testcase classname="backend/eval" name="build"><error message="build failed"># example.org/app/eval_test
+eval/pr1_test.go:3:27: undefined: a.Added</error></testcase></testsuite>' > "$OUT/eval.xml"
+    exit 1
+  fi`], { LANG: 'C' })
+  await compare(f, path, 'TestValue', 'package eval_test\nimport a "example.org/app/api"\nfunc TestValue() { _ = a.Added() }\n')
+})
+
+test('Go 基线对照包、接收类型、整包旧声明和每条编译错误', async t => {
+  const f = fixture(t)
+  f.put('go.mod', 'module example.org/app\n')
+  for (const dir of ['api', 'fresh']) mkdirSync(join(f.project.path, dir))
+  f.put('api/old.go', 'package api\nfunc Existing() {}\n')
+  f.put('api/api.go', 'package api\ntype Config struct{}\n')
+  const base = f.commit('Go baseline')
+  f.put('api/api.go', `package api
+// func Comment() {}
+type Config struct { Enabled bool }
+func (*Config) Run() {}
+func Added() {}
+func Existing() {}
+`)
+  f.put('fresh/new.go', 'package fresh\nconst Value = 1\n')
+  f.g('rm', '-q', 'api/old.go')
+  const tree = { merged: f.commit('new package and symbols'), run: args => ciGit(f.project.path, args) }
+  const changed = new Map([['api/api.go', 'M'], ['api/old.go', 'D'], ['fresh/new.go', 'A']])
+  const source = { name: 'build', classname: 'eval', message: 'build failed', state: 'invalid' }
+  const files = [{ path: 'eval/pr1_test.go', content: 'package eval_test\nimport (\n "example.org/app/api"\n "example.org/app/fresh"\n)\n' }]
+  const check = diagnostic => goMissingAddition({ diagnostic, source }, files, changed, tree, base)
+  const at = 'eval/pr1_test.go:7:9: '
+  for (const msg of ['undefined: api.Added', 'v.Run undefined (type *api.Config has no field or method Run)',
+    'unknown field Enabled in struct literal of type api.Config', 'cannot find package "example.org/app/fresh"',
+    'no required module provides package example.org/app/fresh; to add it:\n\tgo get example.org/app/fresh']) {
+    assert.equal(await check(at + msg), true, msg)
+  }
+  for (const msg of ['undefined: api.Existing', 'undefined: api.Comment', 'undefined: fresh.Added', 'undefined: other.Added',
+    'unknown field Enabled in struct literal of type api.Other', 'v.Run undefined (type api.Other has no field or method Run)',
+    'cannot find package "example.org/app/api"', 'cannot find package "other.org/app/fresh"', 'syntax error',
+    'undefined: api.Added\n' + at + 'undefined: typo']) assert.equal(await check(at + msg), false, msg)
+  assert.equal(await check('api/other.go:9: undefined: api.Added'), false)
+})
 
 test('基线已有 Python package symbol 时不能误判为新加能力', async t => {
   const f = setup(t)

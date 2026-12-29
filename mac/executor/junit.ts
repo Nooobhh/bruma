@@ -17,7 +17,9 @@ function attributes(tag: string): Record<string, string> {
 }
 
 export function junitResults(xml: string): TestResult[] {
-  return junitCases(xml).map(({ name, classname, state, detail }) => ({
+  const rows = junitCases(xml)
+  if (!rows.length) throw new Error('JUnit file has no testcase')
+  return rows.map(({ name, classname, state, detail }) => ({
     name: classname && name ? classname + '::' + name : name, state, detail,
   }))
 }
@@ -46,12 +48,18 @@ export function junitCases(xml: string) {
     const state = type === 'error' || type === 'skipped' ? 'invalid' : type === 'failure' ? 'failed' : 'passed'
     out.push({ name: attrs.name ?? '', classname: attrs.classname ?? '', file: attrs.file, type: detailAttrs.type ?? '', message: detailAttrs.message ?? '', state, detail })
   }
-  if (!out.length) throw new Error('JUnit file has no testcase')
   return out
 }
 
 // Vitest 明示异常类型；pytest 把异常写在 message，正文还含源码和堆栈，不能在那里搜 expect 或 assert。
-export function assertionFailure({ type, message, detail }: ReturnType<typeof junitCases>[number]): boolean {
+export function assertionFailure({ type, message, detail, file, classname, name }: ReturnType<typeof junitCases>[number]): boolean {
+  const output = `${message}\n${detail}`
+  if (/\.go$/.test(file || classname) || /^Test(?:[^a-z]|$)/.test(name) && /_test\.go:\d+:/.test(output)) {
+    if (/^\s*(?:panic:|fatal error:|runtime error:)|_test\.go:\d+:\d+:/m.test(output)) return false
+    if (!type || type === 'Failure' || type === 'Failed') {
+      return /_test\.go:\d+:\s|\bexpected\b|\bgot\b.*\bwant\b|Error Trace:|\b(?:assert|require)\.\w+/i.test(output)
+    }
+  }
   if (type === 'testCodeFailure') return /^\s*cause: AssertionError\b/m.test(detail)
   if (type) return /(?:^|\.)AssertionError$/.test(type) || type === 'Failed' && /^Failed:/.test(message || detail)
   return /^(?:assert\b|AssertionError\b|Failed:)/.test(message || detail)

@@ -174,7 +174,8 @@ export async function reportRows(xml, command = '') {
     if (row.state === 'invalid' || row.state === 'failed' && !assertionFailure(row)) {
       const error = new EvalTestRunError(`JUnit ${invalid ? '中存在未运行的测试' : '无法确认断言失败'}：${row.name} ${row.detail}`)
       error.collection = row.state === 'invalid' && row.message === 'collection failure'
-      error.diagnostic = error.collection || !row.message ? row.detail : row.type ? `${row.type}: ${row.message}` : row.message
+      const build = row.state === 'invalid' && row.name === 'build' && row.message === 'build failed'
+      error.diagnostic = build || error.collection || !row.message ? row.detail : row.type ? `${row.type}: ${row.message}` : row.message
       error.source = row
       throw error
     }
@@ -202,7 +203,8 @@ export function matchCases(cases, rows) {
   const matchesByCase = cases.map(item => {
     const matches = rows.filter(row => row.name === item.name && fromFile(row, item.file))
     if (matches.length !== 1 || used.has(matches[0]) || matches[0].state === 'invalid') {
-      throw new EvalTestRunError(`JUnit 用例缺失、重复、未运行或来源不符：${item.file}::${item.name}`)
+      const actual = rows.slice(0, 5).map(row => `${(row.file || row.classname || '?').slice(0, 180)}::${row.name.slice(0, 120)}`)
+      throw new EvalTestRunError(`JUnit 用例缺失、重复、未运行或来源不符：${item.file}::${item.name}（报告实际用例：${actual.join('、') || '空'}）`)
     }
     const [row] = matches
     used.add(row)

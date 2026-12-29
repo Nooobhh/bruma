@@ -2,6 +2,7 @@ import { join, posix } from 'node:path'
 import { shipPlan } from '../cli/ship.ts'
 import { boxRun, CheckFailure, ciGit, EvalTestRunError, fromFile, matchCases, SnapshotFailure, Unavailable, withSnapshot } from './ci-snapshot.mjs'
 import { caseId, checkPassed, deliveryLane, evalRef, evidenceIO, history, lanePassed, reconcileCI } from './ci-evidence.mjs'
+import { goMissingAddition } from './ci-go.mjs'
 import { parseEvaluatorReply } from './evaluator.ts'
 import { evaluationBlocks } from './evidence.ts'
 import { EvaluationMergeConflict } from './merged.ts'
@@ -201,6 +202,7 @@ function diagnostic(pr, reason) {
 // 仅基线缺少本次新增的模块或符号才算差异；不能拿堆栈中的其他路径或普通 TypeError 作证。
 async function baselineMissingAddition({ diagnostic = '', source }, files, changed, tree, base) {
   if (!source) return false
+  if (files.some(file => file.path.endsWith('.go'))) return goMissingAddition({ diagnostic, source }, files, changed, tree, base)
   const collection = source.message === 'collection failure'
   const file = files.find(f => collection ? f.path.endsWith('.py') && source.name === f.path.slice(0, -3).replaceAll('/', '.') : fromFile(source, f.path))
   if (file?.path.endsWith('.py')) {

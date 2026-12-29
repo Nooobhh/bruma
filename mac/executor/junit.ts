@@ -57,7 +57,7 @@ export function assertionFailure({ type, message, detail, file, classname, name 
   if (/\.go$/.test(file || classname) || /^Test(?:[^a-z]|$)/.test(name) && /_test\.go:\d+:/.test(output)) {
     if (/^\s*(?:panic:|fatal error:|runtime error:)|_test\.go:\d+:\d+:/m.test(output)) return false
     if (!type || type === 'Failure' || type === 'Failed') {
-      return /_test\.go:\d+:\s|\bexpected\b|\bgot\b.*\bwant\b|Error Trace:|\b(?:assert|require)\.\w+/i.test(output)
+      return /(?:_test\.go:\d+:\s*)?(?:expected\b|got\b.*\bwant\b|value mismatch\b|Error Trace:|\b(?:assert|require)\.\w+)/i.test(output)
     }
   }
   if (type === 'testCodeFailure') return /^\s*cause: AssertionError\b/m.test(detail)

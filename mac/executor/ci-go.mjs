@@ -1,37 +1,42 @@
 import { posix } from 'node:path'
 
-// 只认带评估源码位置的编译诊断；不从栈、run.log 或其他包的失败猜测原因。
 function missing(message) {
   const pkg = /^(?:cannot find package ["']([^"']+)["']|no required module provides package ([\w./-]+))(?:[;\s]|$)/.exec(message)
   if (pkg) return { path: pkg[1] ?? pkg[2] }
   const symbol = /^undefined: (?:(\w+)\.)?(\w+)$/.exec(message)
   if (symbol) return { alias: symbol[1], name: symbol[2] }
   const field = /^unknown field (\w+) in struct literal of type \*?(?:(\w+)\.)?(\w+)$/.exec(message)
-  if (field) return { alias: field[2], owner: field[3], name: field[1] }
+  if (field) return { alias: field[2], owner: field[3], name: field[1], field: true }
   const member = /\(type \*?(?:(\w+)\.)?(\w+) has no field or method (\w+)\)$/.exec(message)
-  if (member) return { alias: member[1], owner: member[2], name: member[3] }
+  if (member) return { alias: member[1], owner: member[2], name: member[3], method: true }
 }
 
-function declares(text, { owner, name }) {
-  // 去掉注释、字符串和结构体标签，避免把示例和调用当作声明。
+function declares(text, { owner, name, field, method: wantMethod }) {
   const code = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ' ')
+  let depth = 0
+  const topLevel = code.split('\n').map(line => {
+    const current = depth
+    depth += (line.match(/{/g) ?? []).length - (line.match(/}/g) ?? []).length
+    return current === 0 ? line : ''
+  }).join('\n')
   if (!owner) {
-    if (new RegExp(`^\\s*(?:func|type|var|const)\\s+${name}\\b`, 'm').test(code)) return true
-    return [...code.matchAll(/^\s*(?:var|const|type)\s*\(([^)]*)\)/gm)].some(m => new RegExp(`^\\s*${name}\\b`, 'm').test(m[1]))
+    if (new RegExp(`^\\s*(?:func|type|var|const)\\s+${name}\\b`, 'm').test(topLevel)) return true
+    return [...topLevel.matchAll(/^\s*(?:var|const|type)\s*\(([^)]*)\)/gm)].some(m => new RegExp(`^\\s*${name}\\b`, 'm').test(m[1]))
   }
-  const method = new RegExp(`^\\s*func\\s*\\(\\s*(?:\\w+\\s+)?\\*?${owner}\\s*\\)\\s*${name}\\s*\\(`, 'm')
-  const fields = new RegExp(`^\\s*type\\s+${owner}\\s+(?:struct|interface)\\s*\\{([^}]*)\\}`, 'm').exec(code)?.[1]
-  return method.test(code) || !!fields && new RegExp(`(?:^|;)\\s*(?:\\w+\\s*,\\s*)*${name}\\b`, 'm').test(fields)
+  const fields = new RegExp(`^\\s*type\\s+${owner}\\s+struct\\s*\\{([^}]*)\\}`, 'm').exec(code)?.[1]
+  if (field) return !!fields && new RegExp(`(?:^|;)\\s*(?:\\w+\\s*,\\s*)*${name}\\b`, 'm').test(fields)
+  if (wantMethod) return new RegExp(`^\\s*func\\s*\\(\\s*(?:\\w+\\s+)?\\*?${owner}\\s*\\)\\s*${name}\\s*\\(`, 'm').test(code)
+  return false
 }
 
 async function addition(file, issue, changed, tree, base) {
   const read = (ref, path) => tree.run(['show', `${ref}:${path}`])
   let dir = posix.dirname(file.path)
   if (issue.path || issue.alias) {
-    const specs = [...file.content.matchAll(/^\s*import\s+([^(\n][^\n]*|\([^)]*\))/gm)]
+    const specs = [...file.content.matchAll(/^\s*import\s+([^ (][^\n]*|\([^)]*\))/gm)]
     const imports = specs.flatMap(m => [...m[1].replace(/^\(/, '').matchAll(/^\s*(?:(\w+)\s+)?"([\w./-]+)"/gm)])
     const targets = imports.filter(([, alias, path]) => issue.path ? path === issue.path : (alias || posix.basename(path)) === issue.alias)
-    if (targets.length !== 1) return false
+    if (targets.length !== 1 || issue.path && targets[0][1] === '_') return false
     const target = targets[0][2]
     const modules = []
     for (let root = dir; ; root = posix.dirname(root)) {
@@ -55,7 +60,6 @@ async function addition(file, issue, changed, tree, base) {
   }
   for (const path of paths) {
     if (!declares(await read(tree.merged, path), issue)) continue
-    // 查整个基线包，包括没改的文件；只移动声明不算新增。
     const hits = await tree.run(['grep', '-l', '-z', '-w', '-F', '-e', issue.name, base, '--', glob]).catch(error => {
       if (error.code === 1) return ''
       throw error

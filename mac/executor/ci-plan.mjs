@@ -425,9 +425,9 @@ export function standaloneJudge(settings, { settingsPath, modelEnv, envFile, sen
 }
 
 export function ciShip(settings, { settingsPath, modelEnv, ...overrides } = {}, delivery) {
-  const judge = standaloneJudge(settings, { settingsPath, modelEnv })
+  const judge = overrides.judge ?? standaloneJudge(settings, { settingsPath, modelEnv })
   const ship = context => {
-    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), judge, ...overrides, ...context }
+    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), ...overrides, judge, ...context }
     const step = run => controls => {
       const input = { ...ctx, ...controls }
       input.gate = delivery?.gate(input)

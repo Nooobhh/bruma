@@ -574,7 +574,8 @@ const commands = {
       return
     }
     const data = await call('GET', '/health')
-    const version = data.executors.length && data.executors.every(item => item.version === data.version) ? data.version : undefined
+    const executors = data.executors ?? []
+    const version = executors.length && executors.every(item => item.version === data.version) ? data.version : undefined
     // 交付读最后一行 JSON 里的 version；说不出时照样输出各方版本，核对失败的通知里看得到差在哪。
     console.log(JSON.stringify({ ...(version ? { version } : {}), hub: data.version ?? null, executors: data.executors ?? [] }))
   },

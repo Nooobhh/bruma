@@ -74,6 +74,8 @@ test('整仓编译和全量测试：接了 boxci 的项目拦，只测一个包�
 test('项目声明了轻阶段在本机跑：全量测试不拦；Go、Rust 整仓和镜像构建照旧拦', () => {
   assert.ok(!blocked('npm test', '/work/light'))
   assert.ok(!blocked('npm run build', '/work/light'))
+  assert.equal(classify(['npm', 'run', 'test']).stage, 'test')
+  assert.equal(classify(['npm', 'run', 'build']).stage, undefined)
   assert.ok(blocked('go build ./...', '/work/light'))
   assert.ok(blocked('docker build -t x .', '/work/light'))
   assert.ok(blocked('npm test', '/work/boxci'), '没声明的照旧拦')
@@ -657,6 +659,19 @@ test('读真的仓库：仅有 .boxci.yml 时忽略阶段和 local，写进 proj
   writeFileSync(join(root, '.bruma/project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\n')
   assert.match(verdict('npm test', root, lookAt), /boxci run/, '没写 local：全量测试上机器')
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
+})
+
+test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量测试', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-ci-local-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages: { test: npm test, obsolete: npm run obsolete }\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: # independent\n  local: [lint]\n  stages:\n    test: npm test\n    lint: npm run lint\ncd: { publish: ./deploy.sh }\n')
+  const project = lookAt(root)
+  assert.deepEqual(project.stages, ['test', 'lint'])
+  assert.deepEqual(project.local, ['lint'])
+  assert.match(verdict('npm test', root, lookAt), /boxci run/)
+  assert.equal(verdict('npm run lint', root, lookAt), null)
 })
 
 test('project.yml 阶段名和本机阶段支持嵌套、行内与任意一致缩进', () => {

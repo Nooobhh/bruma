@@ -209,7 +209,7 @@ function remoteHosts(name, args) {
 export function classify(words) {
   const [command = '', ...args] = words
   const name = basename(command)
-  const build = (always = false) => ({ kind: 'build', always, what: words.join(' ') })
+  const build = (always = false, stage) => ({ kind: 'build', always, stage, what: words.join(' ') })
   if (name === 'alma') {
     const [group, sub] = positional(args)
     const [, , first, second] = operands(args)
@@ -258,7 +258,8 @@ export function classify(words) {
     if (runner !== -1 && subs.slice(0, runner).every(sub => !BUILD_SCRIPT.test(sub) && sub !== 'run')) return classify(args.slice(args.indexOf(subs[runner]) + 1).filter(arg => !['-y', '--yes', '--'].includes(arg)))
     const run = subs.findIndex(sub => sub === 'run' || sub === 'run-script')
     const script = run !== -1 ? subs[run + 1] : subs.find(sub => ['test', 't', 'tst', 'build'].includes(sub))
-    return script && (BUILD_SCRIPT.test(script) || ['t', 'tst'].includes(script)) ? build() : null
+    const stage = script && (['t', 'tst'].includes(script) ? 'test' : script)
+    return stage && (BUILD_SCRIPT.test(stage) || ['t', 'tst'].includes(script)) ? build(false, script === 'build' ? undefined : stage) : null
   }
   if (name === 'npx' || name === 'bunx') return classify(args.filter(arg => !['-y', '--yes', '--'].includes(arg) && !arg.startsWith('--package')))
   if (name === 'vitest' || name === 'jest') {
@@ -659,7 +660,7 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     if (!project || project.excluded) return null
     if (project.stages) {
       // 项目声明了轻阶段在本机跑（project.yml 的 local）：全量测试这类不拦；Go、Rust 整仓、镜像构建照旧上机器。
-      if (!found.always && project.local?.length) return null
+      if (!found.always && project.local?.length && (!found.stage || project.local.includes(found.stage))) return null
       return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑：在 ${project.root} 运行 \`boxci run <阶段>\``
         + `（这个项目的阶段：${project.stages.join('、') || '见 .bruma/project.yml 的 stages'}）。只测改动的那个包或文件可以在本机跑。`
     }

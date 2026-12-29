@@ -88,6 +88,35 @@ ci:
 - `bruma/check` 记普通检查，`bruma/eval/…` 记逐例结果，`bruma/review` 记结论；状态在 PR 头提交上，绑定默认分支提交和配置版本。PR 评论列出对照结果和失败复现方法。原件放在 `refs/bruma/eval/<编号>`，不推作者分支、不改草稿或标签。需要 GitHub 状态、评论和创建该引用的权限。
 - 基线或配置变化重新测。`repair` 等作者推新 head；同一基线和配置下只复跑上次失败的评估文件，普通检查仍重跑。复测仍失败或有逐项争议时停在 `manual`，不自动裁决。缺原件或无法核实本轮报告时不放行，机器暂不可用时 `retry` 等下一轮。
 
+#### Go 评估：把 `go test -json` 转成 JUnit
+
+下面示例假设 `go.mod` 在 `backend/`，评估目录只放生成的 `*_test.go`。在项目描述里写清包名。每个文件只有一个顶层 `TestXxx`，与 `cases[].name` 完全一致，不加构建限制，不跳过。示例中的 `scripts/go-junit.py` 是项目自备的转换脚本（不是 Bruma 内置命令），须在基线和合并快照中都可用，也可以在同一步用 Python heredoc 内联。
+
+```yaml
+description: Go 服务，评估测试使用 package bruma_eval_test
+ci:
+  box: 4c8g
+  stages:
+    test: 'cd backend && go test ./...'
+    eval:
+      - |
+        status=0
+        (cd backend && go test -count=1 -json ./bruma_eval) > "$OUT/eval.json" 2> "$OUT/eval.stderr" || status=$?
+        python3 -I scripts/go-junit.py "$OUT" "$status"
+        exit "$status"
+  check: test
+  evaluate:
+    stage: eval
+    dir: backend/bruma_eval
+    junit: eval.xml
+```
+
+转换脚本从第一个参数指定的目录读 `eval.json`、`eval.stderr`，按以下约定写 `eval.xml`。即使 Go 返回非零，也要先写报告，再原样返回 Go 的退出码。
+
+- 按 `Test` 的第一个 `/` 前的名字收集 `output`。只为顶层 `pass`、`fail`、`skip` 写 `<testcase>`，`name` 用顶层函数名，`classname` 用定义它的仓库相对文件路径。`t.Run` 子测试不单列；把失败输出连同子测试输出放入父用例 `<failure>` 正文，并同步写到 stderr。保留 `_test.go:行号:`、got/want 或 testify 原文，不把所有异常硬标为 `AssertionError`。
+- `skip` 写 `<skipped/>`，不能省略或记为成功。`build-output` 和 Go 的 stderr 同步写入运行日志。遇到 `build-fail` 或退出非零且没有测试结果时，写 `<testcase classname="backend/bruma_eval" name="build"><error message="build failed">编译器原文</error></testcase>`。用 XML 库转义输出，保留文件、行列和包路径。
+- 只有合并快照通过且基线编译诊断能逐条对应到评估文件、本模块内本次新增的包或声明时，才把缺失项作为通过的对照证据。其他编译错误、跳过和无法确认的失败不能这样放行。
+
 <a id="standalone-cd"></a>
 ### 独立 CD
 

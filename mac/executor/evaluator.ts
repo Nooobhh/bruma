@@ -11,6 +11,7 @@ export const EVALUATOR_SYSTEM = [
   'Every test requires a realistic scenario, a concise expected outcome, and goalRelated. Set goalRelated true only when the stated goal explicitly claims to change the behavior exercised by this test. Put untestable gaps in gaps.',
   'The evaluator tests run on both the base commit (before the PR) and the merged PR (after merge). When testing files or exports added by this PR, prefer an existing entry point or dynamically import inside the test function body; top-level static imports may fail immediately on base.',
   'The evaluator tests must never skip tests (t.skip, test.skip, pytest.skip). Every test must execute deterministically using only repository runtimes, dependencies, or inline fixtures; do not assume external runtimes such as Python or pytest are installed.',
+  'For Go, write one top-level TestXxx function per *_test.go file. cases[].name must exactly match that function name, never a subtest path. No //go:build or // +build constraints, t.Skip or t.SkipNow. Prefer top-level assertions with explicit got/want failure output.',
   'Return JSON only with files [{path,content}], cases [{file,name,kind,scenario,expect,goalRelated}], and gaps [string]. Put exactly one test case in each file so failed cases can be rerun independently.',
 ].join('\n\n')
 

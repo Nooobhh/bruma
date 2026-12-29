@@ -1,5 +1,5 @@
 /**
- * 推送前查私有词装在哪（检查本身见 mac/hooks/private-words.mjs）：项目根下（往下两层，认仓库的规则和开发进度同步共用）
+ * 推送前查私有词装在哪（检查本身见 mac/hooks/private-words.mjs）：项目根下（往下两层，按本机账号和排除目录筛选）
  * GitHub 上公开的仓库，往它的 pre-push 写一个包装；不再公开的摘掉。
  * 不用全局的 core.hooksPath（会让各仓库自己的钩子全部失效），macOS 自带的 git 也还不支持在配置里登记钩子，所以只装进要查的仓库。
  * 公开不公开在装的时候按仓库问 GitHub（改过名的 GitHub 会跟过去，不能拿名字去比一份列表），推送时不联网；`bruma hooks install` 每次发布都重跑，新公开的仓库下次发布就装上。
@@ -7,8 +7,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { MARKER, hookScript, readWords, wordsFile } from '../hooks/private-words.mjs'
-import { projectOf } from '../hooks/sync.mjs'
-import { repos } from '../executor/discover.ts'
+import { projectOf, repos } from '../executor/discover.ts'
 
 export interface PushCheckIO {
   home: string

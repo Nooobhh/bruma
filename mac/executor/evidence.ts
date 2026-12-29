@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-/** 中台交付和独立调度共用的 GitHub 标记，不加载执行引擎。 */
+/** Worker 调度和交付共用的 GitHub 标记，不加载执行引擎。 */
 export const REVIEW_STATUS = 'bruma/review'
 export const CHECK_STATUS = 'bruma/check'
 export const MERGE_STATUS = 'bruma/merge'

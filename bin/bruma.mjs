@@ -12,7 +12,7 @@ const USAGE = `Bruma 本机独立 Worker
                                                安装或更新 Bruma.app，登录自启；运行时只换代码，不改设置
   bruma app remove                             停掉 Bruma.app、不再自启
   bruma health                                 查看本机进程、版本、心跳和扫描状态
-  bruma hooks install|remove                   安装或移除本机交接、拦截和推送前检查
+  bruma hooks install|remove|uninstall         安装或移除本机拦截、文档提醒和推送前检查
   bruma push-check install|remove              单独安装或移除公开仓库的推送前检查
   bruma init [--description <说明>]            在当前仓库登记本机项目，不建库、不提交、不推送
   bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--draft] [--confirm-external-owner] [--check <阶段名或命令>] [--publish <命令>]
@@ -69,12 +69,16 @@ function show(data, text) {
 
 const SETTINGS = join(homedir(), '.local', 'share', 'bruma', 'executor.json')
 const readText = file => { try { return readFileSync(file, 'utf8') } catch { return undefined } }
+// 只识别旧安装以拒绝误启动，不解析旧服务地址。
+const archived = settings => settings?.mode === 'hub' || (settings?.mode === undefined && !!settings?.hub)
+
 /** 执行方的设置：命令行没写的沿用上次的。 */
 function executorSettings(before) {
-  if (flags.mode === 'hub' || (flags.mode === undefined && (before.mode === 'hub' || workerMode(before) === 'hub'))) {
+  if (flags.mode === 'hub' || (flags.mode === undefined && archived(before))) {
     throw new Error('旧中台模式已归档至 archive/hub-v1，请先 bruma app remove，再 bruma app install --mode standalone')
   }
   if (flags.mode !== undefined && flags.mode !== 'standalone') throw new UsageError('--mode 只支持 standalone')
+  if (!archived(before)) workerMode(before)
   const settings = { ...before, repo: REPO, worker: flags.worker ?? before.worker ?? 'mac-1', host: flags.host ?? before.host ?? 'mac',
     workRoot: flags['work-root'] ?? before.workRoot ?? join(homedir(), 'bruma-work'),
     projectsRoot: flags['projects-root'] === undefined && before.projectsRoot != null ? before.projectsRoot : projectsRoot(flags['projects-root']),
@@ -114,7 +118,7 @@ async function app() {
   const state = launchctl('print', target)
   const appPid = result => /^\s*pid = (\d+)/m.exec(result.stdout)?.[1]
   const pid = appPid(state)
-  const switching = before.mode === 'hub' || workerMode(before) === 'hub'
+  const switching = archived(before)
   // launchctl print 只有 113 明确表示服务未登记。
   if (state.status !== 113 && state.status !== 0) throw new Error('无法确认旧 Bruma.app 已停下，未改安装')
   const bundle = join(homedir(), 'Applications', 'Bruma.app'), staging = `${bundle}.new`
@@ -150,8 +154,8 @@ async function app() {
   const module = pathToFileURL(join(REPO, 'mac/executor/standalone.mjs')).href
   const loads = spawnSync(node, ['--input-type=module', '-e', `await import(${JSON.stringify(module)})`], { encoding: 'utf8' })
   if (loads.status !== 0) { console.error(`执行方的代码加载不起来，什么都没换：\n${loads.stderr.trim()}`); process.exit(1) }
-  // 切到独立前先让已挂的入口认识新模式。只换脚本，不挂新 hook，也不触发公开仓库查询。
-  refreshHooks(share, true)
+  // 只更新已安装的入口，不挂新 Hook，也不查询公开仓库。
+  await configureHooks('refresh', share)
   // 3. 换上
   if (rebuild) { rmSync(bundle, { recursive: true, force: true }); renameSync(staging, bundle) }
   mkdirSync(share, { recursive: true })
@@ -185,22 +189,23 @@ async function app() {
   process.exit(1)
 }
 
+const HOOK_FILES = ['settings.mjs', 'guard.mjs', 'docs-check.mjs', 'private-words.mjs']
+const OBSOLETE_HOOKS = ['sync.mjs', 'handoff.mjs']
+
 function refreshHooks(share, existingOnly) {
-  const entries = ['guard.mjs', 'sync.mjs'].filter(name => !existingOnly || existsSync(join(share, name)))
-  if (!entries.length) return
-  // 先更新共用依赖；逐个原子替换，避免并发启动读到写了一半的脚本。
-  for (const name of ['settings.mjs', 'handoff.mjs', ...entries]) {
+  for (const name of HOOK_FILES) {
+    if (existingOnly && !existsSync(join(share, name)) && !(name === 'settings.mjs' &&
+      ['guard.mjs', 'docs-check.mjs'].some(entry => existsSync(join(share, entry))))) continue
     const target = join(share, name)
     copyFileSync(join(REPO, 'mac', 'hooks', name), `${target}.new`)
     renameSync(`${target}.new`, target)
   }
 }
 
-/** 三处 hook 配置：agent 没装（目录不在）就跳过。`sync` 是同步脚本认这个 agent 用的名字，Alma 不写代码所以不同步；`docs` 挂四件套自审提醒。 */
 const hookFiles = () => [
-  { agent: 'Claude Code', file: join(homedir(), '.claude', 'settings.json'), kind: 'pre', sync: 'claude', docs: true },
-  { agent: 'Codex', file: join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'hooks.json'), kind: 'pre', sync: 'codex' },
-  { agent: 'Alma', file: join(homedir(), '.config', 'alma', 'hooks.json'), kind: 'alma' },
+  { agent: 'Claude Code', file: join(homedir(), '.claude', 'settings.json'), docs: true },
+  { agent: 'Codex', file: join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'hooks.json') },
+  { agent: 'Alma', file: join(homedir(), '.config', 'alma', 'hooks.json'), detach: true },
 ]
 /** PATH 里的 node（不解开软链：Homebrew 升级 Node 后软链还在，实际路径会变）。Alma 起 hook 时 PATH 只有系统目录，所以写绝对路径。 */
 function nodePath() {
@@ -221,53 +226,49 @@ async function pushChecks(action, script) {
   try { return action === 'install' ? await installPushChecks(io) : await removePushChecks(io) }
   catch (error) { return [`推送前检查没${action === 'install' ? '装' : '摘'}成：${error instanceof Error ? error.message : error}`] }
 }
-/** 执行点拦截、开发进度同步、四件套自审提醒：把 mac/hooks/ 下的 guard.mjs、sync.mjs（和它们共用的 handoff.mjs）、docs-check.mjs 复制到固定位置，在 hook 配置里挂上（或摘下）。改了这几个文件要重装。 */
-async function hooks() {
-  const local = workerMode(readExecutor()) === 'standalone'
-  const [action] = need(1, 'install 或 remove')
-  if (action !== 'install' && action !== 'remove') throw new UsageError('hooks 后面写 install 或 remove')
-  const { DOCS_CHECK_PATH, GUARD_NAME, GUARD_PATH, SYNC_PATH, withAlma, withDocsCheck, withPreToolUse, withSync, withoutAlma, withoutDocsCheck, withoutPreToolUse, withoutSync } = await import('../mac/hooks/hooks.mjs')
-  const guard = join(homedir(), GUARD_PATH)
-  const sync = join(homedir(), SYNC_PATH)
-  const docs = join(homedir(), DOCS_CHECK_PATH)
-  const command = `"${nodePath()}" "${guard}"`
+// 更新应用只清理已停用的注册项。先摘下旧条目，再删脚本，避免留下指向空文件的 Hook。
+async function configureHooks(action, share) {
+  const { DOCS_CHECK_PATH, GUARD_PATH, withDocsCheck, withPreToolUse, withoutAlma, withoutDocsCheck, withoutPreToolUse, withoutSync } = await import('../mac/hooks/hooks.mjs')
+  const guard = join(homedir(), GUARD_PATH), docs = join(homedir(), DOCS_CHECK_PATH)
+  const install = action === 'install', refresh = action === 'refresh'
   const done = []
-  // 先放好脚本再挂 hook，免得 hook 指向一个还不存在的文件。
-  if (action === 'install') {
-    mkdirSync(dirname(guard), { recursive: true })
-    const source = join(dirname(fileURLToPath(import.meta.url)), '..', 'mac', 'hooks')
-    refreshHooks(dirname(guard), false)
-    copyFileSync(join(source, 'docs-check.mjs'), docs)
-    // 推送前查私有词：公开仓库的 pre-push 跑它（装在哪见 pushChecks）。
-    copyFileSync(join(source, 'private-words.mjs'), join(dirname(guard), 'private-words.mjs'))
-    const { ensureIgnored } = await import('../mac/cli/worker.mjs')
-    done.push(...await ensureIgnored(local ? ['.worktrees/', '.bruma/'] : ['.worktrees/']))
-  }
-  for (const { agent, file, kind, sync: name, docs: checked } of hookFiles()) {
-    const detach = local && kind === 'alma' && action === 'install'
-    if (detach && !existsSync(file)) continue
+  if (install) mkdirSync(share, { recursive: true })
+  if (install || refresh) refreshHooks(share, refresh)
+  for (const { agent, file, docs: checked, detach } of hookFiles()) {
+    if (!existsSync(file) && (!install || detach)) continue
     if (!existsSync(dirname(file))) { done.push(`${agent}：没装，跳过`); continue }
-    let config = {}
-    if (existsSync(file)) {
-      const text = readFileSync(file, 'utf8')
-      try { config = text.trim() ? JSON.parse(text) : {} } catch { throw new Error(`${file} 不是合法的 JSON，没有改动它；先修好再装`) }
-      if (detach && !text.includes(GUARD_NAME)) continue
-      writeFileSync(`${file}.bruma-bak`, text)
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : undefined
+    if ((refresh || detach) && !text?.includes('bruma/')) continue
+    let config
+    try { config = text?.trim() ? JSON.parse(text) : {} } catch { throw new Error(`${file} 不是合法的 JSON，没有改动它；先修好再装`) }
+    let next = withoutSync(config)
+    if (detach) next = withoutAlma(next)
+    else if (!refresh) {
+      next = install ? withPreToolUse(next, `"${nodePath()}" "${guard}"`) : withoutPreToolUse(next)
+      if (checked) next = install ? withDocsCheck(next, `"${nodePath()}" "${docs}"`) : withoutDocsCheck(next)
     }
-    const guarded = action === 'install' && !detach ? (kind === 'pre' ? withPreToolUse(config, command) : withAlma(config, command))
-      : (kind === 'pre' ? withoutPreToolUse(config) : withoutAlma(config))
-    const synced = !name ? guarded : action === 'install' ? withSync(guarded, `"${nodePath()}" "${sync}" ${name}`, { rewake: !local && name === 'claude' }) : withoutSync(guarded)
-    const next = !checked ? synced : action === 'install' ? withDocsCheck(synced, `"${nodePath()}" "${docs}"`) : withoutDocsCheck(synced)
+    if (JSON.stringify(config) === JSON.stringify(next)) continue
+    if (text !== undefined) writeFileSync(`${file}.bruma-bak`, text)
     writeFileSync(file, JSON.stringify(next, null, 2) + '\n')
-    done.push(`${agent}：${action === 'install' && !detach ? '已挂上' : '已摘下'}${name ? local ? '拦截和本机交接' : '拦截和同步' : '拦截'}${checked ? '、四件套自审提醒' : ''}（${file}）`)
+    done.push(`${agent}：${install && !detach ? '已安装' : '已清理'}（${file}）`)
   }
-  done.push(...await pushChecks(action, join(dirname(guard), 'private-words.mjs')))
+  for (const name of OBSOLETE_HOOKS) rmSync(join(share, name), { force: true })
+  return done
+}
+
+async function hooks() {
+  const [requested] = need(1, 'install 或 remove')
+  const action = requested === 'uninstall' ? 'remove' : requested
+  if (action !== 'install' && action !== 'remove') throw new UsageError('hooks 后面写 install、remove 或 uninstall')
+  const share = dirname(SETTINGS)
+  const done = await configureHooks(action, share)
   if (action === 'install') {
-    const { localSettings } = await import('../mac/hooks/settings.mjs')
-    const mine = localSettings()
-    done.push(`拦截规则：${guard}`, local ? '仅本机交接，不上传开发进度' : `同步脚本：${sync}（只同步 ${mine.projects} 下 origin 在 ${mine.owners.length ? mine.owners.join('、') : 'GitHub'} 下的仓库${mine.exclude.length ? `，不含 ${mine.exclude.join('、')}` : ''}；改这些写 ${SETTINGS}）`,
-      'Codex 的 hook 要信任一次才生效：打开 codex，输入 /hooks，信任 bruma 那几条。')
-  } else { for (const path of [guard, sync, join(dirname(guard), 'handoff.mjs'), join(dirname(guard), 'settings.mjs'), join(dirname(guard), 'private-words.mjs'), docs]) rmSync(path, { force: true }) }
+    const { ensureIgnored } = await import('../mac/cli/worker.mjs')
+    done.push(...await ensureIgnored(['.worktrees/', '.bruma/']))
+    done.push('Codex 的 hook 要信任一次才生效：打开 codex，输入 /hooks，信任 bruma 那几条。')
+  }
+  done.push(...await pushChecks(action, join(share, 'private-words.mjs')))
+  if (action === 'remove') for (const name of HOOK_FILES) rmSync(join(share, name), { force: true })
   show({ ok: true, done }, done.join('\n'))
 }
 
@@ -343,7 +344,7 @@ async function localCommand(settings) {
 
 async function workerCommand() {
   const settings = readExecutor()
-  if (settings?.mode === 'hub' || workerMode(settings) === 'hub') throw new UsageError('旧中台模式已归档至 archive/hub-v1，请切换到本机独立模式（standalone）')
+  if (archived(settings)) throw new UsageError('旧中台模式已归档至 archive/hub-v1，请切换到本机独立模式（standalone）')
   if (settings?.mode !== 'standalone') throw new UsageError(`bruma ${command} 只用于本机独立模式，请先 bruma app install`)
   if (['project', 'worker', 'init'].includes(command)) return localCommand(settings)
   if (['approve', 'dispute', 'ship'].includes(command)) {

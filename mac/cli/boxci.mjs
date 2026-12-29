@@ -26,7 +26,7 @@ export function loadConfig(path, revision) {
   return validateConfig(boxciPart(raw, path), path)
 }
 
-/** project.yml 里归 boxci 管的那几项；别的项由中台和交付去查。 */
+/** project.yml 里归 boxci 管的那几项；其余配置由 Worker 校验。 */
 export function boxciPart(raw, where = PROJECT_FILE) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
   if (raw.ci !== undefined) {

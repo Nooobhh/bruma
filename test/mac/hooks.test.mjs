@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { withAlma, withDocsCheck, withoutAlma, withoutDocsCheck, withoutPreToolUse, withoutSync, withPreToolUse, withSync } from '../../mac/hooks/hooks.mjs'
+import { withDocsCheck, withoutDocsCheck, withoutPreToolUse, withPreToolUse } from '../../mac/hooks/hooks.mjs'
 
 const CLI = new URL('../../bin/bruma.mjs', import.meta.url).pathname
 const COMMAND = '"/opt/homebrew/bin/node" "/Users/x/.local/share/bruma/guard.mjs"'
@@ -25,43 +25,6 @@ test('Claude Code 和 Codex：挂在 PreToolUse 上；重装不重复；摘下�
   assert.deepEqual(withoutPreToolUse(shared).hooks.PreToolUse, [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'other.sh' }] }])
 })
 
-test('Alma：挂在 tool.willExecute 上，只匹配 Bash，超时按毫秒', () => {
-  const once = withAlma({}, COMMAND)
-  assert.deepEqual(once, { hooks: { 'tool.willExecute': [{ matcher: '^Bash$', hooks: [{ command: COMMAND, timeout: 5000 }] }] } })
-  assert.deepEqual(withAlma(once, COMMAND), once)
-  assert.deepEqual(withoutAlma(once), { hooks: {} })
-})
-
-test('开发进度同步：挂在四个会话事件上，和拦截互不干扰；重装不重复；摘下时别人的原样留着', () => {
-  const SYNC = '"/opt/homebrew/bin/node" "/Users/x/.local/share/bruma/sync.mjs" claude'
-  const mine = { hooks: [{ type: 'command', command: SYNC, timeout: 10 }] }
-  const other = { hooks: [{ type: 'command', command: 'notify.sh' }] }
-  const before = withPreToolUse({ hooks: { Stop: [other], SessionEnd: [], PostToolUse: [audit] } }, COMMAND)
-  const once = withSync(before, SYNC)
-  assert.deepEqual(once.hooks.SessionStart, [mine])
-  assert.deepEqual(once.hooks.UserPromptSubmit, [mine])
-  assert.deepEqual(once.hooks.Stop, [other, mine])
-  assert.deepEqual(once.hooks.SessionEnd, [mine])
-  assert.deepEqual(once.hooks.PreToolUse, before.hooks.PreToolUse)
-  assert.deepEqual(withSync(once, SYNC), once)
-  // 重装拦截不动同步，摘同步不动拦截。
-  assert.deepEqual(withPreToolUse(once, COMMAND), once)
-  const removed = withoutSync(once)
-  assert.deepEqual(removed.hooks, { Stop: [other], PostToolUse: [audit], PreToolUse: before.hooks.PreToolUse })
-  assert.deepEqual(withoutSync({ hooks: { Stop: [], PostToolUse: [audit] } }), { hooks: { Stop: [], PostToolUse: [audit] } }, '没挂过的不动')
-  assert.deepEqual(withoutPreToolUse(once).hooks.Stop, [other, mine])
-})
-
-test('等打回：只给 Claude Code 的 Stop 再挂一条，在后台跑、退出码 2 叫醒会话，超时比等的 2 小时多 5 分钟；重装不重复，摘同步时一起摘', () => {
-  const SYNC = '"/opt/homebrew/bin/node" "/Users/x/.local/share/bruma/sync.mjs" claude'
-  const once = withSync({}, SYNC, { rewake: true })
-  assert.deepEqual(once.hooks.Stop, [{ hooks: [{ type: 'command', command: SYNC, timeout: 10 }, { type: 'command', command: `${SYNC} --wait`, asyncRewake: true, timeout: 7500 }] }])
-  assert.deepEqual(once.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: SYNC, timeout: 10 }] }])
-  assert.deepEqual(withSync(once, SYNC, { rewake: true }), once)
-  assert.deepEqual(withoutSync(once), { hooks: {} })
-  assert.deepEqual(withSync({}, SYNC).hooks.Stop, [{ hooks: [{ type: 'command', command: SYNC, timeout: 10 }] }], 'Codex 没有 asyncRewake，不挂')
-})
-
 test('四件套自审提醒：挂在 Claude Code 的 PostToolUse 上，和别人的四件套 hook 并存；重装不重复；摘下时别人的原样留着', () => {
   const DOCS = '"/opt/homebrew/bin/node" "/Users/x/.local/share/bruma/docs-check.mjs"'
   const mine = { matcher: 'Write|Edit|MultiEdit', hooks: [{ type: 'command', command: DOCS, timeout: 10 }] }
@@ -73,7 +36,7 @@ test('四件套自审提醒：挂在 Claude Code 的 PostToolUse 上，和别人
   assert.deepEqual(withoutDocsCheck({ hooks: { Stop: [] } }), { hooks: { Stop: [] } }, '没挂过的不动')
 })
 
-test('命令行：三处一起装、一起卸；没装的 agent 跳过；配置坏了不动它', async () => {
+test('命令行：装卸本机 Hook，未安装的跳过，配置损坏时保留原件', () => {
   const home = mkdtempSync(join(tmpdir(), 'bruma-hooks-'))
   mkdirSync(join(home, '.claude'))
   writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [audit] } }))
@@ -98,57 +61,23 @@ test('命令行：三处一起装、一起卸；没装的 agent 跳过；配置�
   assert.equal(docs.status, 0, docs.stderr)
   assert.match(JSON.parse(docs.stdout).hookSpecificOutput.additionalContext, /docs-contract/)
   assert.match(claude.hooks.PreToolUse[0].hooks[0].command, /\.local\/share\/bruma\/guard\.mjs"$/)
-  assert.equal(read('.config/alma/hooks.json').hooks['tool.willExecute'][0].matcher, '^Bash$')
+  assert.ok(!existsSync(join(home, '.config/alma/hooks.json')))
   assert.ok(existsSync(join(home, '.claude/settings.json.bruma-bak')))
-  assert.ok(existsSync(join(home, '.local/share/bruma/sync.mjs')))
   assert.ok(existsSync(join(home, '.local/share/bruma/private-words.mjs')), '公开仓库的 pre-push 跑它')
   // worktree 建在仓库里的 .worktrees/：全局忽略它，原有的条目留着；重装不重复加。
   assert.match(installed.stdout, /git 全局忽略加了 \.worktrees\//)
-  assert.equal(readFileSync(join(home, '.config/git/ignore'), 'utf8'), '.DS_Store\n.worktrees/\n')
+  assert.equal(readFileSync(join(home, '.config/git/ignore'), 'utf8'), '.DS_Store\n.worktrees/\n.bruma/\n')
   assert.doesNotMatch(run('install').stdout, /全局忽略/)
-  assert.equal(readFileSync(join(home, '.config/git/ignore'), 'utf8'), '.DS_Store\n.worktrees/\n')
-  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']) assert.match(claude.hooks[event][0].hooks[0].command, /\.local\/share\/bruma\/sync\.mjs" claude$/)
-  assert.match(claude.hooks.Stop[0].hooks[1].command, /\.local\/share\/bruma\/sync\.mjs" claude --wait$/)
-  assert.equal(claude.hooks.Stop[0].hooks[1].asyncRewake, true)
-  // 装上的等打回真能跑：这个会话没推过分支，马上退出、一个字不写。
-  const waited = spawnSync('sh', ['-c', claude.hooks.Stop[0].hooks[1].command], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's-new' }), encoding: 'utf8', env: { ...process.env, HOME: home } })
-  assert.equal(waited.status, 0, waited.stderr)
-  assert.equal(waited.stdout + waited.stderr, '')
-  assert.equal(read('.config/alma/hooks.json').hooks.Stop, undefined, 'Alma 不写代码，不挂同步')
-
-  // 装上的规则文件真能用：拿一条全量测试喂给它。
-  const project = join(home, 'app')
-  mkdirSync(project)
-  spawnSync('git', ['-C', project, 'init', '-q'])
-  mkdirSync(join(project, '.bruma'))
-  writeFileSync(join(project, '.bruma/project.yml'), 'box: 4c8g\nstages:\n  test:\n    - npm test\n')
+  assert.equal(readFileSync(join(home, '.config/git/ignore'), 'utf8'), '.DS_Store\n.worktrees/\n.bruma/\n')
   const guard = spawnSync('sh', ['-c', claude.hooks.PreToolUse[0].hooks[0].command], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: project }), encoding: 'utf8', env: { ...process.env, HOME: home } })
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'bruma project confirm' }, cwd: home }), encoding: 'utf8', env: { ...process.env, HOME: home } })
   assert.equal(guard.status, 2)
-
-  // 装上的拦截规则顺带记推送：接入交付的仓库推自己的分支，记下是哪个会话推的（打回时交回给它）。
-  assert.ok(existsSync(join(home, '.local/share/bruma/handoff.mjs')))
-  const shipped = join(home, 'shipped')
-  mkdirSync(join(shipped, '.bruma'), { recursive: true })
-  spawnSync('git', ['-C', shipped, 'init', '-q', '-b', 'feat/x'])
-  spawnSync('git', ['-C', shipped, 'remote', 'add', 'origin', 'https://github.com/owner/shipped.git'])
-  writeFileSync(join(shipped, '.bruma', 'delivery.yml'), 'review: .bruma/review.md\n')
-  const pushed = spawnSync('sh', ['-c', claude.hooks.PreToolUse[0].hooks[0].command], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push -u origin feat/x' }, cwd: shipped, session_id: 's-9', transcript_path: '/t/s-9.jsonl' }),
-    encoding: 'utf8', env: { ...process.env, HOME: home } })
-  assert.equal(pushed.status, 0, pushed.stderr)
-  assert.equal(pushed.stdout, '')
-  const { pusher } = await import('../../mac/hooks/handoff.mjs')
-  assert.deepEqual({ ...pusher('owner/shipped', 'feat/x', join(home, '.local/share/bruma/handoff')), at: '-' },
-    { repo: 'owner/shipped', branch: 'feat/x', agent: 'claude', session: 's-9', transcript: '/t/s-9.jsonl', cwd: shipped, host: 'mac', at: '-' })
 
   assert.equal(run('install').status, 0)
   assert.equal(read('.claude/settings.json').hooks.PreToolUse.length, 1, '重装不重复')
-  assert.equal(read('.claude/settings.json').hooks.Stop.length, 1, '重装不重复')
 
   assert.equal(run('remove').status, 0)
   assert.deepEqual(read('.claude/settings.json'), { hooks: { PostToolUse: [audit] } })
-  assert.deepEqual(read('.config/alma/hooks.json'), { hooks: {} })
   assert.ok(!existsSync(join(home, '.local/share/bruma/guard.mjs')))
   assert.ok(!existsSync(join(home, '.local/share/bruma/sync.mjs')))
   assert.ok(!existsSync(join(home, '.local/share/bruma/handoff.mjs')))

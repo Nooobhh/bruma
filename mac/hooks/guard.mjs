@@ -659,13 +659,18 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
   if (found.kind === 'build') {
     if (!project || project.excluded) return null
     if (project.stages) {
-      // 项目声明了轻阶段在本机跑（project.yml 的 local）：全量测试这类不拦；Go、Rust 整仓、镜像构建照旧上机器。
+      // Go、Rust 整仓和镜像构建独立于项目设置，不能仅靠 local 豁免。
+      const box = project.box
+      if (!box || box === 'worker' || box === 'local') {
+        if (!found.always) return null
+        return `bruma 拦下了：\`${found.what}\` 需要在 InstaBox 上跑。项目默认本机，请运行 \`boxci run <阶段> --box <机器名>\`。`
+      }
       if (!found.always && (project.local?.includes(found.stage) || !found.stage && project.local?.length)) return null
       return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑：在 ${project.root} 运行 \`boxci run <阶段>\``
         + `（这个项目的阶段：${project.stages.join('、') || '见 .bruma/project.yml 的 stages'}）。只测改动的那个包或文件可以在本机跑。`
     }
     if (!found.always) return null
-    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能在 .bruma/project.yml 写好 ci.stages，再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
+    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能在 .bruma/project.yml 写好 ci.stages 和 ci.box，再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
   }
   if (found.kind === 'commit') {
     if (!project?.workspace || project.excluded) return null
@@ -832,6 +837,12 @@ function yamlList(text, key) {
   return names
 }
 
+// 无独立 Worker 登记信息时，从当前层的简单 YAML 或行内映射读机器名。
+function boxOf(section) {
+  const key = section.startsWith('{') ? /[{,]\s*box:\s*['"]?([\w.-]+)/ : /^box:[ \t]*['"]?([\w.-]+)/m
+  return key.exec(section)?.[1]
+}
+
 /** project.yml 里声明在本机跑的轻阶段，支持顶层和 ci 下的 local。 */
 export function localOf(text) {
   const flow = /(?:^|[, {])local:\s*\[([^\]]*)\]/.exec(text)
@@ -941,6 +952,7 @@ export function lookAt(dir, projects) {
     main: () => mainOf(root),
     standalone: !!projects,
     get stages() { const stages = row()?.stages; return stages?.length ? stages : boxci },
+    get box() { return row()?.stages?.length ? row().box : boxOf(ci ?? source) },
     /** 声明在本机跑的轻阶段。 */
     get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(ci ?? source).filter(stage => boxci.includes(stage)) : [] },
     base: () => base ??= (git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']) ?? '').replace(/^origin\//, ''),

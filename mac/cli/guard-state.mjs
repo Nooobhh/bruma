@@ -8,8 +8,8 @@ if (workerMode(settings) !== 'standalone') process.exit(1)
 const { projects } = await discoverLocal(settings, { stages: true })
 const { enabled } = cicd(settingsFile(homedir()))
 console.log(JSON.stringify(projects.filter(p => p.registered).map(project => {
-  const { path, repo, ci, cd, deliveryEligible, stages, local, configState, intendedIntegration } = project
+  const { path, repo, ci, cd, deliveryEligible, stages, local, box, configState, intendedIntegration } = project
   const hint = enabled && deliveryEligible ? configHint(project) : undefined
   return { path, repo: repo ?? null, registered: true, ci: enabled && ci, cd: enabled && cd,
-    delivery: enabled && deliveryEligible && (ci || cd), configState, intendedIntegration, hint, stages, local }
+    delivery: enabled && deliveryEligible && (ci || cd), configState, intendedIntegration, hint, stages, local, box }
 })))

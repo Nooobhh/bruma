@@ -189,9 +189,10 @@ export function parseResult(text) {
   })
 }
 
-/** 这一轮要跑的阶段是不是都声明了在本机跑；有一个没声明就整轮上机器（声明了本机的阶段在机器上跑也没问题）。 */
+/** 未指定远端机器时默认在本机跑；指定远端机器后，只有全是本机阶段的一轮才留在本机。 */
 export function runsLocally(config, stageNames) {
-  return stageNames.length > 0 && stageNames.every(stage => (config.local ?? []).includes(stage))
+  return stageNames.length > 0 && (!config.box || config.box === 'worker' || config.box === 'local'
+    || stageNames.every(stage => config.local?.includes(stage)))
 }
 
 /** 把计划的步骤和实际结果对上：没跑到的步骤标成 skipped。全部跑完且退出码为 0 才算通过。 */

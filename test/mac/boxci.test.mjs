@@ -119,15 +119,49 @@ test('汇总：没跑到的步骤标成 skipped，全部成功才算通过', () 
 
 // ---- 轻阶段在本机跑 ----
 
-test('local：只能写 stages 里有的阶段；这一轮的阶段都在 local 里才在本机跑', async () => {
+test('box 默认本机；指定远端后，只有全为 local 的阶段才在本机跑', async () => {
   const { runsLocally } = await import('../../mac/cli/boxci.mjs')
-  const config = validateConfig({ stages: { test: ['npm test'], build: ['make'] }, local: ['test'] })
+  const config = validateConfig({ box: '4c8g', stages: { test: ['npm test'], build: ['make'] }, local: ['test'] })
   assert.deepEqual(config.local, ['test'])
   assert.equal(runsLocally(config, ['test']), true)
   assert.equal(runsLocally(config, ['test', 'build']), false, '有一个没声明就整轮上机器')
   assert.equal(runsLocally(config, []), false)
-  assert.equal(runsLocally(validateConfig({ stages: { test: ['npm test'] } }), ['test']), false, '没写 local 照旧上机器')
+  assert.equal(runsLocally(config, ['build']), false)
+  for (const box of [undefined, 'worker', 'local']) {
+    assert.equal(runsLocally(validateConfig({ box, stages: config.stages }), ['test', 'build']), true)
+  }
+  assert.throws(() => validateConfig({ box: 'bad name', stages: config.stages }), /box/)
   assert.throws(() => validateConfig({ stages: { test: ['npm test'] }, local: ['lint'] }), /local 里的 lint 不是 stages 里的阶段/)
+})
+
+test('命令行 --box 覆盖项目机器和 local；BOXCI_BOX 不改变执行位置', t => {
+  const root = mkdtempSync(join(tmpdir(), 'boxci-target-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const opts = { cwd: root, encoding: 'utf8', env: { PATH: `${root}:/usr/bin:/bin`, HOME: root, BOXCI_BOX: 'unused' } }
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], opts)
+    assert.equal(result.status, 0, result.stderr)
+  }
+  git('init', '-q'); git('commit', '--allow-empty', '-qm', 'init')
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, 'instabox'), '#!/bin/sh\necho "fake $*" >&2\nexit 1\n', { mode: 0o755 })
+  const config = options => writeFileSync(join(root, '.bruma/project.yml'), JSON.stringify({ name: 'demo', ci: {
+    stages: { test: 'test ! -e instabox', build: 'test ! -e instabox' }, ...options } }))
+  const run = (...args) => spawnSync(process.execPath, [new URL('../../bin/boxci.mjs', import.meta.url).pathname, 'run', ...args], opts)
+  const local = (...args) => {
+    const result = run(...args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /在本机：全部通过/)
+  }
+  const remote = (name, ...args) => {
+    const result = run(...args)
+    assert.equal(result.status, 75, result.stderr)
+    assert.ok(result.stderr.includes(`fake get ${name} --json`), result.stderr)
+  }
+  config({}); local('test', 'build'); remote('4c8g', 'test', '--box', '4c8g')
+  config({ box: '4c8g' }); remote('4c8g', 'test'); local('test', '--box', 'worker'); local('test', '--box', 'local')
+  config({ box: 'other', local: ['test'] }); local('test'); remote('4c8g', 'test', '--box', '4c8g')
+  remote('other', 'build'); remote('other', 'test', 'build')
 })
 
 test('真跑一遍：声明了 local 的阶段在本机临时目录里跑已提交的代码，不碰 instabox；产物和结果照旧记下', async () => {
@@ -141,7 +175,7 @@ test('真跑一遍：声明了 local 的阶段在本机临时目录里跑已提�
   const git = (...args) => { const out = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, encoding: 'utf8' }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim() }
   mkdirSync(join(root, '.bruma'))
   writeFileSync(join(root, '.bruma', 'project.yml'), [
-    'description: 试本机跑', 'name: demo', 'env: { GREETING: hi }', 'local: [test, broken]', 'stages:',
+    'description: 试本机跑', 'name: demo', 'env: { GREETING: hi }', 'box: 4c8g', 'local: [test, broken]', 'stages:',
     '  test:', '    - test "$(cat marker.txt)" = committed', '    - mkdir -p "$OUT/reports" && echo "$GREETING $COMMIT" > "$OUT/reports/eval.xml"', '    - echo "$GREETING $COMMIT" > "$OUT/said.txt"',
     '  broken: [echo before, exit 3, echo never]', '  heavy: [echo heavy]', ''].join('\n'))
   writeFileSync(join(root, 'marker.txt'), 'committed\n')

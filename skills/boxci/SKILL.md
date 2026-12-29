@@ -1,7 +1,7 @@
 ---
 name: boxci
 description: >-
-  把项目的全量测试和编译放到 InstaBox 的专用机器上跑。要跑整个测试套件、编译发版用的二进制、
+  要跑整个测试套件、编译发版用的二进制、
   判断一次测试或编译该在本机还是 InstaBox 上跑、或给一个项目接入这套流程时使用。触发词：boxci、全量测试、跑测试、编译、构建、打包、放到 instabox 上跑、接入 boxci。
   不要用于：只测刚改的一两个包（本机直接跑更快）；macOS 应用打包（只能在 Mac 上）；部署上线（boxci 不负责）；
   工作侧项目（代码不上 InstaBox）。
@@ -9,7 +9,7 @@ description: >-
 
 # boxci
 
-`boxci` 是一条命令：把当前项目**已提交**的代码送到 InstaBox 的机器上，按 `.bruma/project.yml` 的 `ci.stages` 执行；兼容配置中的顶层 `stages`。worktree 未带本机配置时可用 `boxci run --config <主仓>/.bruma/project.yml <阶段>`。是否启用 Bruma 自动交付与 boxci 配置彼此独立，`project.yml` 可以只登记项目和测试阶段。
+`boxci` 是一条命令：在本机临时目录或指定的 InstaBox 机器上运行当前项目**已提交**的代码，按 `.bruma/project.yml` 的 `ci.stages` 执行；兼容配置中的顶层 `stages`。worktree 未带本机配置时可用 `boxci run --config <主仓>/.bruma/project.yml <阶段>`。是否启用 Bruma 自动交付与 boxci 配置彼此独立，`project.yml` 可以只登记项目和测试阶段。
 
 ## 跑之前先评估：本机还是 InstaBox
 
@@ -18,7 +18,7 @@ description: >-
 1. **工作侧项目**（设置里 `exclude` 排除的目录，比如公司的代码）：只在本机跑，代码不上 InstaBox。只有用户明确特批的项目可用 boxci，只传开源代码和补丁；有配置不代表获批。
 2. **`.bruma/project.yml` 写了 `ci.stages` 或兼容的顶层 `stages`**：用 boxci。
 3. **macOS 应用打包**：只能在本机。
-4. **符合下面任意一条，第一次就放 InstaBox**（没有配置就先在 `.bruma/project.yml` 配置 `ci.stages`，本机配置不提交）：
+4. **符合下面任意一条，第一次就放 InstaBox**（没有配置就先在 `.bruma/project.yml` 配置 `ci.stages` 和 `ci.box`，本机配置不提交）：
    - 项目的 CLAUDE.md 或 README 写了限内存的前缀，或提到本机内存不够。
    - 要出给服务器用的产物，比如 linux 二进制、要上线的前端包。
    - 预计耗时超过 3 分钟，或预计内存峰值超过 2 GB。本机只有 8 GB。
@@ -36,7 +36,7 @@ description: >-
 
 如果判断为本机跑，结果跑了 3 分钟还没完或内存明显吃紧：停掉，改放 InstaBox，并把配置建上，下次就不用再判断。
 
-这台 Mac 上的 Claude Code、Codex、Alma 挂着 bruma 的执行点拦截：接了 boxci 的项目里在本机跑全量测试或构建、任何项目里 Go/Rust 整仓编译和镜像构建，会被拦下并提示改用 `boxci run`。照提示做，不要换个写法绕过去。
+这台 Mac 上的 Claude Code、Codex、Alma 挂着 bruma 的执行点拦截：指定远端机器的项目里直接跑未列入 `local` 的全量测试或构建、任何项目里 Go/Rust 整仓编译和镜像构建，会被拦下并提示改用 `boxci run`。照提示做，不要换个写法绕过去。
 
 ## 用法
 
@@ -48,7 +48,9 @@ boxci run test build    # 依次跑两个阶段，一步失败就停
 boxci status            # 这个项目最近一次的结果
 ```
 
-- **轻的阶段在本机跑。** 项目在 `.bruma/project.yml` 的 `ci` 下写了 `local: [test]`（顶层 `stages` 则配顶层 `local`），`boxci run test` 就在本机的临时目录里跑已提交的代码，不唤醒机器；一轮里有一个阶段没写进 `local` 就整轮上机器。只把几秒到一两分钟、不吃内存的阶段写进去（按上面的评估，本来就该在本机跑的）；Go、Rust 整仓编译和镜像构建不要写。
+- **默认在本机临时目录跑。** 省略 `ci.box` 或写 `worker`、`local` 都在当前 Worker 本机跑全部阶段。临时目录不是沙箱，只跑可信代码。
+- **远端要指定机器。** 写 `ci.box: 4c8g`（换成实际机器名），可再配 `ci.local: [test]` 让轻阶段留在本机。`test` 单跑在本机，`build` 或 `test build` 整轮上机器。兼容顶层 `stages` 时，`box` 和 `local` 也写在顶层。
+- **命令行优先。** `--box <机器名>` 强制整轮远端，忽略 `local`；`--box worker`、`--box local` 强制本机。`BOXCI_BOX` 不再决定机器。Go、Rust 整仓编译和镜像构建应显式指定远端。
 - **先提交再跑。** 送上去的是 `HEAD`，没提交的改动不会带上去；工作区不干净时它会提醒一句。
 - **耗时长。** 首次或依赖有变时可能十分钟以上，用后台方式运行，不要设很短的超时。
 - **一次只跑一轮。** 同一台机器上已有一轮在跑时，新的一轮会排队等。
@@ -74,6 +76,7 @@ boxci 只读取 `.bruma/project.yml`；只用 boxci、不启用自动交付时�
 description: 示例项目
 integration: none
 ci:
+  box: 4c8g               # 换成实际机器名；省略时默认在本机执行
   env:                    # 可选：给每一步用的变量
     PNPM: npx -y pnpm@10.34.3
   stages:
@@ -88,7 +91,7 @@ ci:
 - boxci 提供这些变量：`$SRC` 源码目录、`$OUT` 产物目录、`$COMMIT` 短提交号、`$VERSION`（`git describe --tags --always`）、`$CI=1`。
 - 要拿回本机的文件写到 `$OUT` 的顶层；子目录不会被拉回，需要的话先打成一个包。
 - **工具版本要钉死。** 机器上自带的工具版本可能和本机不同，用到的就在命令里写明版本，像上面的 pnpm。
-- 可选的 `name`（顶层项目名，默认是仓库目录名）、`ci.box`（机器名，默认 `4c8g`）。
+- 可选的 `name`（顶层项目名，默认是仓库目录名）。
 
 接入后把项目 CLAUDE.md 里的全量测试、编译命令改成指向 `boxci run <阶段>`。
 

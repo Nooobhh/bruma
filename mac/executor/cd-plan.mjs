@@ -5,7 +5,6 @@ import { ciGit, withSnapshot } from './ci-snapshot.mjs'
 import { CONFIRM_STATUS, MERGE_STATUS } from './evidence.ts'
 import { LANE_STATUS, laneFromStatus, parseNumstat } from './lanes.ts'
 import { decisions, fingerprint, recorded } from './local-decision.mjs'
-import { parseSettings } from '../hooks/settings.mjs'
 import { resumePull } from './task-github.mjs'
 
 export { deliveryLane }
@@ -137,7 +136,6 @@ async function authorize(ctx, paths) {
 }
 
 export function workerShip(settings, overrides = {}) {
-  const paths = parseSettings(settings).confirmPaths
   return ciShip(settings, overrides, {
     ...decisions(overrides.now ?? Date.now, overrides.decisionsPath),
     reconcileCD(task, project, evidence, fresh) {
@@ -150,6 +148,7 @@ export function workerShip(settings, overrides = {}) {
       return otherFailures(statuses)
     },
     steps(ctx, step) {
+      const paths = ctx.project.config.lanes.confirm
       return ctx.task.kind === 'pr' ? { merge: step(input => merge(input, paths)) }
         : publicationSteps(ctx, step, input => authorize(input, paths))
     },

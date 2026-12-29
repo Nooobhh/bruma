@@ -96,6 +96,7 @@ function configSummary(summary) {
     checks && `检查 ${checks}`,
     summary.evaluateStage && `评估 ${summary.evaluateStage}：${summary.evaluateCommand} · 目录 ${summary.evaluateDir} · JUnit ${summary.evaluateJunit}`,
     `核心路径：${summary.criticalPaths.join('、') || '未指定'}`,
+    summary.confirmPaths?.length && `高风险路径：${summary.confirmPaths.join('、')}`,
     `合并：${summary.merge || '关闭'} · 发布：${summary.publish || '关闭'}`,
   ].filter(Boolean).join('\n')
 }

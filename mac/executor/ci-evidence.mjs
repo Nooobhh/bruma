@@ -13,8 +13,9 @@ const dispute = '<!-- bruma:dispute -->'
 const stop = (state, reason) => ({ state, reason })
 
 export function deliveryLane(rules, changes, confirmPaths = [], labels = []) {
-  const risk = confirmPaths.filter(pattern => changes.some(c => matches(pattern, c.path)))
-  const base = laneOf({ ...rules, critical: [...rules.critical, ...risk] }, changes)
+  const confirm = [...new Set([...rules.confirm, ...confirmPaths])]
+  const risk = confirm.filter(pattern => changes.some(c => matches(pattern, c.path)))
+  const base = laneOf({ ...rules, confirm }, changes)
   const forced = labels?.some(label => (typeof label === 'string' ? label : label?.name) === FULL_LABEL)
   const lane = forced && base.lane !== 'full'
     ? { ...base, lane: 'full', reason: `贴了${FULL_LABEL}标签（按规则是${LANE_NAME[base.lane]}：${base.reason}）` }

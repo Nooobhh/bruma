@@ -1010,7 +1010,9 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
   mkdirSync(join(work, '.bruma')); save(join(work, '.bruma/project.yml'), { description: 'fake', cd: { merge: 'merge' } })
   guard(work, command, 0)
   const ci = { stages: { test: ['never'], eval: ['never'] }, check: ['test'], evaluate: { stage: 'eval', dir: '.bruma/tests', junit: 'eval.xml' } }, cd = { merge: 'merge' }
-  save(file, { description: 'demo', ci }); guard(work, 'gh pr create', 0); guard(work, 'gh pr merge 1', 2); guard(work, command, 2); guard(work, 'npm test', 2)
+  save(file, { description: 'demo', ci }); guard(work, 'gh pr create', 0); guard(work, 'gh pr merge 1', 2); guard(work, command, 2); guard(work, 'npm test', 0)
+  ci.box = '4c8g'
+  save(file, { description: 'demo', integration: 'none', ci }); guard(work, 'npm test', 2)
   save(file, { description: 'demo', ci, cd }); rmSync(join(work, '.bruma/project.yml'))
   for (const cwd of [dir, work]) {
     guard(cwd, command, 2); guard(cwd, 'gh pr create --draft', 0); guard(cwd, 'gh pr merge 1', 2)
@@ -1241,7 +1243,7 @@ test('即时 bruma ship：无需等待定时扫描先建单，支持大小写仓
 test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估争议与高风险本机落盘裁决跨重启 → Worker 合并', { timeout: 35000 }, async t => {
   const { repo, git, ok, fail, home, share, cli, entry, health, settings, start, run, quiet } = projects(t)
   const dir = repo('demo'), origin = join(home, 'origin.git')
-  save(settings, { ...read(settings), scanMs: 90000, confirmPaths: ['value.mjs'], evaluate: [{ env: 'MODEL_TOKEN', model: 'fake' }] })
+  save(settings, { ...read(settings), scanMs: 90000, evaluate: [{ env: 'MODEL_TOKEN', model: 'fake' }] })
   mkdirSync(join(home, '.config/bruma'), { recursive: true })
   writeFileSync(join(home, '.config/bruma/jev.env'), 'JEV_BASE_URL=https://model.invalid\nMODEL_TOKEN=dummy\n')
   const bin = join(home, '.local/bin'); mkdirSync(bin, { recursive: true })
@@ -1260,7 +1262,7 @@ test('端到端闭环：Hook 放开开 PR 拦合并 → 即时 ship → 评估�
   ok('project', 'register', dir, '--description', 'demo')
   save(join(dir, '.bruma/project.yml'), {
     description: 'demo',
-    lanes: { critical: ['value.mjs'] },
+    lanes: { confirm: ['value.mjs'] },
     ci: {
       local: ['test', 'eval'],
       stages: {
@@ -1421,7 +1423,7 @@ test('骨架可开发不可交付；补全、确认、改动、换仓库与注�
   for (const cmd of ['git commit -m "feat: add test"', 'git push origin topic', 'gh pr create']) guard(cmd)
   for (const cmd of ['gh pr merge 1', 'git push origin HEAD:main']) guard(cmd, /只修改.*JUnit/)
   guard('bruma project confirm', /用户/); guard(`node ${cli} project confirm`, /用户/)
-  const config = { description: 'demo', integration: 'full', lanes: { critical: ['src/**'] },
+  const config = { description: 'demo', integration: 'full', lanes: { critical: ['src/**'], confirm: ['db/**'] },
     ci: { env: { SAMPLE: 'never-show' }, stages: { test: ['npm test'], eval: ['npm run evaluate'] }, check: ['test'] },
     cd: { merge: 'merge', publish: './publish.sh' } }
   save(file, config); fail(/ci.evaluate/, 'project', 'confirm', dir)
@@ -1431,8 +1433,9 @@ test('骨架可开发不可交付；补全、确认、改动、换仓库与注�
   assert.equal(pending.configState, 'pending-confirm'); assert.equal(pending.cdRunnable, false)
   assert.equal(pending.pendingSummary.evaluateJunit, '$OUT/eval.xml')
   assert.deepEqual(pending.pendingSummary.criticalPaths, ['src/**'])
+  assert.deepEqual(pending.pendingSummary.confirmPaths, ['db/**'])
   assert.doesNotMatch(JSON.stringify(pending), /never-show/)
-  assert.match(run([cli, 'project', 'list']).stdout, /配置待人工确认.*npm test.*eval.xml.*publish.sh/)
+  assert.match(run([cli, 'project', 'list']).stdout, /配置待人工确认.*npm test.*eval.xml.*高风险路径 db\/\*\*.*publish.sh/)
   await assert.rejects(admit(), /人工确认/); fail(/人工确认/, 'ship', 'example/demo#1')
   guard('gh pr merge 1', /确认启用/); guard('git push origin HEAD:main', /确认启用/); guard('gh pr create')
   ok('worker', 'cicd', 'off'); guard('gh pr merge 1'); guard('bruma project confirm', /用户/); ok('worker', 'cicd', 'on')

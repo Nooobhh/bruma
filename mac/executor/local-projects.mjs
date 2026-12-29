@@ -100,7 +100,7 @@ export function localConfig(text, where = PROJECT_FILE) {
   const cdEnabled = integration === 'full' || integration === 'cd'
   if (ciEnabled && !checks) throw new Error('接入 CI 需要有效的检查配置')
   if (cdEnabled && !delivery) throw new Error('接入 CD 需要有效的交付配置')
-  return { ...project, ci: ciEnabled ? checks : undefined, cd: cdEnabled ? delivery : undefined,
+  return { ...project, box: checks?.box, ci: ciEnabled ? checks : undefined, cd: cdEnabled ? delivery : undefined,
     configuredEvaluate: !!checks?.evaluate, configuredCI: !!checks, configuredCD: !!delivery, configuredCheck: checks?.check ?? [], integration }
 }
 
@@ -230,7 +230,7 @@ function summary({ integration, ci, cd, lanes }) {
   const commands = stage => ci.stages[stage].map(commandLabel).join(' → ')
   return { integration, checkStages, checkCommands: checkStages.map(commands), evaluateStage: evaluation?.stage ?? '',
     evaluateCommand: evaluation ? commands(evaluation.stage) : '', evaluateDir: evaluation?.dir ?? '', evaluateJunit: evaluation?.junit ?? '',
-    criticalPaths: lanes.critical, merge: cd?.merge ?? '', publish: commandLabel(cd?.publish) }
+    criticalPaths: lanes.critical, confirmPaths: lanes.confirm, merge: cd?.merge ?? '', publish: commandLabel(cd?.publish) }
 }
 
 // 队列里不保存配置，每次准入重查归属、冲突、登记和配置。不要把命令和 env 写入心跳。
@@ -271,7 +271,7 @@ export async function discoverLocal(settings, { stages = false, settingsPath, se
     try {
       const state = await checked(item)
       const project = projectInfo(item, state, settingsPath)
-      if (stages && project.registered) Object.assign(project, { stages: state.config.stages, local: state.config.local })
+      if (stages && project.registered) Object.assign(project, { stages: state.config.stages, local: state.config.local, box: state.config.box })
       projects.push(project)
     } catch (error) { problems.push({ ...item, registered: false, error: error.message }) }
   }

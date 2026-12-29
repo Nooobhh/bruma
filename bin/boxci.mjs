@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// boxci：把当前项目已提交的代码送到 InstaBox 的机器上（声明了 local 的轻阶段就在本机的临时目录里），按配置跑指定阶段，把结果和产物拿回来。
+// boxci：在本机临时目录或指定的 InstaBox 机器上运行已提交的代码，按配置跑指定阶段，把结果和产物拿回来。
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -9,17 +9,17 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { UsageError, configFile, evaluationCommand, loadConfig, parseResult, planSteps, renderRoom, renderScript, runsLocally, summarize } from '../mac/cli/boxci.mjs'
 
 const HOME = process.env.BOXCI_HOME ?? join(homedir(), '.cache', 'boxci')
-const DEFAULT_BOX = process.env.BOXCI_BOX ?? '4c8g'
 const REMOTE_ROOT = '/data/home/ci'
 /** 结果里记“在本机跑的”用的名字。 */
 const LOCAL = 'local'
 const USAGE = `用法:
-  boxci run <阶段>... [--config <文件>] [--box <机器|worker>] [--verbose]
+  boxci run <阶段>... [--config <文件>] [--box <机器|worker|local>] [--verbose]
   boxci status [--config <文件>]
 
 在项目目录里运行。跑的是已提交的 HEAD，没提交的改动不会带上去。
 阶段和命令写在 .bruma/project.yml 的 ci.stages（也兼容顶层 stages）。--config 可指定主仓的 .bruma/project.yml。结果和产物放在 ~/.cache/boxci/<项目>/<提交>/。
-写进 local 的阶段（轻的）在本机的临时目录里跑，不上机器；一轮里有一个阶段没写进 local 就整轮上机器。
+默认在本机临时目录跑。ci.box 指定机器后，只有整轮阶段都在 local 中才留在本机。
+--box 覆盖配置（含 local）。worker 和 local 都代表本机。
 退出码: 0 全部通过，1 有步骤失败，2 用法或配置有误，75 机器暂时不可用。`
 
 class BoxError extends Error {}
@@ -276,9 +276,10 @@ async function run(options) {
   const commit = git(root, ['rev-parse', '--short', snapshot])
   const version = git(root, ['describe', '--tags', '--always'])
   if (git(root, ['status', '--porcelain'])) console.log(`注意：工作区有没提交的改动，这一轮跑的是已提交的 ${commit}`)
-  // 点名了机器（--box）就上机器。
-  if (options.box === 'worker' || (!options.box && runsLocally(config, options.stages))) return runLocal({ root, config, name, steps, commit, version, options })
-  const box = options.box ?? config.box ?? DEFAULT_BOX
+  // 显式指定机器时，不沿用项目的 local 豁免。
+  const target = options.box ? { box: options.box } : config
+  if (runsLocally(target, options.stages)) return runLocal({ root, config, name, steps, commit, version, options })
+  const box = target.box
   const dir = `${REMOTE_ROOT}/${name}`
   const unlock = await lock(box)
   let restore = () => {}

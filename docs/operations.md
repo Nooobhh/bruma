@@ -55,7 +55,7 @@ bruma pending                                          # 查看等待本机裁�
 - 已有 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
 - Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。
 - boxci 只读取 `.bruma/project.yml`。只想运行测试或构建时，设 `integration: none`，把阶段写入 `ci.stages`。
-- `ci` 写 boxci 的 `stages`、`local` 等，`cd` 写交付配置。旧的顶层阶段和 `delivery` 仍可读，同一能力不要新旧混写。`ci.check`、`ci.evaluate.stage` 必须引用已定义的阶段，也兼容原来的 `cd` 或 `delivery` 位置，不要重复声明。总开关在 `executor.json` 旁的 `worker.json`，关闭不影响本机项目管理和心跳。
+- `ci` 写 boxci 的 `stages`、`box`、`local` 等，`cd` 写交付配置。旧的顶层阶段和 `delivery` 仍可读，同一能力不要新旧混写。`ci.check`、`ci.evaluate.stage` 必须引用已定义的阶段，也兼容原来的 `cd` 或 `delivery` 位置，不要重复声明。总开关在 `executor.json` 旁的 `worker.json`，关闭不影响本机项目管理和心跳。
 
 **独立任务发现。** 只有总开关开启且已登记的项目配置了 CI 或 CD，常驻进程才通过 `gh` 只读查询 GitHub。启动、重新开启和恢复登记都会触发补扫。核实仓库和默认分支后校正本机 `origin/HEAD`，不 fetch、不切换分支；核实失败会报错，不猜 `main`。分页查目标分支的同仓 PR 和提交状态，跳过 fork、工单和没有“打回待修”标签的草稿。
 
@@ -72,7 +72,6 @@ ci:
   stages:
     test: 'node --test test/*.test.mjs'
     eval: 'node --test --test-reporter=junit .bruma/tests/*.test.mjs > "$OUT/eval.xml"'
-  local: [test, eval]
   check: test
   evaluate:
     stage: eval
@@ -82,7 +81,8 @@ ci:
 ```
 
 - `check` 未指定时只认 `test`，没有就暂停。`examples` 可省，写了就要在默认分支上存在。在 Bruma.app 的「设置 → 评估模型」里填写 API 地址、模型名和 API Key，重启应用后生效。密钥保存在 macOS 钥匙串里，不放进项目。独立 Worker 只用一个模型生成行为测试，失败不切换模型，也没有批评环节。模型只收到 PR 目标、代码差异、仓库路径、项目描述和选定参考材料，不给工具。缺少模型或评估配置不算评估通过。
-- 执行方 fetch 最新默认分支和 PR，在分离检出里合成待测提交。BoxCI 的 `--config` 指向主仓库，输入是临时 HEAD 的归档。只有可信、轻量的阶段才写进 `local`：它会在本机执行项目和模型生成的测试，临时目录不是沙箱。其他阶段用远端 BoxCI；命令和环境变量中不要放密钥。评估报告放在 `$OUT` 顶层，Mac 需要 `/usr/bin/xmllint`。
+- 执行方 fetch 最新默认分支和 PR，在分离检出里合成待测提交。BoxCI 的 `--config` 指向主仓库，输入是临时 HEAD 的归档。默认在当前 Worker 的临时目录执行所有阶段（省略 `ci.box`，或写 `worker`、`local`）。临时目录不是沙箱，项目代码和模型生成的测试都会在本机运行。命令和环境变量中不要放密钥。评估报告放在 `$OUT` 顶层，Mac 需要 `/usr/bin/xmllint`。
+- 需要远端执行时写 `ci.box: 4c8g`（换成实际 InstaBox 机器名）。可用 `ci.local: [test]` 让轻阶段留在本机；一轮只要有一个阶段不在列表里，整轮上机器。`--box <机器名>` 强制远端，`--box worker` 或 `--box local` 强制本机，均覆盖项目设置；`BOXCI_BOX` 不再选择机器。
 - `bruma/check` 记普通检查，`bruma/eval/…` 记逐例结果，`bruma/review` 记结论；状态在 PR 头提交上，绑定默认分支提交和配置版本。PR 评论列出对照结果和失败复现方法。原件放在 `refs/bruma/eval/<编号>`，不推作者分支、不改草稿或标签。需要 GitHub 状态、评论和创建该引用的权限。
 - 基线或配置变化重新测。`repair` 等作者推新 head；同一基线和配置下只复跑上次失败的评估文件，普通检查仍重跑。复测仍失败或有逐项争议时停在 `manual`，不自动裁决。缺原件或无法核实本轮报告时不放行，机器暂不可用时 `retry` 等下一轮。
 
@@ -91,7 +91,7 @@ ci:
 
 **开启前先确认权限和命令。** 在主仓库的 `.bruma/project.yml` 写 `cd: { merge: squash }` 就允许自动合并符合条件的正式 PR（也可选 `merge` 或 `rebase`）。旧 `delivery` 配置同样生效。只开 CD 不跑 Bruma CI；同时开 CI 时，必须有当前 base、head、配置和评估原件对应的检查、逐例结果与结论。只开 CI 不会合并或发布。
 
-- `executor.json` 的 `confirmPaths` 列出不可逆或高风险路径，例如 `["migrations/**", "scripts/deploy.sh"]`。命中时不能直通。路径确认、审查超限、评估争议和复测失败分别等待本机裁决，GitHub 只展示依据和结论，评论不能批准。目标变化、超时或重启后，未合并的 PR 不沿用旧批准。从当前分支推送并创建 PR 后，`bruma ship owner/repo#123` 通过 Worker 的同一任务队列触发指定 PR；`bruma pending` 查看待裁决项。本机 `approve`、争议提交和裁决命令尚未接入，相关任务停在 `manual`。
+- 在项目的 `.bruma/project.yml` 写 `lanes: { confirm: ["migrations/**", "scripts/deploy.sh"] }`。`lanes.confirm` 默认空，路径写法同 `lanes.critical`。两者命中都走完整流程，即使只改文档也不豁免；`confirm` 还会在合并前停在 `manual`，等待本机批准。独立 Worker 不再读取全局 `confirmPaths`，升级时请将需要的规则写进各项目并重新确认配置。GitHub 只展示依据和结论，评论不能批准。目标变化、超时或重启后，未合并的 PR 不沿用旧批准。从当前分支推送并创建 PR 后，`bruma ship owner/repo#123` 通过 Worker 的同一任务队列触发指定 PR；`bruma pending` 查看待裁决项。本机 `approve`、争议提交和裁决命令尚未接入，相关任务停在 `manual`。
 - 同仓串行。合并前复核目标，`bruma/merge` 在 PR 头提交记录意图，实际合入以 GitHub PR、合入树和基线为准。配置 `cd.publish` 或 `cd.version` 才进入版本步骤，按提交决定是否切版，生成版本时推送 tag 并创建 GitHub Release。自定义 `version` 命令用 `BRUMA_VERSION` 改版本文件。需要相应的合并、推送、Release 和提交状态权限。
 - `cd.publish` 是在 Mac 目标检出里执行的发布命令，`BRUMA_COMMIT` 是实际目标 SHA。`cd.health` 应输出一行含 `version` 的 JSON，版本须能与目标提交比较。已包含目标就不发；发布前版本不明也不发。未配置 `health` 时只报告“发布命令成功，未核验”。这些命令在本机执行，临时检出不是沙箱；不要把发布放进 BoxCI。
 - 合入提交的 `bruma/version` 记目标，`bruma/publish` 依次记录意图、命令结果和核验结果。中断或结果不明只核对、不重发；明确失败间隔至少 10 分钟，最多执行 3 次。退出码 3 表示还有人工步骤，不自动重试。没有默认的自部署、探活或回滚命令。
@@ -154,7 +154,7 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
 - `evaluate`：只配置一个评估模型。为兼容旧配置仍使用数组，只读取第一项，保存设置时只保留这一项。`model` 是网关模型名，`env` 是钥匙串账户名，旧安装也可从同名环境变量或 `jev.env` 读取密钥。API 地址使用 `modelBaseURL`，未设置时读取 `JEV_BASE_URL`。
 - `evaluationBox`：评估检查使用的执行目标，默认 `worker`。
-- `confirmPaths`：评估结果需要人工确认的路径模式，默认空列表。
+- `confirmPaths`：旧中台的确认路径。独立 Worker 使用项目的 `lanes.confirm`。
 
 hook 每次现读，改了马上生效；执行方起来时读，改了要重起 Bruma.app 才认。
 
@@ -184,7 +184,7 @@ Alma 改写了通知、那一轮出错或迟迟没说，都记在中台的输出
 
 “整仓编译放 InstaBox”“接入交付的仓库不自己合并”这类规矩，只写在提示词里会被忘掉。`bruma hooks install` 在 Claude Code、Codex、Alma 跑 shell 命令之前加一道检查（`mac/hooks/guard.mjs`）：
 
-- **整仓编译和全量测试**：接了 boxci 的项目里，`npm test`、`npm run build`、`go build`、`go test ./...`、`make` 这类一律拦下，告诉 agent 改用 `boxci run <阶段>`；没接 boxci 的项目只拦 Go、Rust 整仓和镜像构建这几类，并让它先接入。只测一个包或文件的照常在本机跑；设置里排除的目录不管。
+- **整仓编译和全量测试**：只有指定远端 `box` 时才拦 `npm test`、`npm run build` 等未声明在 `local` 的阶段。Go、Rust 整仓和镜像构建仍单独拦截；项目默认本机时可用 `boxci run <阶段> --box <机器名>`。只测一个包或文件的照常在本机跑；设置里排除的目录不管。
 - **接入交付的仓库**：拦 `gh pr merge`、调合并接口、推到 main；会话不自己开 PR，草稿也不开（中台派的工单分支除外）：你说提交时由 `bruma ship` 开。只改 README.md、README.zh-CN.md 的提交可以直推 main；只改文档的分支不让单独开 PR，跑 `bruma ship` 直接合入。没接入交付的仓库照旧。
 - **worktree 的位置**：`~/Project` 下把 worktree 建在仓库旁边的（`git worktree add ../<仓库>-<主题>`）拦下，让它建到仓库里面的 `.worktrees/<主题>`。建在旁边的话 `~/Project` 里越堆越多、boxci 把它当成另一个项目、Claude 还要重新问信不信任这个目录；建在仓库里沿用项目的信任。临时目录、执行方的工作目录不管。
 - **多步任务用统筹**：Alma 看板停用了，在看板上开工（`alma board new/add/run/send`、挪进进行中）拦下，指向统筹。统筹模式开着才能开子会话：从没开过的先 `alma lead start`；你关了统筹模式的会话就自己做，开新的子会话、自己 `alma lead start` 重开都拦下（已有的子会话照常转话、等、标做完），要再派由你从标签页菜单打开。一个统筹同时在干活的子会话最多 3 个（刚开两分钟内的也算），统筹开的子会话不再往下派：同时跑太多会话会拖垮 herdr。
@@ -194,7 +194,7 @@ Alma 改写了通知、那一轮出错或迟迟没说，都记在中台的输出
 
 Codex 的 hook 要信任一次才生效：在 codex 里输入 `/hooks` 信任 bruma 那一条（没信任时它会悄悄跳过）；执行方起的无头 codex 自带跳过信任的参数。Alma 拦下时看不到原因，所以改写成一条打印原因的命令交给它。
 
-你说“提交”时 agent 跑 `bruma ship`：它按项目 `lanes` 的规则算这次改动走哪条路。只改文档的直接合入；没碰关键路径的小改动（默认不超过 30 行、3 个文件）检查通过后直接合入，不开 PR、不审查，要上线的照常发布；其余的当场开 PR 走完整流程（说明由 agent 写好用 `--body-file` 带上）。干活期间没有 PR，只有提交的那一刻、要走完整流程的才有。规则和写法见 [docs/hub.md](hub.md) 的“改动走哪条路”。测试轻的项目在 project.yml 里写 `local: [test]`，检查就在本机跑，不上 InstaBox。
+你说“提交”时 agent 跑 `bruma ship`：它按项目 `lanes` 的规则算这次改动走哪条路。只改文档的直接合入；没碰关键路径的小改动（默认不超过 30 行、3 个文件）检查通过后直接合入，不开 PR、不审查，要上线的照常发布；其余的当场开 PR 走完整流程（说明由 agent 写好用 `--body-file` 带上）。干活期间没有 PR，只有提交的那一刻、要走完整流程的才有。规则和写法见 [docs/hub.md](hub.md) 的“改动走哪条路”。指定远端机器的项目可写 `local: [test]`，让轻量检查留在本机。
 
 绕过去的事后兜底：执行方每次查 GitHub 时，顺带查最近两天有没有没走审查就合进 main 的 PR、没走 PR 直接推进 main 的提交，有就经 Alma 告诉你。
 

@@ -65,6 +65,15 @@ describe('路径写法', () => {
 })
 
 describe('读规则和改动', () => {
+  it('确认路径沿用关键路径语法，文档和小改动也必须走完整流程', () => {
+    expect(parseLanes(undefined).confirm).toEqual([])
+    expect(parseLanes({}).confirm).toEqual([])
+    const lanes = parseLanes({ confirm: ' db/** ' })
+    expect(lanes.confirm).toEqual(['db/**'])
+    for (const path of ['db/a.sql', 'db/README.md']) expect(laneOf(lanes, [change(path)]).lane).toBe('full')
+    for (const confirm of [' ', [1], null]) expect(() => parseLanes({ confirm })).toThrow('lanes.confirm')
+    expect(() => parseLanes({ unknown: true })).toThrow(/critical、confirm/)
+  })
   it('lanes 写错了说清楚错在哪', () => {
     expect(() => parseLanes({ criticl: ['x'] })).toThrow(LanesError)
     expect(() => parseLanes({ small: { lines: -1 } })).toThrow('lanes.small.lines')

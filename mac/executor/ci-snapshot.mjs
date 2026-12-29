@@ -30,9 +30,9 @@ export async function ciGit(cwd, args) {
 
 // 只给 BoxCI 执行工具所需的环境，不把模型、GitHub 凭据或中台设置传给测试。
 export async function runBox(entry, cwd, args, extra) {
-  const { PATH, HOME, TMPDIR, LANG, BOXCI_HOME, BOXCI_BOX } = childEnv(true)
+  const { PATH, HOME, TMPDIR, LANG, BOXCI_HOME } = childEnv(true)
   try {
-    await exec(process.execPath, [entry, 'run', ...args], { cwd, env: { PATH, HOME, TMPDIR, LANG, BOXCI_HOME, BOXCI_BOX, ...extra },
+    await exec(process.execPath, [entry, 'run', ...args], { cwd, env: { PATH, HOME, TMPDIR, LANG, BOXCI_HOME, ...extra },
       maxBuffer: 16 * 1024 * 1024, timeout: 2 * 3600_000 })
     return 0
   } catch (error) { return error.code }

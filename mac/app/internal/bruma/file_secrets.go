@@ -39,7 +39,7 @@ func (s FileSecretStore) Get(account string) (string, error) {
 	return value, err
 }
 
-// 两个保存按钮可以同时调用，读、改、替换文件必须串行。
+// 并发保存时，读、改、替换文件必须串行。
 var secretWriteMu sync.Mutex
 
 func (s FileSecretStore) Set(account, value string) error {

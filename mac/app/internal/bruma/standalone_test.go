@@ -3,8 +3,6 @@ package bruma
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,48 +12,32 @@ import (
 
 func TestStandalone(t *testing.T) {
 	base := `"repo":"/r","worker":"w","host":"h","log":"/l","node":"/n"`
-	if _, err := Load(write(t, `{`+base+`}`)); err == nil {
-		t.Fatal("旧配置缺 hub 不能默认连中台或切模式")
-	}
-	if _, err := Load(write(t, `{`+base+`,"mode":"x","hub":"h"}`)); err == nil {
-		t.Fatal("不接受未知模式")
+	for _, extra := range []string{"", `,"mode":"x"`, `,"mode":"hub","hub":"old"`, `,"hub":"old"`} {
+		if _, err := Load(write(t, `{`+base+extra+`}`)); err == nil {
+			t.Fatal("不能将非独立安装当作独立 Worker 启动")
+		}
 	}
 	path := write(t, `{`+base+`,"mode":"standalone"}`)
 	s, err := Load(path)
-	if err != nil || s.Mode != "standalone" || s.Tunnel != nil {
-		t.Fatalf("不需要 hub：%+v %v", s, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	old := `,"hub":"h","tunnel":{"host":"test","local":1,"remote":2}`
-	legacy, err := Load(write(t, `{`+base+old+`}`))
-	if err != nil || legacy.Mode != "hub" || legacy.Tunnel == nil {
-		t.Fatal("旧安装仍起通道")
+	if err := s.RecordMode(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
 	}
-	for _, loaded := range []Settings{legacy, s} {
-		if err := loaded.RecordMode(filepath.Dir(path)); err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "app-mode.json"))
-		var actual struct {
-			PID  int
-			Mode string
-		}
-		if err != nil || json.Unmarshal(data, &actual) != nil || actual.PID != os.Getpid() || actual.Mode != loaded.Mode {
-			t.Fatalf("应用启动模式与进程不符：%s，%v", data, err)
-		}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "app-mode.json"))
+	var actual struct {
+		PID  int
+		Mode string
 	}
-	withOld, err := Load(write(t, `{`+base+`,"mode":"standalone"`+old+`}`))
-	if err != nil || withOld.Tunnel != nil || withOld.Hub != "" {
-		t.Fatalf("独立守护不能沿用旧通道：%+v %v", withOld, err)
+	if err != nil || json.Unmarshal(data, &actual) != nil || actual.PID != os.Getpid() || actual.Mode != "standalone" {
+		t.Fatalf("应用启动模式与进程不符：%s，%v", data, err)
 	}
-
-	trap := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("不应请求 %s", r.URL) }))
-	defer trap.Close()
-	s.Hub = trap.URL
 	child := &Child{Name: "执行方", Path: "/bin/sleep", Args: []string{"30"}, Log: &lockedBuffer{}}
 	go child.Run()
 	defer child.Stop(time.Second)
 	eventually(t, "假执行方起来", child.Running)
-	probe := func() (Status, string) { return Probe(path, s, []*Child{child}) }
+	probe := func() (Status, string) { return Probe(path, s, child) }
 	if got, _ := probe(); got.Level != Down {
 		t.Fatal("进程起来但没心跳")
 	}

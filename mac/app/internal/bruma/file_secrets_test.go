@@ -23,7 +23,7 @@ func TestFileSecretStore(t *testing.T) {
 	if err != nil || first.Mode().Perm() != 0o600 {
 		t.Fatalf("首次写入权限应为 0600：%v", err)
 	}
-	if err := store.Set("JEV_API_KEY", "hub-value"); err != nil {
+	if err := store.Set("OTHER_KEY", "other-value"); err != nil {
 		t.Fatal(err)
 	}
 	second, err := os.Stat(store.Path)
@@ -46,10 +46,10 @@ func TestFileSecretStore(t *testing.T) {
 	}
 	var saved map[string]string
 	decodeFile(t, store.Path, &saved)
-	if len(saved) != 2 || saved["MODEL_KEY"] != key || saved["JEV_API_KEY"] != "hub-value" {
+	if len(saved) != 2 || saved["MODEL_KEY"] != key || saved["OTHER_KEY"] != "other-value" {
 		t.Fatal("更新单项应保留其他账户")
 	}
-	for account, want := range map[string]string{"MODEL_KEY": key, "JEV_API_KEY": "hub-value", "UNKNOWN": ""} {
+	for account, want := range map[string]string{"MODEL_KEY": key, "OTHER_KEY": "other-value", "UNKNOWN": ""} {
 		if got, err := store.Get(account); err != nil || got != want {
 			t.Errorf("%s 读取错误：%v", account, err)
 		}

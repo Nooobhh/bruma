@@ -4,46 +4,36 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
 func testSettingsInput() SettingsInput {
 	return SettingsInput{
-		Mode: "standalone", Worker: "worker-2", Host: "mac-2", WorkRoot: "/work-2", ProjectsRoot: "/projects-2",
-		Owners: []string{"example"}, Exclude: []string{"private"}, Production: []string{"prod"},
+		Worker: "worker-2", Host: "mac-2", WorkRoot: "/work-2", ProjectsRoot: "/projects-2",
 		ModelBaseURL: "https://model.example",
-		Evaluate:     []EvaluationModel{{Env: "MODEL_KEY", Model: "reviewer", Reasoning: true}}, EvaluationBox: "worker", ConfirmPaths: []string{"migrations/**"}, CICDEnabled: false,
+		Evaluate:     []EvaluationModel{{Env: "MODEL_KEY", Model: "reviewer", Reasoning: true}}, CICDEnabled: false,
 	}
 }
 
-func TestGetSettingsHidesSecretsAndReadsLegacyValues(t *testing.T) {
+func TestGetSettingsHidesSecrets(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "executor.json")
 	if err := os.WriteFile(path, []byte(`{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"standalone","evaluate":[{"env":"MODEL_KEY","model":"reviewer"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	legacy := filepath.Join(dir, "jev.env")
-	if err := os.WriteFile(legacy, []byte("JEV_BASE_URL=https://legacy.example\nCRITIC_MODEL=legacy-critic\nJEV_API_KEY=do-not-return\nMODEL_KEY=model-secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "hub"}, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{"MODEL_KEY": "model-key"}}, EnvFile: legacy}}
+	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}, Models: ModelConfig{Store: &memorySecretStore{values: map[string]string{"MODEL_KEY": "model-key"}}}}
 	got, err := service.GetSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ModelBaseURL != "https://legacy.example" || got.Secrets.JevAPIKey || !got.Secrets.Models["MODEL_KEY"] {
+	if got.ModelBaseURL != "" || !got.Secrets.Models["MODEL_KEY"] {
 		t.Fatalf("设置或密钥状态：%+v", got)
 	}
-	encoded, _ := json.Marshal(got)
-	if string(encoded) == "" || containsSecret(string(encoded), "do-not-return") || containsSecret(string(encoded), "model-secret") || containsSecret(string(encoded), "keychain-secret") {
-		t.Fatalf("前端响应泄露密钥：%s", encoded)
+	encoded, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(encoded), "model-key") {
+		t.Fatal("前端响应不得包含密钥")
 	}
-}
-
-func containsSecret(value, secret string) bool {
-	return len(secret) > 0 && len(value) >= len(secret) && strings.Contains(value, secret)
 }
 
 func TestPickerDirectory(t *testing.T) {
@@ -72,62 +62,25 @@ func TestPickerDirectory(t *testing.T) {
 	}
 }
 
-func TestSaveSettingsProjectFieldsByMode(t *testing.T) {
-	for _, mode := range []string{"standalone", "hub"} {
-		t.Run(mode, func(t *testing.T) {
-			home := t.TempDir()
-			path := filepath.Join(home, "executor.json")
-			raw := `{"owners":["old"],"exclude":["old"],"production":["old"],"confirmPaths":["old"],"evaluationBox":"old"}`
-			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: mode}}
-			input := testSettingsInput()
-			input.Mode, input.Hub, input.ProjectsRoot = mode, "http://hub", t.TempDir()
-			input.EvaluationBox = "custom"
-			if _, err := service.SaveSettings(input); err != nil {
-				t.Fatal(err)
-			}
-			if got := PickerDirectory(path, home); got != input.ProjectsRoot {
-				t.Errorf("保存后未立即使用新目录：%s", got)
-			}
-			if mode == "standalone" {
-				var saved map[string]any
-				decodeFile(t, path, &saved)
-				for _, key := range []string{"owners", "exclude", "production", "confirmPaths", "evaluationBox"} {
-					if _, ok := saved[key]; ok {
-						t.Errorf("独立模式应移除 %s", key)
-					}
-				}
-				return
-			}
-			got, err := service.GetSettings()
-			if err != nil || got.Hub != input.Hub || got.EvaluationBox != input.EvaluationBox ||
-				!slices.Equal(got.Owners, input.Owners) || !slices.Equal(got.Exclude, input.Exclude) ||
-				!slices.Equal(got.Production, input.Production) || !slices.Equal(got.ConfirmPaths, input.ConfirmPaths) {
-				t.Errorf("中台模式设置未正确读回：%+v %v", got, err)
-			}
-		})
-	}
-}
-
-func TestSaveSettingsRemovesLegacyCriticSettings(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "executor.json")
-	if err := os.WriteFile(path, []byte(`{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"standalone","criticModel":"old","criticFallback":"old-fallback"}`), 0o600); err != nil {
+func TestSaveSettingsRemovesLegacyFields(t *testing.T) {
+	path := write(t, `{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"standalone","hub":{},"tunnel":"old","ssh":true,"criticModel":"old","criticFallback":"old","owner":"old","owners":[],"exclude":[],"production":[],"confirmPaths":true,"evaluationBox":42}`)
+	running, err := Load(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}}
+	service := &DashboardService{SettingsPath: path, Settings: running}
 	if _, err := service.SaveSettings(testSettingsInput()); err != nil {
 		t.Fatal(err)
 	}
 	var saved map[string]any
 	decodeFile(t, path, &saved)
-	if _, exists := saved["criticModel"]; exists {
-		t.Fatalf("保存后仍有旧批评模型设置：%v", saved)
+	if saved["mode"] != "standalone" || saved["projectsRoot"] != testSettingsInput().ProjectsRoot {
+		t.Fatal("未保存独立设置")
 	}
-	if _, exists := saved["criticFallback"]; exists {
-		t.Fatalf("保存后仍有旧批评备用模型设置：%v", saved)
+	for _, key := range []string{"hub", "tunnel", "ssh", "criticModel", "criticFallback", "owner", "owners", "exclude", "production", "confirmPaths", "evaluationBox"} {
+		if _, exists := saved[key]; exists {
+			t.Errorf("仍保留旧字段 %s", key)
+		}
 	}
 }
 
@@ -192,10 +145,10 @@ func TestSaveSettingsRejectsMultipleEvaluationModels(t *testing.T) {
 func TestSaveSettingsRejectsInvalidInput(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "executor.json")
-	if err := os.WriteFile(path, []byte(`{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"hub","hub":"http://hub"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"repo":"/repo","worker":"worker","host":"mac","log":"/log","node":"/node","mode":"standalone"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "hub"}}
+	service := &DashboardService{SettingsPath: path, Settings: Settings{Mode: "standalone"}}
 	bad := testSettingsInput()
 	bad.WorkRoot = ""
 	if _, err := service.SaveSettings(bad); err == nil {
@@ -268,14 +221,7 @@ func TestSetSecretOnlyAllowsConfiguredAccounts(t *testing.T) {
 		t.Fatal("未声明的环境变量不应可写入本机密钥存储")
 	}
 	if err := service.SetSecret("JEV_API_KEY", "secret"); err == nil {
-		t.Fatal("standalone 不应接受 hub 凭据")
-	}
-	if err := os.WriteFile(path, []byte(`{"mode":"hub","evaluate":[{"env":"MODEL_KEY","model":"reviewer"}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	service.Settings.Mode = "hub"
-	if err := service.SetSecret("JEV_API_KEY", "secret"); err != nil {
-		t.Fatal(err)
+		t.Fatal("不接受未声明的旧密钥名")
 	}
 }
 

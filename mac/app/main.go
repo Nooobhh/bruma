@@ -1,5 +1,5 @@
 // Bruma.app：bruma 在 Mac 上的 Worker 应用，驻留菜单栏并提供工作台窗口。
-// 守着执行方和可选的中台通道；每 10 秒查本机心跳或中台 /health。
+// 守护本机 Worker，每 10 秒检查一次心跳。
 // 由 LaunchAgent io.github.nooobhh.bruma 起：登录就起，崩了 launchd 拉起；菜单里点“退出”不拉起。安装见 `bruma app install`。
 package main
 
@@ -54,58 +54,49 @@ func main() {
 	}
 
 	models := bruma.ModelConfig{
-		Store:   bruma.FileSecretStore{Path: filepath.Join(share, "secrets.json")},
-		EnvFile: filepath.Join(home, ".config", "bruma", "jev.env"), Lookup: os.Getenv,
+		Store:  bruma.FileSecretStore{Path: filepath.Join(share, "secrets.json")},
+		Lookup: os.Getenv,
 	}
-	runtimeModels := models
-	if settings.Mode == "standalone" {
-		// 文件密钥由执行方每次评估时读取，不能把可能被删除的旧密钥当作环境兜底。
-		runtimeModels.Store = nil
-	}
+	// 文件密钥由 Worker 每次评估时读取，启动输入仅提供环境兜底。
+	runtimeModels := bruma.ModelConfig{Lookup: os.Getenv}
 	var input []byte
 	var env []string
 	if problem == nil && !check {
 		input, env, problem = runtimeModels.RuntimeInput(settings, os.Environ())
 	}
-	var children []*bruma.Child
-	stopChildren := func() {
-		for i := len(children) - 1; i >= 0; i-- {
-			children[i].Stop(10 * time.Second)
+	var executor *bruma.Child
+	stopExecutor := func() {
+		if executor != nil {
+			executor.Stop(10 * time.Second)
 		}
 	}
 	if problem == nil && !check {
-		if settings.Tunnel != nil {
-			children = append(children, &bruma.Child{Name: "通道", Path: "/usr/bin/ssh", Args: settings.Tunnel.Args(), Log: out})
-		}
-		executor := &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out,
+		executor = &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out,
 			Env: env, Input: input}
 		// 发布换了 Bruma.app（bruma app install）：等执行方退出（换过代码、手上的活都完了）再退出，由 launchd 用新的重起，不打断手上的活。
 		exe, _ := os.Executable()
 		born, _ := os.Stat(exe)
 		executor.Exited = func() {
 			if now, err := os.Stat(exe); born == nil || (err == nil && os.SameFile(born, now)) {
-				if settings.Mode == "standalone" {
-					// 只在身份不变时刷新启动输入，不能提前切换运行模式或 Worker。
-					latest, err := bruma.Load(path)
-					if err != nil {
-						logger.Printf("重读设置失败，沿用上次的启动输入：%v", err)
-					} else if latest.Mode == settings.Mode && latest.Worker == settings.Worker && latest.Host == settings.Host {
-						if nextInput, nextEnv, err := runtimeModels.RuntimeInput(latest, os.Environ()); err == nil {
-							executor.Input, executor.Env = nextInput, nextEnv
-						} else {
-							logger.Printf("刷新执行方启动输入失败：%v", err)
-						}
+				// 只在身份不变时刷新启动输入。
+				latest, err := bruma.Load(path)
+				if err != nil {
+					logger.Printf("重读设置失败，沿用上次的启动输入：%v", err)
+				} else if latest.Worker == settings.Worker && latest.Host == settings.Host {
+					if nextInput, nextEnv, err := runtimeModels.RuntimeInput(latest, os.Environ()); err == nil {
+						executor.Input, executor.Env = nextInput, nextEnv
+					} else {
+						logger.Printf("刷新执行方启动输入失败：%v", err)
 					}
 				}
 				return
 			}
 			logger.Print("Bruma.app 换了新版本，退出由 launchd 用新的重起")
-			stopChildren()
+			stopExecutor()
 			os.Exit(75)
 		}
-		children = append(children, executor)
 	} else if problem != nil {
-		logger.Printf("设置读不到，不起通道和执行方：%v", problem)
+		logger.Printf("设置读不到，不起执行方：%v", problem)
 	}
 
 	var mainWindow, panel *application.WebviewWindow
@@ -114,13 +105,13 @@ func main() {
 		logger.Fatal(err)
 	}
 	dashboard := &bruma.DashboardService{
-		SettingsPath: path, Settings: settings, Children: children, Problem: problem,
+		SettingsPath: path, Settings: settings, Executor: executor, Problem: problem,
 		Models: models,
 		Restart: func() error {
 			go func() {
 				time.Sleep(150 * time.Millisecond) // 让 Wails 先返回本次调用。
 				logger.Print("设置页请求立即重启，停止子进程后由 launchd 重新启动 Bruma.app")
-				stopChildren()
+				stopExecutor()
 				os.Exit(75)
 			}()
 			return nil
@@ -147,7 +138,7 @@ func main() {
 		Services: []application.Service{application.NewService(dashboard)},
 		OnShutdown: func() {
 			// 先停执行方：它收到 SIGTERM 会等手上排着的事最多 5 秒。
-			stopChildren()
+			stopExecutor()
 			logger.Print("Bruma.app 退出")
 		},
 	})
@@ -227,8 +218,8 @@ func main() {
 			logger.Print(now)
 		}
 	}
-	for _, child := range children {
-		go child.Run()
+	if executor != nil {
+		go executor.Run()
 	}
 	// 菜单栏要等应用起来才能画（之前 InvokeSync 会空指针）；回调在主线程上，画的事放到 goroutine 里，免得等自己。
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
@@ -238,7 +229,7 @@ func main() {
 		case problem != nil:
 			go show(bruma.Status{Level: bruma.Down, Text: "设置读不到"}, problem.Error())
 		default:
-			go watch(path, settings, children, show)
+			go watch(path, settings, executor, show)
 		}
 	})
 	// launchd 停 Bruma.app（注销、重启它）发 SIGTERM：Wails 在 Mac 上不接，自己接住走正常退出，先让执行方停下。
@@ -251,10 +242,8 @@ func main() {
 	go func() {
 		for range reload {
 			logger.Print("收到 SIGHUP，让执行方换上新代码")
-			for _, child := range children {
-				if child.Name == "执行方" {
-					child.Signal(syscall.SIGHUP)
-				}
+			if executor != nil {
+				executor.Signal(syscall.SIGHUP)
 			}
 		}
 	}()
@@ -264,9 +253,9 @@ func main() {
 	}
 }
 
-func watch(path string, settings bruma.Settings, children []*bruma.Child, show func(bruma.Status, string)) {
+func watch(path string, settings bruma.Settings, executor *bruma.Child, show func(bruma.Status, string)) {
 	for {
-		status, line := bruma.Probe(path, settings, children)
+		status, line := bruma.Probe(path, settings, executor)
 		show(status, line)
 		time.Sleep(10 * time.Second)
 	}

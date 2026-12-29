@@ -1,4 +1,5 @@
 /** Independent model caller for evaluation. No tools are exposed to the model. */
+import { setTimeout as sleep } from 'node:timers/promises'
 import { JEV_ENV_FILE, envFile } from '../../shared/jev-config.ts'
 import { EVALUATOR_SYSTEM, evaluatorMessage, parseEvaluatorReply, type EvaluationInput } from './evaluator.ts'
 
@@ -17,15 +18,43 @@ export function evaluationModel(settings: unknown, env: Record<string, string | 
   return { baseUrl: baseUrl.replace(/\/+$/, ''), model: item.model, apiKey, ...(item.reasoning === true ? { reasoning: true } : {}) }
 }
 
-export function modelJudge(config: ReturnType<typeof evaluationModel>, send: typeof fetch = fetch): Judge {
+export function completionsUrl(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/, '')
+  if (base.endsWith('/chat/completions')) return base
+  return base + (base.endsWith('/v1') ? '' : '/v1') + '/chat/completions'
+}
+
+const TRANSIENT = new Set([408, 429, 500, 502, 503, 504])
+interface JudgeOptions { wait?: (ms: number) => Promise<void>; retries?: number; baseDelayMs?: number }
+
+export function modelJudge(config: ReturnType<typeof evaluationModel>, send: typeof fetch = fetch, options: JudgeOptions = {}): Judge {
+  const url = completionsUrl(config.baseUrl)
+  const { wait = sleep, retries = 2, baseDelayMs = 2000 } = options
+  const request = async (body: string): Promise<Response> => {
+    for (let attempt = 0; ; attempt++) {
+      const delay = baseDelayMs * 2 ** attempt
+      let response: Response
+      try {
+        response = await send(url, {
+          method: 'POST', headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' },
+          body, signal: AbortSignal.timeout(TIMEOUT_MS),
+        })
+      } catch (error) {
+        const transient = error instanceof TypeError || (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))
+        if (!transient || attempt >= retries) throw new Error(config.model + ': ' + String(error).replaceAll(config.apiKey, '[redacted]'))
+        await wait(delay)
+        continue
+      }
+      if (response.ok) return response
+      if (!TRANSIENT.has(response.status) || attempt >= retries) throw new Error(config.model + ': HTTP ' + response.status)
+      const seconds = response.headers.get('Retry-After')
+      await wait(seconds && /^\d+$/.test(seconds) ? Math.min(Number(seconds), 30) * 1000 : delay)
+    }
+  }
   return async input => {
-    const response = await send(config.baseUrl + '/v1/chat/completions', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: config.model, max_tokens: 32_000, ...(config.reasoning ? { reasoning_effort: 'high' } : {}), messages: [
-        { role: 'system', content: EVALUATOR_SYSTEM }, { role: 'user', content: evaluatorMessage(input) },
-      ] }), signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
-    if (!response.ok) throw new Error(config.model + ': HTTP ' + response.status)
+    const response = await request(JSON.stringify({ model: config.model, max_tokens: 32_000, ...(config.reasoning ? { reasoning_effort: 'high' } : {}), messages: [
+      { role: 'system', content: EVALUATOR_SYSTEM }, { role: 'user', content: evaluatorMessage(input) },
+    ] }))
     const content = (await response.json() as any).choices?.[0]?.message?.content
     if (typeof content !== 'string') throw new Error(config.model + ': No text response')
     const evaluation = parseEvaluatorReply(content, input.dir, input.pr)

@@ -18,7 +18,7 @@ const USAGE = `用法:
   boxci status [--config <文件>]
 
 在项目目录里运行。跑的是已提交的 HEAD，没提交的改动不会带上去。
-阶段和命令写在项目的 .bruma/project.yml 的 stages 里（没接入交付的项目写在根目录的 .boxci.yml）。结果和产物放在 ~/.cache/boxci/<项目>/<提交>/。
+阶段和命令写在 .bruma/project.yml 的 ci.stages（也兼容顶层 stages）。--config 可指定主仓的 .bruma/project.yml。结果和产物放在 ~/.cache/boxci/<项目>/<提交>/。
 写进 local 的阶段（轻的）在本机的临时目录里跑，不上机器；一轮里有一个阶段没写进 local 就整轮上机器。
 退出码: 0 全部通过，1 有步骤失败，2 用法或配置有误，75 机器暂时不可用。`
 

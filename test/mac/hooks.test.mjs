@@ -120,7 +120,8 @@ test('命令行：三处一起装、一起卸；没装的 agent 跳过；配置�
   const project = join(home, 'app')
   mkdirSync(project)
   spawnSync('git', ['-C', project, 'init', '-q'])
-  writeFileSync(join(project, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
+  mkdirSync(join(project, '.bruma'))
+  writeFileSync(join(project, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
   const guard = spawnSync('sh', ['-c', claude.hooks.PreToolUse[0].hooks[0].command], {
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: project }), encoding: 'utf8', env: { ...process.env, HOME: home } })
   assert.equal(guard.status, 2)

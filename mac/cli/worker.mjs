@@ -49,7 +49,7 @@ async function migrate(root, state, { description, untrack }) {
   if (tracked.length && !untrack) throw new Error(`已跟踪 ${tracked.join('、')}，请核对后显式加 --untrack`)
   if (file && !tracked.includes(file)) throw new Error(`${PROJECT_FILE} 已存在，不覆盖；旧顶层格式可直接使用`)
   const sources = new Map()
-  for (const name of file ? [file, ...tracked.filter(path => path !== file)] : ['.boxci.yml', LEGACY_DELIVERY_FILE]) {
+  for (const name of file ? [file, ...tracked.filter(path => path !== file)] : [LEGACY_DELIVERY_FILE]) {
     if (present(join(root, name))) sources.set(name, readFileSync(join(root, name)))
   }
   if (!sources.size || tracked.some(path => !sources.has(path))) throw new Error('没有可迁移的旧配置或已跟踪文件缺失，请核对工作区')
@@ -57,16 +57,13 @@ async function migrate(root, state, { description, untrack }) {
   let text
   if (!file) {
     if (!description?.trim()) throw new Error('从旧文件迁移需要 --description')
-    const boxci = sources.get('.boxci.yml')?.toString(), delivery = sources.get(LEGACY_DELIVERY_FILE)?.toString()
-    text = composeProjectFile({ description, boxci, delivery }, true)
-    const config = localConfig(text)
-    if ((boxci !== undefined && !config.ci) || (delivery !== undefined && !config.cd)) throw new Error('旧配置为空，请先核对原件')
-    // 独立模式启用 CI 必须具备评估阶段；迁移缺少 ci.evaluate 的旧配置时先保留配置并设为仅登记，待补齐评估后启用。
-    if (config.ci && !config.ci.evaluate) text = composeLocalProjectFile({ description, integration: 'none', project: text })
+    const delivery = sources.get(LEGACY_DELIVERY_FILE).toString()
+    text = composeProjectFile({ description, delivery }, true)
+    if (!localConfig(text).cd) throw new Error('旧配置为空，请先核对原件')
   }
   const backups = new Map()
   for (const [path, data] of sources) {
-    const backup = join(root, path === '.boxci.yml' ? '.bruma/boxci.yml.bak' : `${path}.bak`)
+    const backup = join(root, `${path}.bak`)
     if (present(backup)) throw new Error(`${backup} 已存在，先核对备份，不覆盖`)
     backups.set(backup, data)
   }
@@ -86,7 +83,7 @@ function registration(root, state, options) {
   if (integration === undefined) {
     if (check || publish) throw new Error('请用 --integration 选择接入方式')
     if (state.file) return
-    if (present(join(root, LEGACY_DELIVERY_FILE)) || present(join(root, '.boxci.yml'))) {
+    if (present(join(root, LEGACY_DELIVERY_FILE))) {
       throw new Error('发现旧配置，请用 project migrate 迁移，或加 --integration none 仅登记')
     }
   } else if (!['none', 'ci', 'cd', 'full'].includes(integration)) throw new Error('接入方式只能是 none、full、ci 或 cd')
@@ -95,10 +92,8 @@ function registration(root, state, options) {
   if (integration === undefined) return composeProjectFile({ description: summary })
   if (state.config?.draft) throw new Error('请先补全 .bruma/project.yml 并移除 status: draft，再由用户确认启用')
   const read = name => present(join(root, name)) ? readFileSync(join(root, name), 'utf8') : undefined
-  const ci = integration === 'ci' || integration === 'full'
   const cd = integration === 'cd' || integration === 'full'
   const text = composeLocalProjectFile({ description: summary, integration, project: state.source, check, publish,
-    boxci: ci && !state.config?.configuredCI ? read('.boxci.yml') : undefined,
     delivery: cd && !state.config?.configuredCD ? read(LEGACY_DELIVERY_FILE) : undefined })
   const config = localConfig(text)
   validateIntegration(config, integration ?? 'none')
@@ -154,7 +149,6 @@ export async function changeProject(settings, action, cwd, options = {}) {
     const previous = readFileSync(saved, 'utf8')
     const config = composeLocalProjectFile({ description: options.description?.trim() || state.config?.description || item.repo || item.name, integration,
       project: previous,
-      ...(present(join(root, '.boxci.yml')) ? { boxci: readFileSync(join(root, '.boxci.yml'), 'utf8') } : {}),
       ...(present(join(root, LEGACY_DELIVERY_FILE)) ? { delivery: readFileSync(join(root, LEGACY_DELIVERY_FILE), 'utf8') } : {}),
       ...(options.check ? { check: options.check } : {}), ...(options.publish ? { publish: options.publish } : {}) })
     validateIntegration(localConfig(config, PROJECT_FILE), integration)

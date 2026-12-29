@@ -209,7 +209,7 @@ function remoteHosts(name, args) {
 export function classify(words) {
   const [command = '', ...args] = words
   const name = basename(command)
-  const build = (always = false) => ({ kind: 'build', always, what: words.join(' ') })
+  const build = (always = false, stage) => ({ kind: 'build', always, stage, what: words.join(' ') })
   if (name === 'alma') {
     const [group, sub] = positional(args)
     const [, , first, second] = operands(args)
@@ -258,7 +258,8 @@ export function classify(words) {
     if (runner !== -1 && subs.slice(0, runner).every(sub => !BUILD_SCRIPT.test(sub) && sub !== 'run')) return classify(args.slice(args.indexOf(subs[runner]) + 1).filter(arg => !['-y', '--yes', '--'].includes(arg)))
     const run = subs.findIndex(sub => sub === 'run' || sub === 'run-script')
     const script = run !== -1 ? subs[run + 1] : subs.find(sub => ['test', 't', 'tst', 'build'].includes(sub))
-    return script && (BUILD_SCRIPT.test(script) || ['t', 'tst'].includes(script)) ? build() : null
+    const stage = script && (['t', 'tst'].includes(script) ? 'test' : script)
+    return stage && (BUILD_SCRIPT.test(stage) || ['t', 'tst'].includes(script)) ? build(false, stage) : null
   }
   if (name === 'npx' || name === 'bunx') return classify(args.filter(arg => !['-y', '--yes', '--'].includes(arg) && !arg.startsWith('--package')))
   if (name === 'vitest' || name === 'jest') {
@@ -659,12 +660,12 @@ function judge(found, dir, look, remote, owner, pending = new Map(), team = unde
     if (!project || project.excluded) return null
     if (project.stages) {
       // 项目声明了轻阶段在本机跑（project.yml 的 local）：全量测试这类不拦；Go、Rust 整仓、镜像构建照旧上机器。
-      if (!found.always && project.local?.length) return null
+      if (!found.always && (project.local?.includes(found.stage) || !found.stage && project.local?.length)) return null
       return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑：在 ${project.root} 运行 \`boxci run <阶段>\``
         + `（这个项目的阶段：${project.stages.join('、') || '见 .bruma/project.yml 的 stages'}）。只测改动的那个包或文件可以在本机跑。`
     }
     if (!found.always) return null
-    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能写好 stages 并提交（接入了交付的写进 .bruma/project.yml，没接入的写进根目录的 .boxci.yml），再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
+    return `bruma 拦下了：\`${found.what}\` 是整仓编译或全量测试，这台 Mac 跑不动，按规矩放到 InstaBox 上跑。这个项目还没接入 boxci：先照 boxci 技能在 .bruma/project.yml 写好 ci.stages，再 \`boxci run <阶段>\`。只测改动的那个包可以在本机跑。`
   }
   if (found.kind === 'commit') {
     if (!project?.workspace || project.excluded) return null
@@ -792,33 +793,75 @@ export function mainOf(root) {
   } catch { return root }
 }
 
-/** project.yml 里声明在本机跑的阶段：顶层 `local: [a, b]`，或者下面缩进着一行一个 `- a`。不引 yaml，认不出就当没写。 */
-export function localOf(text) {
+/** 取 YAML 映射中一个键的内容，并移除它的缩进层级。 */
+function yamlSection(text, key) {
   const lines = text.split('\n')
-  const at = lines.findIndex(line => /^local:/.test(line))
+  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
+  if (at === -1) return undefined
+  const tail = lines[at].slice(key.length + 1).trim()
+  if (tail.startsWith('{')) return tail
+  const body = []
+  for (const line of lines.slice(at + 1)) {
+    if (line.trim() && !line.trimStart().startsWith('#') && !/^\s/.test(line)) break
+    body.push(line)
+  }
+  const indent = Math.min(...body.filter(line => line.trim() && !line.trimStart().startsWith('#')).map(line => /^\s*/.exec(line)[0].length), Infinity)
+  return Number.isFinite(indent) ? body.map(line => line.slice(indent)).join('\n') : ''
+}
+
+/** 读取简单 YAML 列表值，支持行内列表和缩进列表。 */
+function yamlList(text, key) {
+  const lines = text.split('\n')
+  const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line))
   if (at === -1) return []
-  const inline = /^local:\s*\[(.*)\]\s*(#.*)?$/.exec(lines[at])
-  const clean = word => word.trim().replace(/^['"]|['"]$/g, '')
+  const match = /^(\s*)[\w.-]+:\s*(.*?)(?:\s+#.*)?$/.exec(lines[at])
+  if (!match) return []
+  const indent = match[1].length
+  const value = match[2]
+  const clean = item => item.trim().replace(/^['"]|['"]$/g, '')
+  const inline = /^\[(.*)\]$/.exec(value)
   if (inline) return inline[1].split(',').map(clean).filter(Boolean)
-  const single = /^local:\s*([\w.-]+)\s*(#.*)?$/.exec(lines[at])
-  if (single) return [single[1]]
+  if (value) return /^[\w.-]+$/.test(value) ? [value] : []
   const names = []
   for (const line of lines.slice(at + 1)) {
-    const item = /^\s+-\s*(.+?)\s*(#.*)?$/.exec(line)
-    if (item) names.push(clean(item[1])); else if (line.trim() && !line.trim().startsWith('#')) break
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const item = /^(\s*)-\s*(.+?)(?:\s+#.*)?$/.exec(line)
+    if (!item || item[1].length <= indent) break
+    names.push(clean(item[2]))
   }
   return names
 }
 
-/** .bruma/project.yml 或 .boxci.yml 里的阶段名；不引 yaml，只认顶层 `stages:` 下面缩进两格的键。 */
+/** project.yml 里声明在本机跑的轻阶段，支持顶层和 ci 下的 local。 */
+export function localOf(text) {
+  const flow = /(?:^|[, {])local:\s*\[([^\]]*)\]/.exec(text)
+  if (flow) return flow[1].split(',').map(item => item.trim().replace(/^['"]|['"]$/g, '')).filter(item => /^[\w.-]+$/.test(item))
+  const ci = yamlSection(text, 'ci')
+  const local = yamlList(ci ?? text, 'local')
+  return local.filter(item => /^[\w.-]+$/.test(item))
+}
+
+/** 读取 stages 下的阶段名，支持任意一致缩进和行内映射。 */
 export function stagesOf(text) {
+  const flow = /(?:^|[, {])stages:\s*\{([^}]*)\}/.exec(text)
+  if (flow) return [...flow[1].matchAll(/(?:^|,)\s*([\w.-]+):/g)].map(match => match[1])
+  const lines = text.split('\n')
+  const at = lines.findIndex(line => /^\s*stages:/.test(line))
+  if (at === -1) return []
+  const parentIndent = /^\s*/.exec(lines[at])[0].length
+  const tail = lines[at].slice(lines[at].indexOf('stages:') + 7).trim()
+  const inline = /^\{(.*)\}$/.exec(tail)
+  if (inline) return [...inline[1].matchAll(/(?:^|,)\s*([\w.-]+):/g)].map(match => match[1])
   const names = []
-  let inside = false
-  for (const line of text.split('\n')) {
-    if (/^stages:\s*$/.test(line)) { inside = true; continue }
-    if (inside && /^\S/.test(line)) break
-    const key = inside && /^ {2}([\w.-]+):/.exec(line)
-    if (key) names.push(key[1])
+  let childIndent
+  for (const line of lines.slice(at + 1)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const indent = /^\s*/.exec(line)[0].length
+    if (indent <= parentIndent) break
+    const key = /^\s*([\w.-]+):/.exec(line)
+    if (!key) continue
+    if (childIndent === undefined) childIndent = indent
+    if (indent === childIndent) names.push(key[1])
   }
   return names
 }
@@ -869,13 +912,13 @@ export function lookAt(dir, projects) {
     if (up === root) return null
     root = up
   }
-  // project.yml 写了 stages 就算接了 boxci；否则看 .boxci.yml（没接入交付的项目、工作侧特批上 InstaBox 的项目用它）。本机跑的轻阶段跟着同一份读。
   const main = projects ? realpathSync(mainOf(root)) : root
   const row = () => projects?.().find(p => p.path === main)
-  const declared = existsSync(join(main, PROJECT_FILE)) ? stagesOf(readFileSync(join(main, PROJECT_FILE), 'utf8')) : []
-  const config = declared.length ? PROJECT_FILE : existsSync(join(main, '.boxci.yml')) ? '.boxci.yml' : null
-  const text = config && readFileSync(join(main, config), 'utf8')
-  const boxci = text === null ? null : stagesOf(text)
+  const file = join(main, PROJECT_FILE)
+  const source = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const ci = yamlSection(source, 'ci')
+  const declared = stagesOf(ci ?? source)
+  const boxci = declared.length ? declared : null
   let base
   const settings = localSettings()
   // 和设置里的项目根、排除的目录比用真实路径：那两项读出来就是真实路径（项目根可能是软链）。
@@ -899,7 +942,7 @@ export function lookAt(dir, projects) {
     standalone: !!projects,
     get stages() { const stages = row()?.stages; return stages?.length ? stages : boxci },
     /** 声明在本机跑的轻阶段。 */
-    get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(text).filter(stage => boxci.includes(stage)) : [] },
+    get local() { return row()?.stages?.length ? row().local : boxci?.length ? localOf(ci ?? source).filter(stage => boxci.includes(stage)) : [] },
     base: () => base ??= (git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']) ?? '').replace(/^origin\//, ''),
     // 分离 HEAD 时没有分支名，返回 null；刚 init 还没提交的也认得出分支名。
     branch: () => git(root, ['symbolic-ref', '--short', 'HEAD']),

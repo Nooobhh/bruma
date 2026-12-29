@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DELIVERY_FILES, DOCS, FREE_DOCS, almaWorkspace, busyTerminals, classify, dispatchRecords, dispatchesIn, leadRegistry, leadThreads, localOf, lookAt, mainOf, noteDispatches, paneParent, paneTicket, pushesIn, remoteDelivery, respond, split, stagesOf, suspicious, terminalOf, upstreamOf, verdict } from '../../mac/hooks/guard.mjs'
@@ -73,7 +73,9 @@ test('整仓编译和全量测试：接了 boxci 的项目拦，只测一个包�
 
 test('项目声明了轻阶段在本机跑：全量测试不拦；Go、Rust 整仓和镜像构建照旧拦', () => {
   assert.ok(!blocked('npm test', '/work/light'))
-  assert.ok(!blocked('npm run build', '/work/light'))
+  assert.ok(blocked('npm run build', '/work/light'), '只有 test 在 local，build 仍应上机器')
+  assert.equal(classify(['npm', 'run', 'test']).stage, 'test')
+  assert.equal(classify(['npm', 'run', 'build']).stage, 'build')
   assert.ok(blocked('go build ./...', '/work/light'))
   assert.ok(blocked('docker build -t x .', '/work/light'))
   assert.ok(blocked('npm test', '/work/boxci'), '没声明的照旧拦')
@@ -132,7 +134,7 @@ test('跟着 cd 判断是哪个项目；工作侧项目和不在仓库里的目�
 
 test('拦下时告诉 agent 该怎么做：用 boxci 跑哪几个阶段，或者先接入 boxci', () => {
   assert.match(verdict('npm test', '/work/boxci', look), /boxci run <阶段>.*test、build/)
-  assert.match(verdict('go test ./...', '/work/plain', look), /先照 boxci 技能写好 stages.*没接入的写进根目录的 \.boxci\.yml/)
+  assert.match(verdict('go test ./...', '/work/plain', look), /先照 boxci 技能.*\.bruma\/project\.yml.*stages/)
 })
 
 test('接入交付的仓库：不自己合并、不直推 main；推自己的分支照常', () => {
@@ -595,15 +597,15 @@ test('能直推 main 的文档名单：拦截规则和交付用的是同一份',
   assert.deepEqual(DELIVERY_FILES, project.DELIVERY_FILES)
 })
 
-test('读真的仓库：project.yml 写了 stages 就算接了 boxci（优先于 .boxci.yml）；只在工作区里放了它还不算接了交付', () => {
+test('读真的仓库：project.yml 写了 stages 就算接了 boxci；只在工作区里放了它还不算接了交付', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-project-'))
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
   mkdirSync(join(root, '.bruma'))
   writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\n')
-  assert.equal(lookAt(root).stages, null, '没写 stages、也没有 .boxci.yml：没接 boxci')
+  assert.equal(lookAt(root).stages, null, '没写 stages：没接 boxci')
   assert.equal(lookAt(root).delivery(), null, '只有工作区里有：说不准，由 GitHub 上的默认分支定')
   writeFileSync(join(root, '.boxci.yml'), 'stages:\n  old:\n    - make\n')
-  assert.deepEqual(lookAt(root).stages, ['old'])
+  assert.equal(lookAt(root).stages, null, '没有阶段也不回退')
   writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\ndelivery:\n  check: test\n')
   assert.deepEqual(lookAt(root).stages, ['test'])
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
@@ -641,37 +643,69 @@ test('读真的仓库：项目根、自己的账号、排除的目录、线上�
   } finally { process.env.HOME = before }
 })
 
-test('读真的仓库：没接入交付的项目在 .boxci.yml 写 local，轻阶段照样在本机跑；project.yml 写了 stages 就只认它的 local', () => {
+test('读真的仓库：仅有 .boxci.yml 时忽略阶段和 local，写进 project.yml 才生效', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-local-'))
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
-  writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages:\n  test:\n    - npm test\n  build:\n    - go build ./...\n')
+  writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages:\n  test: npm test\n  build: npm run build\n')
+  assert.equal(lookAt(root).stages, null)
+  assert.deepEqual(lookAt(root).local, [])
+  assert.equal(verdict('npm run build', root, lookAt), null)
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'integration: none\nci:\n  local: [test]\n  stages:\n    test: npm test\n    build: npm run build\n')
+  assert.deepEqual(lookAt(root).stages, ['test', 'build'])
   assert.deepEqual(lookAt(root).local, ['test'])
   assert.equal(verdict('npm test', root, lookAt), null, '轻阶段在本机跑')
   assert.match(verdict('go test ./...', root, lookAt), /boxci run/, 'Go 整仓照旧上机器')
-  writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\n')
   assert.match(verdict('npm test', root, lookAt), /boxci run/, '没写 local：全量测试上机器')
-  mkdirSync(join(root, '.bruma'))
-  writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nstages:\n  test:\n    - npm test\n')
-  writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages:\n  test:\n    - npm test\n')
   assert.deepEqual(lookAt(root).local, [], 'project.yml 写了 stages：local 只认它的')
 })
 
-test('.boxci.yml 的阶段名', () => {
+test('Hook 识别行内 ci.stages，并只豁免配置为 local 的阶段', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-flow-ci-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: { stages: { test: npm test, build: npm run build }, local: [test] }\n')
+  assert.deepEqual(lookAt(root).stages, ['test', 'build'])
+  assert.deepEqual(lookAt(root).local, ['test'])
+  assert.equal(verdict('npm test', root, lookAt), null)
+  assert.match(verdict('npm run build', root, lookAt), /boxci run/)
+})
+
+test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量测试', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-ci-local-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.boxci.yml'), 'local: [test]\nstages: { test: npm test, obsolete: npm run obsolete }\n')
+  writeFileSync(join(root, '.bruma/project.yml'), 'description: demo\nintegration: none\nci: # independent\n  local: [lint]\n  stages:\n    test: npm test\n    lint: npm run lint\ncd: { publish: ./deploy.sh }\n')
+  const project = lookAt(root)
+  assert.deepEqual(project.stages, ['test', 'lint'])
+  assert.deepEqual(project.local, ['lint'])
+  assert.match(verdict('npm test', root, lookAt), /boxci run/)
+  assert.equal(verdict('npm run lint', root, lookAt), null)
+})
+
+test('project.yml 阶段名和本机阶段支持嵌套、行内与任意一致缩进', () => {
   assert.deepEqual(stagesOf('# 注释\nstages:\n  test:\n    - npm test\n  build:\n    - |\n      docker build .\nenv:\n  A: b\n'), ['test', 'build'])
+  assert.deepEqual(stagesOf('ci:\n  stages: { test: npm test, build: npm run build }\n  local: [test]\n'), ['test', 'build'])
+  assert.deepEqual(stagesOf('ci:\n    stages:\n        test:\n          - npm test\n        lint:\n          - npm run lint\n    local: [lint]\n'), ['test', 'lint'])
+  assert.deepEqual(localOf('ci:\n    stages: { test: npm test, lint: npm run lint }\n    local: [lint]\n'), ['lint'])
 })
 
 test('读真的仓库：接了 boxci、接了交付（origin 上有配置；只有工作区里有是说不准）、当前分支', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-'))
   const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   git('init', '-q', '-b', 'main')
-  writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
   mkdirSync(join(root, 'web'))
   const inner = lookAt(join(root, 'web'))
   assert.equal(inner.root, root)
   assert.deepEqual(inner.stages, ['test'])
-  assert.equal(inner.delivery(), false)
+  assert.equal(inner.delivery(), null)
   assert.equal(inner.branch(), 'main')
-  mkdirSync(join(root, '.bruma'))
+  rmSync(join(root, '.bruma/project.yml'))
+  assert.equal(lookAt(root).delivery(), false)
   writeFileSync(join(root, '.bruma', 'delivery.yml'), 'check: test\n')
   assert.equal(lookAt(root).delivery(), null)
   assert.equal(lookAt(tmpdir()), null)
@@ -715,7 +749,8 @@ test('远端交付只读取默认分支的 project.yml 原文；404 才回退旧
 test('作为 hook 运行：拦下退出码 2；输入坏了、出错一律放行；你设了 BRUMA_GUARD=off 整体放行', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-run-'))
   execFileSync('git', ['-C', root, 'init', '-q'])
-  writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
   const run = (input, env = {}) => spawnSync(process.execPath, [GUARD], { input, encoding: 'utf8', env: { ...process.env, HOME: root, ...env } })
   const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: root })
   const hit = run(input)
@@ -753,7 +788,8 @@ test('Alma 的项目线程：按线程编号问出项目目录，在那里判断
 test('作为 hook 运行：Alma 的项目线程真的去问 Alma，拦下时改写命令；不可疑的命令不去问', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-alma-'))
   execFileSync('git', ['-C', root, 'init', '-q'])
-  writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test:\n    - npm test\n')
+  mkdirSync(join(root, '.bruma'))
+  writeFileSync(join(root, '.bruma/project.yml'), 'stages:\n  test:\n    - npm test\n')
   const asked = []
   const server = createServer((request, response) => {
     asked.push(request.url)

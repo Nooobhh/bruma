@@ -63,7 +63,7 @@ const USAGE = `用法:
                                                退出码 3：要走完整流程但没给 PR 说明（分支已推上去，写好说明带 --body-file 再跑一次）
                                                退出码 5：代码改动超过 800 行（不算测试和文档），什么都没推；先拆开，拆不开带 --big "<理由>" 再跑
   bruma init [--description <一句话说明>]   在项目根下的项目里跑：没有 git 就建，没有 origin 就在 GitHub 上建私有仓库，
-                                               写好 .bruma/project.yml（旧的 .boxci.yml、delivery.yml 合进去）；全新的项目再铺好文档，
+                                               写好 .bruma/project.yml（合入旧的 .bruma/delivery.yml）；全新的项目再铺好文档，
                                                配置、两份 README、.gitignore 作为 main 上的第一个提交推上去（CLAUDE.md、ROADMAP 只留本机）；
                                                别的情况提交和开 PR 留给你
 

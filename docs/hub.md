@@ -42,14 +42,14 @@ notify: apprise                   # apprise：经收件服务交给 apprise 发�
 
 项目不必在开发早期接入交付。先保持项目自己的开发、测试和手动合并流程，等流程稳定后再逐个加入 `.bruma/project.yml`。接入前不要为了 Bruma 增加评估测试、JUnit 报告或发布配置。
 
-接入交付的项目放一份 `.bruma/project.yml`，不论上不上线；接哪些由你手动挑（12-15 起不再所有项目都接）。接入时在仓库根目录跑 `bruma init --description "<一句话>"`：没有 git 就建，没有 origin 就在 GitHub 上（gh 登录的账号下）建私有仓库，写好这份配置；旧项目跑它会把 `.boxci.yml`、`.bruma/delivery.yml` 合进来（注释照留）后删掉。全新的项目（本机还没有提交、GitHub 上还是空仓库）它再铺好文档（已有的不动）：README.md、README.zh-CN.md 和 `.gitignore` 跟配置一起作为 main 上的第一个提交推上去，CLAUDE.md、ROADMAP.md 只留本机、写进 `.gitignore`；main 从一开始就是默认分支，之后开分支写代码、`bruma ship` 照常交付。别的情况它只动本地文件，提交和开 PR 留给你。
+接入交付的项目放一份 `.bruma/project.yml`，不论上不上线；接哪些由你手动挑（12-15 起不再所有项目都接）。接入时在仓库根目录跑 `bruma init --description "<一句话>"`：没有 git 就建，没有 origin 就在 GitHub 上（gh 登录的账号下）建私有仓库，写好这份配置；旧项目跑它会把 `.bruma/delivery.yml` 合进来（注释照留）后删掉。全新的项目（本机还没有提交、GitHub 上还是空仓库）它再铺好文档（已有的不动）：README.md、README.zh-CN.md 和 `.gitignore` 跟配置一起作为 main 上的第一个提交推上去，CLAUDE.md、ROADMAP.md 只留本机、写进 `.gitignore`；main 从一开始就是默认分支，之后开分支写代码、`bruma ship` 照常交付。别的情况它只动本地文件，提交和开 PR 留给你。
 
 ```yaml
 description: acme 的 API 服务与管理后台   # 必填：研判靠它认出需求属于哪个项目
 # name: acme-router         # 不写就是相对 ~/Project 的路径，和开发线的名字一样
 # agent: codex                    # 这个项目的 herdr 会话默认用谁
 
-# 编译和测试：和原来的 .boxci.yml 一样写，boxci run <阶段> 读这里（写法见 boxci 技能）
+# 编译和测试：boxci run <阶段> 读这里（写法见 boxci 技能）
 env: { PNPM: npx -y pnpm@10.34.3 }
 stages:
   test: [npm test]
@@ -194,7 +194,7 @@ coding agent 只管开发到开出 PR，交付由 Mac 执行方单独跑。审�
 - 合并后没上线（拉代码时网络断、发布失败或超时）：定时查时接着发布最新合并的那个，它上线了更早的就只核对版本；发布失败隔 10 分钟再试，最多 3 次，第一次和试满时经 Alma 告诉你。
 - 合并后删掉 PR 的分支（只删本仓库里的），并把本机上那条分支和它的 worktree 也清掉：检出在 `.worktrees/` 里的把 worktree 挪进废纸篓（不直接删：里面被 .gitignore 忽略的 .env、本机配置删了找不回来），检出在主目录里的切回默认分支并跟上，再删本机分支。只清确实做完了的——有没提交的改动、合并后本机又多了提交、没有已合并 PR 的分支都不动。做完了、worktree 里却还有进程在用的（会话在里面跑的命令、后台等合并结果的循环、在这开的 herdr 会话）这一遍不清，留到下一遍，原因记在执行方日志里。每小时还会把各项目扫一遍，你在 GitHub 上手动合并的也清得到。`bruma ship` 直接合入的由它自己当场清，不查有没有进程在用：那是当场合并，没有在后台等合并结果的进程。中台派的工单分支在工单开着时不动；工单结束满半小时后，每小时那遍按同样的规矩清它的 worktree 和分支。
 
-哪些项目接入：你手动挑，12-15 起不再所有开发项目都接。开发项目照旧都托管在 GitHub 上你账号下的私有仓库（交付靠 PR 触发、进度记在 GitHub）；没接入的不审查、不自动合并发布、不切版本，中台也不往它派工单，要用 boxci 的写根目录的 `.boxci.yml`。不上线的不写 `publish`，审查过了合并就算交付完。
+哪些项目接入：你手动挑，12-15 起不再所有开发项目都接。开发项目照旧都托管在 GitHub 上你账号下的私有仓库（交付靠 PR 触发、进度记在 GitHub）；没接入的不审查、不自动合并发布、不切版本，中台也不往它派工单，只用 boxci 的可在本机 `.bruma/project.yml` 设 `integration: none` 并配置 `ci.stages`。不上线的不写 `publish`，审查过了合并就算交付完。
 
 交付配置写在 `.bruma/project.yml` 的 `delivery` 里（见上面“项目配置”）；仓库的默认分支上有这份文件就算接入交付。交付、扫描、拦截认的都是 GitHub 上设的默认分支：多数项目是 main；有的项目 main 留给上游仓库，默认分支另设一个（比如 `custom`），PR 就开到它、合并进它。还没迁的项目放的旧文件 `.bruma/delivery.yml` 照旧认，写法和 `delivery` 那一段一样。
 
@@ -206,7 +206,7 @@ coding agent 只管开发到开出 PR，交付由 Mac 执行方单独跑。审�
 2. 全新的项目 init 已经把配置推上 main，跳过这一步。已有代码的：开 PR 提交 project.yml、审查要点、发布脚本；要上线的发布后线上要能读到版本（提交号）。这个 PR 交付不接（main 上还没有配置），由你合并；已接入交付的旧项目迁配置的 PR 照常交付
 3. 不用改中台：合并后执行方下一轮扫描就把项目报上去。接入之前直接提交到 main 的不算绕过交付
 
-不再接入：默认分支上删掉 `.bruma/project.yml`，用 boxci 的把 `name`、`box`、`env`、`stages`、`local` 挪进根目录的 `.boxci.yml`，由你直推到默认分支（拦截不让 agent 推）；中台 hub.yml 的 `projects` 里还写着它的也删掉，不然中台照旧把它当成登记了的项目。执行方下一轮扫描就不再报它。
+不再接入：默认分支上删掉 `.bruma/project.yml`，只用 boxci 的把阶段保留在 Git 忽略的本机 `.bruma/project.yml`，设置 `integration: none`；中台 hub.yml 的 `projects` 里还写着它的也删掉，不然中台照旧把它当成登记了的项目。执行方下一轮扫描就不再报它。
 
 ## 现在的限制
 

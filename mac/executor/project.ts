@@ -1,6 +1,6 @@
 /**
  * 项目自己的配置 `.bruma/project.yml`：项目登记和 boxci 阶段始终独立于自动交付，只有显式填写非空 `delivery` 才启用交付。
- * `name`、`box`、`env`、`stages` 和原来的 `.boxci.yml` 一样写，boxci 直接读这几项、在跑的时候细查。
+ * boxci 读取 `ci` 下的配置，也兼容顶层的 `box`、`env`、`stages`、`local`。
  */
 import { Document, YAMLMap, isMap as isYamlMap, parse, parseDocument } from 'yaml'
 import { RulesError, parseAgent, type Agent } from '../../shared/agents.ts'
@@ -68,18 +68,9 @@ export function projectFields(raw: Record<string, unknown>, where: string): Proj
     ...(raw.delivery !== undefined && raw.delivery !== null && isMap(raw.delivery) && Object.keys(raw.delivery).length ? { delivery: raw.delivery } : {}) }
 }
 
-/**
- * 新写一份 project.yml：`description` 加上旧的 .boxci.yml（整段搬到顶层）和旧的 delivery.yml（放进 delivery），注释照留。
- * 旧文件写错的在这里就报出来，免得搬过去才发现。
- */
-export function composeProjectFile(input: { description: string; boxci?: string | undefined; delivery?: string | undefined }, local = false): string {
+/** 新写 project.yml 时保留旧 delivery.yml 的注释。 */
+export function composeProjectFile(input: { description: string; delivery?: string | undefined }, local = false): string {
   const doc = new Document({ description: input.description.trim() })
-  const root = doc.contents as unknown as { items: unknown[] }
-  if (input.boxci) {
-    const boxci = oldProjectMap(input.boxci, '.boxci.yml')
-    if (local) doc.set('ci', boxci)
-    else for (const pair of boxci?.items ?? []) root.items.push(pair)
-  }
   if (input.delivery) {
     const delivery = oldProjectMap(input.delivery, LEGACY_DELIVERY_FILE)
     if (delivery?.items.length) doc.set(local ? 'cd' : 'delivery', delivery)
@@ -127,7 +118,6 @@ export function composeLocalProjectFile(input: {
   description: string
   integration: 'none' | 'full' | 'ci' | 'cd'
   project?: string
-  boxci?: string
   delivery?: string
   check?: string
   publish?: string
@@ -141,14 +131,11 @@ export function composeLocalProjectFile(input: {
     const value = doc.get(key)
     return isYamlMap(value) && value.items.length > 0
   }
-  const hasCIStages = populated('ci') || doc.has('stages') || !!input.boxci
-  if (['ci', 'full'].includes(input.integration) && !populated('ci') && !doc.has('stages')) {
-    const ci = input.boxci && oldProjectMap(input.boxci, '.boxci.yml')
-    if (ci && ci.items.length) doc.set('ci', ci)
-    else if (input.check?.trim()) doc.set('ci', { stages: { test: [input.check.trim()] }, check: ['test'] })
-    else throw new ProjectError('接入 CI 需要有效的 .boxci.yml 或填写检查命令')
-  }
-  if (['ci', 'full'].includes(input.integration) && input.check?.trim() && hasCIStages) {
+  const enableCI = ['ci', 'full'].includes(input.integration)
+  if (enableCI && !populated('ci') && !doc.has('stages')) {
+    if (!input.check?.trim()) throw new ProjectError(`接入 CI 需要在 ${PROJECT_FILE} 配置阶段或填写检查命令`)
+    doc.set('ci', { stages: { test: [input.check.trim()] }, check: ['test'] })
+  } else if (enableCI && input.check?.trim()) {
     const ci = doc.get('ci')
     if (isYamlMap(ci)) ci.set('check', [input.check.trim()])
     else if (doc.has('stages')) {

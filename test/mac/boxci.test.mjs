@@ -30,10 +30,11 @@ test('配置文件：project.yml 用 stages 或 ci 声明 BoxCI 阶段', () => {
   const root = mkdtempSync(join(tmpdir(), 'boxci-project-'))
   try {
     writeFileSync(join(root, '.boxci.yml'), 'stages:\n  test: old\n')
-    assert.equal(configFile(root), join(root, '.boxci.yml'))
+    assert.throws(() => loadConfig(configFile(root)), /找不到配置文件 .*\.bruma\/project\.yml/)
+    assert.throws(() => loadConfig(join(root, '.boxci.yml')), /\.bruma\/project\.yml/)
     mkdirSync(join(root, '.bruma'))
     writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\ndelivery:\n  merge: squash\n')
-    assert.equal(configFile(root), join(root, '.boxci.yml'))
+    assert.throws(() => loadConfig(configFile(root)), /\.bruma\/project\.yml.*stages/)
     writeFileSync(join(root, '.bruma', 'project.yml'), 'description: 练手\nname: demo\nenv:\n  N: 1\nstages:\n  test: new\ndelivery:\n  check: test\n')
     assert.equal(configFile(root), join(root, '.bruma', 'project.yml'))
     assert.deepEqual(loadConfig(configFile(root)), { name: 'demo', env: { N: '1' }, stages: { test: ['new'] }, local: [] })

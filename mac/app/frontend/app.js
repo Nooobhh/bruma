@@ -303,6 +303,13 @@ function settingsDirty() {
   })
 }
 
+function showSettingsMode(mode) {
+  const hub = mode === 'hub'
+  for (const field of document.querySelectorAll('[data-hub-only]')) field.hidden = !hub
+  byId('projects-legend').textContent = hub ? '项目与安全' : '项目目录'
+  byId('projects-root-label').textContent = hub ? '项目根目录' : '默认项目目录'
+}
+
 function renderSettings(data) {
   settingsData = data
   for (const [id, value] of [['setting-mode', data.mode], ['setting-worker', data.worker], ['setting-host', data.host], ['setting-hub', data.hub],
@@ -311,15 +318,10 @@ function renderSettings(data) {
     ['setting-model-name', data.evaluate?.[0]?.model], ['setting-model-key', ''],
     ['setting-evaluation-box', data.evaluationBox]]) byId(id).value = value || ''
   for (const [id, value] of [['setting-owners', data.owners], ['setting-exclude', data.exclude], ['setting-production', data.production], ['setting-confirm-paths', data.confirmPaths]]) byId(id).value = (value || []).join('\n')
-  byId('model-secret-status').textContent = data.evaluate?.[0]?.env && data.secrets?.models?.[data.evaluate[0].env] ? 'API Key 已配置（存于 macOS 钥匙串）' : 'API Key 未配置'
-  const hub = data.mode === 'hub'
-  byId('setting-hub-field').hidden = !hub
-  byId('setting-tunnel-field').hidden = !hub
-  byId('setting-jev-key-field').hidden = !hub
-  byId('save-jev-api-key').hidden = !hub
-  byId('save-jev-api-key').hidden = !hub
+  showSettingsMode(data.mode)
+  byId('model-secret-status').textContent = data.evaluate?.[0]?.env && data.secrets?.models?.[data.evaluate[0].env] ? 'API Key 已配置' : 'API Key 未配置'
   byId('setting-cicd-enabled').checked = !!data.cicdEnabled
-  byId('secret-status').textContent = data.secrets?.jevApiKey ? '评估网关 API Key：已配置（存于 macOS 钥匙串）' : '评估网关 API Key：未配置'
+  byId('secret-status').textContent = data.secrets?.jevApiKey ? '评估网关 API Key：已配置' : '评估网关 API Key：未配置'
   byId('settings-restart').hidden = !data.needsRestart
 }
 
@@ -458,19 +460,13 @@ for (const button of document.querySelectorAll('[data-route]')) {
   })
 }
 byId('settings-refresh').addEventListener('click', refreshSettings)
-byId('setting-mode').addEventListener('change', event => {
-  const hub = event.target.value === 'hub'
-  byId('setting-hub-field').hidden = !hub
-  byId('setting-tunnel-field').hidden = !hub
-  byId('setting-jev-key-field').hidden = !hub
-  byId('save-jev-api-key').hidden = !hub
-})
+byId('setting-mode').addEventListener('change', event => showSettingsMode(event.target.value))
 byId('settings-form').addEventListener('submit', async event => {
   event.preventDefault()
   try {
     const saved = await service('SaveSettings', settingsInput())
     renderSettings(saved)
-    showError({ message: '设置已保存，重启 Bruma.app 后生效' })
+    showError({ message: '设置已保存' })
   } catch (error) { showError(error) }
 })
 byId('save-model-api-key').addEventListener('click', async () => {
@@ -484,7 +480,7 @@ byId('save-model-api-key').addEventListener('click', async () => {
     await service('SetSecret', account, value)
     byId('setting-model-key').value = ''
     renderSettings({ ...saved, secrets: { ...saved.secrets, models: { ...saved.secrets?.models, [account]: true } }, needsRestart: true })
-    showError({ message: '评估模型 API Key 已保存到 macOS 钥匙串' })
+    showError({ message: '评估模型 API Key 已保存到本机密钥文件（0600 权限，不写入仓库和环境变量）' })
   } catch (error) { showError(error) }
 })
 byId('save-jev-api-key').addEventListener('click', async () => {
@@ -498,7 +494,7 @@ byId('save-jev-api-key').addEventListener('click', async () => {
       settingsData.needsRestart = true
     }
     byId('settings-restart').hidden = false
-    showError({ message: '中台评估 API Key 已保存到 macOS 钥匙串' })
+    showError({ message: '中台评估 API Key 已保存到本机密钥文件（0600 权限，不写入仓库和环境变量）' })
   } catch (error) { showError(error) }
 })
 byId('cicd-toggle').addEventListener('click', async () => {

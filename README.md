@@ -10,7 +10,7 @@ You use coding agents such as Claude Code or Codex on a Mac and want one local W
 - **Agents develop normally.** They can commit, push a feature branch, and create or reuse a pull request.
 - **Projects opt in locally.** Bruma registers a repository and stores its CI/CD settings in an ignored `.bruma/` directory.
 - **Delivery is evidence-based.** One evaluation model generates behavioral tests; the Worker runs them against the base and merge snapshots before it proceeds.
-- **The Worker stays local.** It runs without a hub, SSH tunnel, or Alma. Project secrets stay in macOS Keychain.
+- **The Worker stays local.** It runs without a hub, SSH tunnel, or Alma. Model API keys stay outside your repositories.
 
 The legacy hub mode remains in the codebase for later refactoring, but it is not part of the standalone Worker workflow.
 
@@ -91,7 +91,7 @@ Until that integration is implemented and installed, do not assume an Agent-side
 
 Project CI configuration lives in the ignored `.bruma/project.yml`. A project can define local or remote stages, a check stage, and an evaluation stage. The evaluation model receives PR context and selected reference materials, but no tools or project secrets. The Worker runs the generated tests against the base and merge snapshots and records the evidence.
 
-Model credentials are stored in macOS Keychain, not in the project directory. `.gitignore` prevents Git tracking but is not a process-level security boundary for the same user.
+Model credentials are stored in `~/.local/share/bruma/secrets.json` (a plaintext file with mode `0600`), not in the project directory. `.gitignore` prevents Git tracking but is not a process-level security boundary for the same user.
 
 ## boxci
 

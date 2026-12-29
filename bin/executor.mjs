@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 
 const { values } = parseArgs({ options: { settings: { type: 'string' } } })
 if (!values.settings) { console.error('用法：executor.mjs --settings <设置文件>'); process.exit(2) }
-// 应用把同一次启动的设置和钥匙串密钥经标准输入传给执行方。密钥只给模型调用，不写进 process.env。
+// 应用把同一次启动的设置和模型密钥经标准输入传给执行方。密钥只给模型调用，不写进 process.env。
 const launch = process.env.BRUMA_APP_INPUT === '1' ? JSON.parse(readFileSync(0, 'utf8')) : undefined
 delete process.env.BRUMA_APP_INPUT
 const settings = launch?.settings ?? JSON.parse(readFileSync(values.settings, 'utf8'))

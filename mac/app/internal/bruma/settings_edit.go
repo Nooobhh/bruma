@@ -11,23 +11,23 @@ import (
 
 // EditableSettings exposes the user-managed subset of executor.json.
 type EditableSettings struct {
-	Mode           string            `json:"mode"`
-	Worker         string            `json:"worker"`
-	Host           string            `json:"host"`
-	Hub            string            `json:"hub,omitempty"`
-	Tunnel         *Tunnel           `json:"tunnel,omitempty"`
-	WorkRoot       string            `json:"workRoot"`
-	ProjectsRoot   string            `json:"projectsRoot"`
-	Owners         []string          `json:"owners"`
-	Exclude        []string          `json:"exclude"`
-	Production     []string          `json:"production"`
-	ModelBaseURL   string            `json:"modelBaseURL"`
-	Evaluate       []EvaluationModel `json:"evaluate"`
-	EvaluationBox  string            `json:"evaluationBox"`
-	ConfirmPaths   []string          `json:"confirmPaths"`
-	CICDEnabled    bool              `json:"cicdEnabled"`
-	Secrets        SecretStatus      `json:"secrets"`
-	NeedsRestart   bool              `json:"needsRestart"`
+	Mode          string            `json:"mode"`
+	Worker        string            `json:"worker"`
+	Host          string            `json:"host"`
+	Hub           string            `json:"hub,omitempty"`
+	Tunnel        *Tunnel           `json:"tunnel,omitempty"`
+	WorkRoot      string            `json:"workRoot"`
+	ProjectsRoot  string            `json:"projectsRoot"`
+	Owners        []string          `json:"owners"`
+	Exclude       []string          `json:"exclude"`
+	Production    []string          `json:"production"`
+	ModelBaseURL  string            `json:"modelBaseURL"`
+	Evaluate      []EvaluationModel `json:"evaluate"`
+	EvaluationBox string            `json:"evaluationBox"`
+	ConfirmPaths  []string          `json:"confirmPaths"`
+	CICDEnabled   bool              `json:"cicdEnabled"`
+	Secrets       SecretStatus      `json:"secrets"`
+	NeedsRestart  bool              `json:"needsRestart"`
 }
 
 type SecretStatus struct {
@@ -36,21 +36,21 @@ type SecretStatus struct {
 }
 
 type SettingsInput struct {
-	Mode           string            `json:"mode"`
-	Worker         string            `json:"worker"`
-	Host           string            `json:"host"`
-	Hub            string            `json:"hub"`
-	Tunnel         *Tunnel           `json:"tunnel"`
-	WorkRoot       string            `json:"workRoot"`
-	ProjectsRoot   string            `json:"projectsRoot"`
-	Owners         []string          `json:"owners"`
-	Exclude        []string          `json:"exclude"`
-	Production     []string          `json:"production"`
-	ModelBaseURL   string            `json:"modelBaseURL"`
-	Evaluate       []EvaluationModel `json:"evaluate"`
-	EvaluationBox  string            `json:"evaluationBox"`
-	ConfirmPaths   []string          `json:"confirmPaths"`
-	CICDEnabled    bool              `json:"cicdEnabled"`
+	Mode          string            `json:"mode"`
+	Worker        string            `json:"worker"`
+	Host          string            `json:"host"`
+	Hub           string            `json:"hub"`
+	Tunnel        *Tunnel           `json:"tunnel"`
+	WorkRoot      string            `json:"workRoot"`
+	ProjectsRoot  string            `json:"projectsRoot"`
+	Owners        []string          `json:"owners"`
+	Exclude       []string          `json:"exclude"`
+	Production    []string          `json:"production"`
+	ModelBaseURL  string            `json:"modelBaseURL"`
+	Evaluate      []EvaluationModel `json:"evaluate"`
+	EvaluationBox string            `json:"evaluationBox"`
+	ConfirmPaths  []string          `json:"confirmPaths"`
+	CICDEnabled   bool              `json:"cicdEnabled"`
 }
 
 func (s *DashboardService) editableFrom(raw map[string]any) EditableSettings {
@@ -100,7 +100,7 @@ func (s *DashboardService) markNeedsRestart() {
 
 func (s *DashboardService) SetSecret(account, value string) error {
 	if s.Models.Store == nil {
-		return fmt.Errorf("当前系统没有可用的 macOS 钥匙串")
+		return fmt.Errorf("本机密钥文件不可用（需 0600 权限，不写入仓库和环境变量）")
 	}
 	if strings.TrimSpace(value) == "" {
 		return fmt.Errorf("密钥不能为空")
@@ -138,12 +138,6 @@ func (s *DashboardService) SaveSettings(input SettingsInput) (EditableSettings, 
 	}
 	if err := validateSettingsInput(input); err != nil {
 		return EditableSettings{}, err
-	}
-	if s.Settings.Mode == "hub" && input.Mode == "standalone" {
-		return EditableSettings{}, fmt.Errorf("不能在运行中的中台 Worker 上切换到本机模式，请先停止 Bruma.app 后用 bruma app install 切换")
-	}
-	if s.Settings.Mode == "standalone" && input.Mode == "hub" {
-		return EditableSettings{}, fmt.Errorf("不能在运行中的本机 Worker 上切换到中台模式，请先停止 Bruma.app 后用 bruma app install 切换")
 	}
 	raw, err := readSettingsObject(s.SettingsPath)
 	if err != nil {
@@ -195,13 +189,13 @@ func putEditable(raw map[string]any, input SettingsInput) {
 	raw["modelBaseURL"] = input.ModelBaseURL
 	delete(raw, "criticModel")
 	delete(raw, "criticFallback")
-	raw["owners"] = input.Owners
-	raw["exclude"] = input.Exclude
-	raw["production"] = input.Production
 	raw["evaluate"] = input.Evaluate
-	raw["evaluationBox"] = input.EvaluationBox
-	raw["confirmPaths"] = input.ConfirmPaths
 	if input.Mode == "hub" {
+		raw["owners"] = input.Owners
+		raw["exclude"] = input.Exclude
+		raw["production"] = input.Production
+		raw["evaluationBox"] = input.EvaluationBox
+		raw["confirmPaths"] = input.ConfirmPaths
 		raw["hub"] = input.Hub
 		if input.Tunnel == nil {
 			delete(raw, "tunnel")
@@ -211,6 +205,11 @@ func putEditable(raw map[string]any, input SettingsInput) {
 	} else {
 		delete(raw, "hub")
 		delete(raw, "tunnel")
+		delete(raw, "owners")
+		delete(raw, "exclude")
+		delete(raw, "production")
+		delete(raw, "confirmPaths")
+		delete(raw, "evaluationBox")
 	}
 }
 
@@ -241,6 +240,26 @@ func validateSettingsInput(input SettingsInput) error {
 		}
 	}
 	return nil
+}
+
+// 每次打开登记对话框都读已保存的目录，不依赖应用启动时的快照。
+func PickerDirectory(settingsPath, home string) string {
+	raw, _ := readSettingsObject(settingsPath)
+	root, _ := raw["projectsRoot"].(string)
+	root = strings.TrimSpace(root)
+	switch {
+	case root == "":
+		root = filepath.Join(home, "Project")
+	case root == "~":
+		return home
+	case !filepath.IsAbs(root):
+		root = filepath.Join(home, strings.TrimPrefix(root, "~/"))
+	}
+	root = filepath.Clean(root)
+	if info, err := os.Stat(root); err == nil && info.IsDir() {
+		return root
+	}
+	return home
 }
 
 func readSettingsObject(path string) (map[string]any, error) {

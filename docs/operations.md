@@ -36,7 +36,7 @@
 
 独立安装只更新已经存在的 hook 脚本，不替你挂新 hook。已加载旧脚本的后台进程不受文件替换影响；从旧版切换前要等它们退出。新版补发每批发送前都核对模式；已发出的请求不能撤回，成功确认的批次照常清理，未发的留在本机。要安装或整理挂载再运行 `bruma hooks install`；独立模式只保留本机交接和检查，不挂 Alma、不自动唤醒、不上传进度或补发旧记录。公开仓库推送保护仍会在装 hook 时查 GitHub。
 
-**本机项目。** 常驻进程启动时发现一次，此后每轮结束约 90 秒再查，范围为 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库和从 Bruma.app 明确登记的仓库，不进入 `exclude` 目录。项目页和概览只显示已登记或已注销的项目；点击「登记新项目」后，macOS 原生目录选择器默认从用户主目录 `~/` 打开。选定目录后只检查该仓库，不遍历磁盘；取消选择不会写入配置，保存登记时才修改项目配置。`bruma project list` 可查看 Worker 范围内的发现状态。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub `owners` 和仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
+**本机项目。** 独立 Worker 启动时读取手动登记清单，此后每轮结束约 90 秒复查清单。首次升级时从 `projectsRoot`（默认 `~/Project`）下两层非隐藏主仓库补录已有 `.bruma/project.yml` 或 `.bruma/project.yml.disabled` 的项目，写入 `project-paths/.migrated` 后不再扫描项目根。项目页和概览只显示已登记或已注销的项目；点击「登记新项目」后，macOS 原生目录选择器默认从用户主目录 `~/` 打开。选定目录后只检查该仓库，不遍历磁盘；取消选择不会写入配置，保存登记时才修改项目配置。`bruma project list` 可查看 Worker 范围内的发现状态。按 `git remote get-url origin` 给出的实际拉取地址（首条 URL，展开 `insteadOf`）核对 GitHub 仓库身份。相同 `owner/repo` 的副本可以仅登记，但不能接入 CI/CD；接入后每轮会重查仓库身份、登记状态和配置。`project list` 本身不联网：项目行取本机 `origin/HEAD`，没有就显示未知；标为 GitHub 的分支和提交来自常驻进程最近一次核实。
 
 ```sh
 bruma project register --description "一句话说明项目"  # 在仓库或其 worktree 内运行，也可以显式给目录
@@ -50,7 +50,9 @@ bruma pending                                          # 查看等待本机裁�
 ```
 
 首次登记只写主仓库的 `.bruma/project.yml`，不建远端、不推送。独立模式安装 hook 或登记时会给 Git 全局忽略追加 `.bruma/`；这也影响其他仓库，切回中台不会自动移除。私有项目配置必须未被 Git 跟踪，并确保整个 `.bruma/` 被忽略。共享的 `.bruma/review.md` 可以随代码跟踪。两份配置并存、配置损坏时先备份并人工修复。
-扫描范围外的登记仓库路径写在本机 `executor.json` 旁的 `project-paths/`，供常驻 Worker 发现。注销时从本机发现清单移除，但项目里的配置会保留为 `.disabled`。
+登记时将主仓库真实路径写入本机 `executor.json` 旁的 `project-paths/`。注销保留路径和 `.disabled` 配置，可从列表恢复。独立模式的构建、提交标题和 worktree 位置规则只约束已登记项目。
+
+仅登记不联网。登记 CI/CD（含骨架）或确认启用时，用本机 `gh` 查询当前账号和目标仓库的写权限。无写权限时先 fork 并切换 origin，或选 `none`。有写权限但仓库属于其他人或组织时，在 Bruma.app 二次确认，或核对目标后在命令末尾加 `--confirm-external-owner`。确认启用后，批准记录保存在 `approved-configs.json`，定时准入不重复查询权限。
 
 - 已有 `.bruma/delivery.yml`：用 `bruma project migrate --description "一句话说明项目"`，校验后备份到 `.bruma/delivery.yml.bak`，保留原件。目标或备份冲突不会覆盖。
 - Git 已跟踪 `.bruma/project.yml` 或 `.bruma/delivery.yml`：核对后给迁移命令加 `--untrack`，只取消对应配置的跟踪，检查 `git diff --cached`；不会提交或清除历史。已有 `project.yml` 只备份到 `project.yml.bak` 并原样保留，不需要再给说明。
@@ -149,8 +151,8 @@ bruma app remove       # 停掉、不再自启（执行方和通道一起停）
 ```
 
 - `projectsRoot`：默认 `~/Project`。两种模式下，设置和 `--projects-root` 的相对路径都从当前用户的 `HOME` 算，不随命令所在目录变化；`code` 与 `~/code` 等价，软链按目标目录认。显式安装参数写为绝对路径；升级不改写已有相对值。若旧设置依赖某个工作目录，请改用绝对路径。
-- `owners`：你的 GitHub 账号，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
-- `exclude`：项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
+- `owners`：不限制独立 Worker 登记或接入。中台模式下，origin 在这些账号下的仓库才算你的（同步、接交付、提交标题要英文）；不写就是 GitHub 上的都算。`bruma init` 把新仓库建在 gh 登录的账号下，写了 owners 的话这个账号要在里面，不在就不建、由你定建在哪。
+- `exclude`：不影响独立 Worker 登记或 Hook。中台模式下，项目根下不算开发项目的目录（相对项目根或绝对路径），不同步、不接交付、拦截也不管它的提交和编译。
 - `production`：线上机器的 SSH 主机名，中台派的工单会话连不得；不写就不拦。
 - `evaluate`：只配置一个评估模型。为兼容旧配置仍使用数组，只读取第一项，保存设置时只保留这一项。`model` 是网关模型名，`env` 是钥匙串账户名，旧安装也可从同名环境变量或 `jev.env` 读取密钥。API 地址使用 `modelBaseURL`，未设置时读取 `JEV_BASE_URL`。
 - `evaluationBox`：评估检查使用的执行目标，默认 `worker`。

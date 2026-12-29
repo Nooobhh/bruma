@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DELIVERY_FILES, DOCS, FREE_DOCS, almaWorkspace, busyTerminals, classify, dispatchRecords, dispatchesIn, leadRegistry, leadThreads, localOf, lookAt, mainOf, noteDispatches, paneParent, paneTicket, pushesIn, remoteDelivery, respond, split, stagesOf, suspicious, terminalOf, upstreamOf, verdict } from '../../mac/hooks/guard.mjs'
+import { DELIVERY_FILES, DOCS, FREE_DOCS, almaWorkspace, busyTerminals, classify, dispatchRecords, dispatchesIn, leadRegistry, leadThreads, localOf, localLook, lookAt, mainOf, noteDispatches, paneParent, paneTicket, pushesIn, remoteDelivery, respond, split, stagesOf, suspicious, terminalOf, upstreamOf, verdict } from '../../mac/hooks/guard.mjs'
 import { dispatchOf, listDispatches, noteDispatch } from '../../mac/hooks/handoff.mjs'
 
 const GUARD = new URL('../../mac/hooks/guard.mjs', import.meta.url).pathname
@@ -851,4 +851,16 @@ test('独立模式：配置确认只能由用户执行，允许起草和查询',
     assert.equal(verdict(command, '/work', local), null)
   }
   assert.equal(verdict('bruma project confirm', '/work', look), null)
+})
+
+test('独立模式：构建、标题和工作树规则仅看主仓库登记，不看位置或开关', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'guard-local-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, '.git'))
+  const commands = ['go build ./...', 'git commit -m bad', 'git worktree add ../sibling']
+  for (const registered of [false, true]) {
+    const { look, remote } = localLook({ projects: root }, () => registered ? [{ path: root, delivery: false }] : [])
+    for (const command of commands) assert.equal(!!verdict(command, root, look, remote), registered, command)
+    assert.equal(verdict('git worktree add .worktrees/test', root, look, remote), null)
+  }
 })

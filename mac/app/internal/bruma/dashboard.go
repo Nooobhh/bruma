@@ -170,13 +170,13 @@ func (s *DashboardService) InspectProject(path string) (DashboardProject, error)
 	return s.projectRequest(path, map[string]any{"action": "inspect-project"})
 }
 
-func (s *DashboardService) RegisterProject(path, description, integration, check, publish string, draft bool) (DashboardProject, error) {
-	return s.projectRequest(path, map[string]any{"action": "register-project", "draft": draft,
+func (s *DashboardService) RegisterProject(path, description, integration, check, publish string, draft, confirmExternalOwner bool) (DashboardProject, error) {
+	return s.projectRequest(path, map[string]any{"action": "register-project", "draft": draft, "confirmExternalOwner": confirmExternalOwner,
 		"description": description, "integration": integration, "check": check, "publish": publish})
 }
 
-func (s *DashboardService) ConfirmProject(path, revision, repo string) (DashboardProject, error) {
-	return s.projectRequest(path, map[string]any{"action": "confirm-project", "revision": revision, "repo": repo})
+func (s *DashboardService) ConfirmProject(path, revision, repo string, confirmExternalOwner bool) (DashboardProject, error) {
+	return s.projectRequest(path, map[string]any{"action": "confirm-project", "revision": revision, "repo": repo, "confirmExternalOwner": confirmExternalOwner})
 }
 
 func (s *DashboardService) projectRequest(path string, request map[string]any) (DashboardProject, error) {

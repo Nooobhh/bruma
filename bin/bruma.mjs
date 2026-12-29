@@ -41,11 +41,11 @@ const USAGE = `用法:
   bruma health                                 独立模式看本机进程、版本、心跳和扫描状态；中台模式核对双方版本
 
   本机独立模式：
-  bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--draft] [--check <阶段名或命令>] [--publish <命令>]
+  bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--draft] [--confirm-external-owner] [--check <阶段名或命令>] [--publish <命令>]
                                                 登记项目并选择 CI/CD 能力
   bruma project unregister [目录]               注销，保留配置
-  bruma project migrate [目录] [--description <说明>] [--untrack]  备份并迁移旧配置，取消跟踪需显式确认
-  bruma project confirm [目录]                 用户核对配置后确认启用；register --draft 只创建待补全骨架
+  bruma project migrate [目录] [--description <说明>] [--untrack] [--confirm-external-owner]  备份并迁移旧配置，取消跟踪需显式确认
+  bruma project confirm [目录] [--confirm-external-owner]  用户核对配置后确认启用；register --draft 只创建待补全骨架
   bruma project list                           本机发现、登记状态和配置问题
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
   bruma ship <owner/repo#PR> [--wait]          将已有 PR 交给本机 Worker；--wait 等待执行完成
@@ -105,7 +105,7 @@ const { values: flags, positionals } = (() => {
         id: { type: 'string' }, title: { type: 'string' }, conversation: { type: 'string' },
         mode: { type: 'string' }, worker: { type: 'string' }, host: { type: 'string' }, session: { type: 'string' }, branch: { type: 'string' }, directory: { type: 'string' },
         question: { type: 'string' }, option: { type: 'string', multiple: true }, default: { type: 'string' }, reason: { type: 'string' }, agent: { type: 'string' }, 'work-root': { type: 'string' }, 'projects-root': { type: 'string' }, tunnel: { type: 'string' },
-        project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' }, untrack: { type: 'boolean' }, draft: { type: 'boolean' },
+        project: { type: 'string' }, peek: { type: 'boolean' }, description: { type: 'string' }, untrack: { type: 'boolean' }, 'confirm-external-owner': { type: 'boolean' }, draft: { type: 'boolean' },
         integration: { type: 'string' }, check: { type: 'string' }, publish: { type: 'string' },
         full: { type: 'boolean' }, dry: { type: 'boolean' }, wait: { type: 'boolean' }, message: { type: 'string' }, 'body-file': { type: 'string' }, title: { type: 'string' }, big: { type: 'string' },
         head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' }, reject: { type: 'boolean' },
@@ -504,6 +504,7 @@ async function localCommand() {
   if (command === 'project' && ['register', 'migrate'].includes(action)) allowed.push('description')
   if (command === 'project' && action === 'register') allowed.push('integration', 'check', 'publish', 'draft')
   if (command === 'project' && action === 'migrate') allowed.push('untrack')
+  if (command === 'project' && ['register', 'confirm', 'migrate'].includes(action)) allowed.push('confirm-external-owner')
   if (command === 'ship') allowed.push('wait')
   const invalid = Object.keys(flags).find(key => !allowed.includes(key))
   if (invalid) throw new UsageError(`bruma ${command} ${action} 不接受 --${invalid}`)
@@ -512,8 +513,9 @@ async function localCommand() {
     if (arg !== 'status') setWorkerEnabled(arg === 'on', SETTINGS)
   } else if (action !== 'list') {
     if (rest.length > 2 || !['register', 'unregister', 'confirm', 'migrate'].includes(action)) throw new UsageError('用法：bruma project register|unregister|confirm|migrate [目录]')
-    const result = action === 'confirm' ? await confirmProject(settings, arg ?? process.cwd(), { settingsPath: SETTINGS })
-      : await changeProject(settings, action, arg ?? process.cwd(), { ...flags, settingsPath: SETTINGS })
+    const options = { ...flags, settingsPath: SETTINGS, confirmExternalOwner: flags['confirm-external-owner'] }
+    const result = action === 'confirm' ? await confirmProject(settings, arg ?? process.cwd(), options)
+      : await changeProject(settings, action, arg ?? process.cwd(), options)
     writeFileSync(join(dirname(SETTINGS), 'projects.changed'), '', { mode: 0o600 })
     return show(result, `${result.repo ?? result.name}：${result.message}（${result.path}）`)
   } else if (rest.length !== 1) throw new UsageError('用法：bruma project list')

@@ -28,7 +28,7 @@ export function localHealth(path, settings) {
 }
 
 // 进程实例和在途表跨热换不变，加载批次只在成功启动时更新。
-export function standalone(path, settings, version, instance, { shared = scheduling(), modelEnv, ...io } = {}) {
+export function standalone(path, settings, version, instance, { shared = scheduling(), modelEnv, gh, ...io } = {}) {
   const { repo, worker, host } = settings
   const file = fileOf(path), temp = `${file}.${process.pid}`
   const generation = randomUUID()
@@ -65,7 +65,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
           return { project: await inspectProject(settings, request.path, path) }
         }
         if (request?.action === 'confirm-project' && typeof request.path === 'string') {
-          const project = await confirmProject(settings, request.path, { settingsPath: path, revision: request.revision, repo: request.repo })
+          const project = await confirmProject(settings, request.path, { settingsPath: path, revision: request.revision, repo: request.repo,
+            gh, confirmExternalOwner: request.confirmExternalOwner === true })
           void refresh()
           return { project }
         }
@@ -75,6 +76,7 @@ export function standalone(path, settings, version, instance, { shared = schedul
           const project = await changeProject(settings, action, request.path, {
             description: request.description, integration: request.integration, check: request.check,
             publish: request.publish, draft: request.draft === true, settingsPath: path,
+            gh, confirmExternalOwner: request.confirmExternalOwner === true,
           })
           void refresh()
           return { project }

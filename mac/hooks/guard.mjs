@@ -839,8 +839,23 @@ function yamlList(text, key) {
 
 // 无独立 Worker 登记信息时，从当前层的简单 YAML 或行内映射读机器名。
 function boxOf(section) {
-  const key = section.startsWith('{') ? /[{,]\s*box:\s*['"]?([\w.-]+)/ : /^box:[ \t]*['"]?([\w.-]+)/m
-  return key.exec(section)?.[1]
+  if (!section.startsWith('{')) return /^box:[ \t]*["']?([\w.-]+)/m.exec(section)?.[1]
+  const body = section.slice(1, section.lastIndexOf('}'))
+  let depth = 0, quote = '', start = 0
+  const entries = []
+  for (let i = 0; i <= body.length; i++) {
+    const char = body[i]
+    if (quote) { if (char === quote && body[i - 1] !== '\\') quote = ''; continue }
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '{') depth++
+    else if (char === '}') depth--
+    else if ((char === ',' && depth === 0) || i === body.length) {
+      entries.push(body.slice(start, i))
+      start = i + 1
+    }
+  }
+  const entry = entries.find(value => /^\s*["']?box["']?\s*:/.test(value))
+  return entry && /^\s*["']?box["']?\s*:\s*["']?([\w.-]+)/.exec(entry)?.[1]
 }
 
 /** project.yml 里声明在本机跑的轻阶段，支持顶层和 ci 下的 local。 */

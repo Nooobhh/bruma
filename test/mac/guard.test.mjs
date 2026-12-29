@@ -677,6 +677,24 @@ test('Hook 识别行内 ci.stages，并只豁免配置为 local 的阶段', () =
   assert.match(verdict('npm run build', root, lookAt), /boxci run/)
 })
 
+test('Hook 只从 ci 顶层读取 box，且识别带引号的键和值', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bruma-guard-box-scope-'))
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  mkdirSync(join(root, '.bruma'))
+  const file = join(root, '.bruma/project.yml')
+  for (const [config, expected] of [
+    ['ci: { env: { box: local }, box: remote-machine, stages: { test: npm test } }', 'remote-machine'],
+    ['ci: { env: { box: remote-machine }, stages: { test: npm test } }', undefined],
+    ['ci: { "box": "remote-machine", stages: { test: npm test } }', 'remote-machine'],
+    ["ci: { 'box': 'remote-machine', stages: { test: npm test } }", 'remote-machine'],
+  ]) {
+    writeFileSync(file, config)
+    const project = lookAt(root)
+    assert.equal(project.box, expected, config)
+    assert.equal(verdict('npm test', root, lookAt) !== null, expected === 'remote-machine', config)
+  }
+})
+
 test('ci.local 只豁免对应的 npm 阶段，不放行未标成本机的全量测试', () => {
   const root = mkdtempSync(join(tmpdir(), 'bruma-guard-ci-local-'))
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })

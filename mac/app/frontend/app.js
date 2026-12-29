@@ -213,15 +213,13 @@ function updateRegisterForm() {
   const draft = usesCI && !selectedProject.configuredEvaluate
   byId('draft-hint').hidden = !draft
   byId('register-submit').textContent = draft ? '保存为骨架待补全' : '保存'
-  const hasDelivery = !hasCD && selectedProject.hasDelivery
   byId('register-error').hidden = true
   byId('check-field').hidden = draft || !usesCI || hasCI
-  byId('publish-field').hidden = draft || !usesCD || hasCD || hasDelivery
+  byId('publish-field').hidden = draft || !usesCD || hasCD
   byId('register-check').required = !byId('check-field').hidden
   byId('register-publish').required = !byId('publish-field').hidden
   byId('register-hint').textContent = draft ? '' : [
     !selectedProject.repo && '当前是纯本地仓库，未配置 GitHub origin；可登记，但不能启用 PR 型 CI/CD',
-    usesCD && hasDelivery && '将导入 .bruma/delivery.yml',
     usesCI && hasCI && '保留检查阶段 ' + selectedProject.checkStages.join('、'),
     usesCI && selectedProject.configuredCI && !hasCI && '填写现有 CI 检查阶段名',
     usesCI && '启用 CI 要求项目配置包含评估阶段（ci.evaluate）与本机评估模型',

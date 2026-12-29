@@ -8,7 +8,7 @@ import { settingsFile } from '../hooks/settings.mjs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { candidates, checked, configHint, checkIgnored, checkTracking, disabled, git, inspect, localConfig, present, projectInfo, projectRoot, readWorker, rememberProject, switchFile } from '../executor/local-projects.mjs'
 import { approveProjectConfig, clearApprovedConfig, readApprovedConfig } from '../executor/config-approval.mjs'
-import { composeDraftProjectFile, LEGACY_DELIVERY_FILE, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
+import { composeDraftProjectFile, PROJECT_FILE, composeLocalProjectFile, composeProjectFile } from '../executor/project.ts'
 
 export function setWorkerEnabled(enabled, settingsPath) {
   const file = switchFile(settingsPath)
@@ -46,37 +46,20 @@ function move(from, to) {
   unlinkSync(from)
 }
 
-async function migrate(root, state, { description, untrack }) {
-  const { file, tracked } = state
+async function migrate(root, { file, tracked, source }, { untrack }) {
   if (file === disabled) throw new Error(`已注销，请先核对并恢复 ${disabled}`)
-  if (tracked.length && !untrack) throw new Error(`已跟踪 ${tracked.join('、')}，请核对后显式加 --untrack`)
-  if (file && !tracked.includes(file)) throw new Error(`${PROJECT_FILE} 已存在，不覆盖；旧顶层格式可直接使用`)
-  const sources = new Map()
-  for (const name of file ? [file, ...tracked.filter(path => path !== file)] : [LEGACY_DELIVERY_FILE]) {
-    if (present(join(root, name))) sources.set(name, readFileSync(join(root, name)))
-  }
-  if (!sources.size || tracked.some(path => !sources.has(path))) throw new Error('没有可迁移的旧配置或已跟踪文件缺失，请核对工作区')
-  if (tracked.length && await git(root, ['diff', '--cached', '--name-only', '--', ...tracked])) throw new Error('旧配置有暂存改动，请先处理，未改索引')
-  let text
-  if (!file) {
-    if (!description?.trim()) throw new Error('从旧文件迁移需要 --description')
-    const delivery = sources.get(LEGACY_DELIVERY_FILE).toString()
-    text = composeProjectFile({ description, delivery }, true)
-    if (!localConfig(text).cd) throw new Error('旧配置为空，请先核对原件')
-  }
-  const backups = new Map()
-  for (const [path, data] of sources) {
-    const backup = join(root, `${path}.bak`)
-    if (present(backup)) throw new Error(`${backup} 已存在，先核对备份，不覆盖`)
-    backups.set(backup, data)
-  }
-  for (const [path, data] of backups) create(path, data)
-  if (tracked.length) await git(root, ['rm', '--cached', '--', ...tracked])
-  if (text) create(join(root, PROJECT_FILE), text)
-  return `已迁移，原件保留，备份：${[...backups.keys()].join('、')}${tracked.length ? '；取消跟踪已暂存，请核对 git diff --cached' : ''}`
+  if (!file) throw new Error(`没有可迁移的 ${PROJECT_FILE}，请核对工作区`)
+  if (!tracked.includes(file)) throw new Error(`${PROJECT_FILE} 已存在，不覆盖；旧顶层格式可直接使用`)
+  if (!untrack) throw new Error(`已跟踪 ${file}，请核对后显式加 --untrack`)
+  if (await git(root, ['diff', '--cached', '--name-only', '--', file])) throw new Error('配置有暂存改动，请先处理，未改索引')
+  const backup = join(root, `${file}.bak`)
+  if (present(backup)) throw new Error(`${backup} 已存在，先核对备份，不覆盖`)
+  create(backup, source)
+  await git(root, ['rm', '--cached', '--', file])
+  return `已迁移，原件保留，备份：${backup}；取消跟踪已暂存，请核对 git diff --cached`
 }
 
-function registration(root, state, options) {
+function registration(state, options) {
   const { description, integration, check, publish } = options
   if (options.draft === true) {
     if (!description?.trim() && !state.config?.description) throw new Error('首次登记需要 --description "一句话说明项目"')
@@ -86,18 +69,12 @@ function registration(root, state, options) {
   if (integration === undefined) {
     if (check || publish) throw new Error('请用 --integration 选择接入方式')
     if (state.file) return
-    if (present(join(root, LEGACY_DELIVERY_FILE))) {
-      throw new Error('发现旧配置，请用 project migrate 迁移，或加 --integration none 仅登记')
-    }
   } else if (!['none', 'ci', 'cd', 'full'].includes(integration)) throw new Error('接入方式只能是 none、full、ci 或 cd')
   const summary = description?.trim() || state.config?.description
   if (!summary) throw new Error('首次登记需要 --description "一句话说明项目"')
   if (integration === undefined) return composeProjectFile({ description: summary })
   if (state.config?.draft) throw new Error('请先补全 .bruma/project.yml 并移除 status: draft，再由用户确认启用')
-  const read = name => present(join(root, name)) ? readFileSync(join(root, name), 'utf8') : undefined
-  const cd = integration === 'cd' || integration === 'full'
-  const text = composeLocalProjectFile({ description: summary, integration, project: state.source, check, publish,
-    delivery: cd && !state.config?.configuredCD ? read(LEGACY_DELIVERY_FILE) : undefined })
+  const text = composeLocalProjectFile({ description: summary, integration, project: state.source, check, publish })
   const config = localConfig(text)
   validateIntegration(config, integration ?? 'none')
   return text
@@ -148,8 +125,8 @@ export async function changeProject(settings, action, cwd, options = {}) {
   if (action === 'unregister' && state.file !== PROJECT_FILE) throw new Error('项目未登记')
   const integration = action === 'unregister' ? 'none' : options.integration ?? state.config?.intendedIntegration ?? state.config?.integration ?? 'none'
   if (item.deliveryError && integration !== 'none') throw new Error(item.deliveryError)
-  const text = action === 'register' && registration(root, state, options)
-  const externalOwner = (integration !== 'none' || (action === 'migrate' && !state.file)) && await checkAccess(item.repo, options)
+  const text = action === 'register' && registration(state, options)
+  const externalOwner = integration !== 'none' && await checkAccess(item.repo, options)
   const active = join(root, PROJECT_FILE), saved = join(root, disabled)
   await ensureIgnored(['.bruma/'])
   if (!state.folder) mkdirSync(dirname(active))
@@ -169,16 +146,6 @@ export async function changeProject(settings, action, cwd, options = {}) {
       if (state.file === disabled) unlinkSync(saved)
     }
     message = options.integration === undefined ? (state.file ? '已登记，原配置未改动' : '已登记，未配置 CI/CD') : '已登记，' + integrationName(integration)
-  } else if (state.file === disabled && options.integration !== undefined) {
-    const previous = readFileSync(saved, 'utf8')
-    const config = composeLocalProjectFile({ description: options.description?.trim() || state.config?.description || item.repo || item.name, integration,
-      project: previous,
-      ...(present(join(root, LEGACY_DELIVERY_FILE)) ? { delivery: readFileSync(join(root, LEGACY_DELIVERY_FILE), 'utf8') } : {}),
-      ...(options.check ? { check: options.check } : {}), ...(options.publish ? { publish: options.publish } : {}) })
-    validateIntegration(localConfig(config, PROJECT_FILE), integration)
-    create(active, config)
-    unlinkSync(saved)
-    message = '已恢复登记，' + integrationName(integration)
   } else if (state.file === disabled) {
     move(saved, active)
     message = '已原样恢复登记'

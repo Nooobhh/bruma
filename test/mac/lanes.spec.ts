@@ -4,7 +4,7 @@ import { laneFromStatus, laneOf, matches, parseLanes, parseNumstat, LanesError }
 import { ProjectError, parseProjectFile } from '../../mac/executor/project.ts'
 
 const change = (path: string, added = 1, deleted = 0) => ({ path, added, deleted })
-const rules = parseLanes({ critical: ['src/billing/**', 'scripts/deploy.sh', 'src/guard.mjs'], docs: ['docs/**'] })
+const rules = parseLanes({ critical: ['src/billing/**', 'scripts/publish.sh', 'src/guard.mjs'], docs: ['docs/**'] })
 
 describe('走哪条路', () => {
   it('只动了文档：免检；两份 README、只留本机的 CLAUDE.md 和 ROADMAP（迁移时删它们）、CHANGELOG 和项目声明的文档路径都算', () => {
@@ -20,7 +20,7 @@ describe('走哪条路', () => {
   })
   it('碰了关键路径：完整流程，改一行也是；改项目配置和审查要点一定是', () => {
     expect(laneOf(rules, [change('src/billing/cost.go', 1)])).toMatchObject({ lane: 'full', reason: '碰了关键路径：src/billing/cost.go' })
-    expect(laneOf(rules, [change('README.md'), change('scripts/deploy.sh', 1)]).lane).toBe('full')
+    expect(laneOf(rules, [change('README.md'), change('scripts/publish.sh', 1)]).lane).toBe('full')
     expect(laneOf(parseLanes(undefined), [change('.bruma/project.yml', 1)]).lane).toBe('full')
     expect(laneOf(parseLanes(undefined), [change('.bruma/review.md', 1)]).lane).toBe('full')
   })

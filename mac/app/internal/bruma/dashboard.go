@@ -48,7 +48,6 @@ type DashboardProject struct {
 	Error               string          `json:"error"`
 	Path                string          `json:"path"`
 	Disabled            bool            `json:"disabled"`
-	HasDelivery         bool            `json:"hasDelivery"`
 	ConfiguredCI        bool            `json:"configuredCI"`
 	ConfiguredCD        bool            `json:"configuredCD"`
 	Integration         string          `json:"integration"`

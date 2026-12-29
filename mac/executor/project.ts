@@ -1,5 +1,5 @@
 /**
- * 项目自己的配置 `.bruma/project.yml`：项目登记和 boxci 阶段始终独立于自动交付，只有显式填写非空 `delivery` 才启用交付。
+ * 本机项目配置 `.bruma/project.yml`：登记、boxci 阶段和自动交付分别配置。
  * boxci 读取 `ci` 下的配置，也兼容顶层的 `box`、`env`、`stages`、`local`。
  */
 import { Document, YAMLMap, isMap as isYamlMap, parse, parseDocument } from 'yaml'
@@ -7,17 +7,12 @@ import { RulesError, parseAgent, type Agent } from '../../shared/agents.ts'
 import { LanesError, parseLanes, type LaneRules } from './lanes.ts'
 
 export const PROJECT_FILE = '.bruma/project.yml'
-/** 旧写法：只有交付配置。迁到 project.yml 之前还认它。 */
-export const LEGACY_DELIVERY_FILE = '.bruma/delivery.yml'
-/** 找交付配置的顺序。 */
-export const DELIVERY_FILES = [PROJECT_FILE, LEGACY_DELIVERY_FILE]
-
 export class ProjectError extends Error {}
 
 export interface ProjectFile {
   /** 不写就是仓库目录名。 */
   name?: string
-  /** 给研判看的一句话说明。 */
+  /** 项目的一句话说明。 */
   description: string
   agent?: Agent
   /** boxci 的阶段名。 */
@@ -51,7 +46,7 @@ export function parseProjectFile(source: string, where = PROJECT_FILE): ProjectF
 
 export function projectFields(raw: Record<string, unknown>, where: string): ProjectFile {
   const description = typeof raw.description === 'string' ? raw.description.trim() : ''
-  if (!description) throw new ProjectError(`${where} 要写 description：一句话说明这个项目是什么，中台研判靠它认出需求属于哪个项目`)
+  if (!description) throw new ProjectError(`${where} 要写 description：一句话说明这个项目是什么`)
   if (raw.name !== undefined && !(typeof raw.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw.name))) throw new ProjectError(`${where} 的 name 只能用字母、数字、点、下划线和连字符`)
   if (raw.stages !== undefined && !isMap(raw.stages)) throw new ProjectError(`${where} 的 stages 要是“阶段名: 命令列表”的键值对`)
   if (raw.delivery !== undefined && raw.delivery !== null && !isMap(raw.delivery)) throw new ProjectError(`${where} 的 delivery 要是键值对`)
@@ -68,16 +63,8 @@ export function projectFields(raw: Record<string, unknown>, where: string): Proj
     ...(raw.delivery !== undefined && raw.delivery !== null && isMap(raw.delivery) && Object.keys(raw.delivery).length ? { delivery: raw.delivery } : {}) }
 }
 
-/** 新写 project.yml 时保留旧 delivery.yml 的注释。 */
-export function composeProjectFile(input: { description: string; delivery?: string | undefined }, local = false): string {
-  const doc = new Document({ description: input.description.trim() })
-  if (input.delivery) {
-    const delivery = oldProjectMap(input.delivery, LEGACY_DELIVERY_FILE)
-    if (delivery?.items.length) doc.set(local ? 'cd' : 'delivery', delivery)
-  }
-  const text = doc.toString({ lineWidth: 0 })
-  projectRaw(text, PROJECT_FILE, local)
-  return text
+export function composeProjectFile({ description }: { description: string }): string {
+  return new Document({ description: description.trim() }).toString({ lineWidth: 0 })
 }
 
 // 仅填缺项：从仅登记或部分配置切到骨架时，保留已有命令和注释。
@@ -118,7 +105,6 @@ export function composeLocalProjectFile(input: {
   description: string
   integration: 'none' | 'full' | 'ci' | 'cd'
   project?: string
-  delivery?: string
   check?: string
   publish?: string
 }): string {
@@ -150,19 +136,9 @@ export function composeLocalProjectFile(input: {
     }
   }
   if (['cd', 'full'].includes(input.integration) && !populated('cd') && !populated('delivery')) {
-    const cd = input.delivery && oldProjectMap(input.delivery, LEGACY_DELIVERY_FILE)
-    if (cd && cd.items.length) doc.set('cd', cd)
-    else if (populated('delivery')) doc.set('cd', doc.get('delivery'))
-    else if (input.publish?.trim()) doc.set('cd', { publish: input.publish.trim() })
-    else throw new ProjectError('接入 CD 需要有效的交付配置或填写发布命令')
+    if (!input.publish?.trim()) throw new ProjectError('接入 CD 需要有效的交付配置或填写发布命令')
+    doc.set('cd', { publish: input.publish.trim() })
     doc.delete('delivery')
   }
   return doc.toString({ lineWidth: 0 })
-}
-
-function oldProjectMap(source: string, name: string): YAMLMap | null {
-  const parsed = parseDocument(source)
-  if (parsed.errors.length) throw new ProjectError(name + ' 不是合法的 YAML：' + parsed.errors[0]!.message)
-  if (parsed.contents !== null && !isYamlMap(parsed.contents)) throw new ProjectError(name + ' 最外层要是键值对')
-  return parsed.contents as YAMLMap | null
 }

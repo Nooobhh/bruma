@@ -82,7 +82,7 @@ test('本机高风险确认不能盖掉 CD-only 上另一条未通过的检查',
   assert.equal((await f.decide(row)).state, 'repair'); assert.equal(f.state.merges, 0)
 })
 
-test('不再使用旧 Codex 审查超限分支：独立路径的未知 review 失败保持停在待修复/人工，不触发旧审查门禁', async t => {
+test('未知的评估失败保持停在待修复或人工处理', async t => {
   const f = delivery(t)
   f.statuses[f.task.head] = [{ context: 'bruma/review', state: 'failure', description: '旧审查失败' }]
   const row = await f.run()
@@ -136,7 +136,7 @@ test('双开首次失败不进 CD，二次失败独立待裁决，不能用旧�
 })
 
 test('lanes 分流：纯文档 PR 免检免评估，仍由 Worker 合并且不触发发布', async t => {
-  const f = delivery(t, { ci: true, cd: { merge: 'squash', publish: './deploy.sh' }, lanes: { critical: ['core/**'] } })
+  const f = delivery(t, { ci: true, cd: { merge: 'squash', publish: './publish.sh' }, lanes: { critical: ['core/**'] } })
   // 把 author 分支改成只改 README.md（还原 value.mjs 与 trunk 一致）
   f.g('checkout', 'trunk', '--', 'value.mjs')
   f.put('README.md', '# docs only\n')
@@ -151,7 +151,7 @@ test('lanes 分流：纯文档 PR 免检免评估，仍由 Worker 合并且不�
 })
 
 test('lanes 分流：旧全局确认路径不影响项目小改动免评估，由 Worker 合并并在重启后完成 CD 发布', async t => {
-  const f = delivery(t, { ci: true, confirmPaths: ['value.mjs'], cd: { merge: 'squash', publish: './deploy.sh' }, lanes: { critical: ['core/**'], small: { lines: 30, files: 3 } } })
+  const f = delivery(t, { ci: true, confirmPaths: ['value.mjs'], cd: { merge: 'squash', publish: './publish.sh' }, lanes: { critical: ['core/**'], small: { lines: 30, files: 3 } } })
   f.state.shell = async () => ({ code: 0, output: 'deployed' })
   const merged = await f.run()
   assert.equal(merged.state, 'success', JSON.stringify(merged))
@@ -160,7 +160,7 @@ test('lanes 分流：旧全局确认路径不影响项目小改动免评估，�
   // 重启新的 Worker 实例执行 CD 扫描与发布：重验合入提交确属 direct 且有普通检查记录，无需评估原件。
   const published = await f.scan(f.make())
   assert.equal(published?.state, 'success', JSON.stringify(published))
-  assert.deepEqual(f.commands, ['./deploy.sh'])
+  assert.deepEqual(f.commands, ['./publish.sh'])
   assert.equal(f.state.models, 0)
 })
 

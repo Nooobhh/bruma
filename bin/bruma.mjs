@@ -18,7 +18,7 @@ const USAGE = `Bruma 本机独立 Worker
   bruma project register [目录] [--description <说明>] [--integration full|ci|cd|none] [--draft] [--confirm-external-owner] [--check <阶段名或命令>] [--publish <命令>]
                                                 登记项目并选择 CI/CD 能力
   bruma project unregister [目录]               注销，保留配置
-  bruma project migrate [目录] [--description <说明>] [--untrack] [--confirm-external-owner]  备份并迁移旧配置，取消跟踪需显式确认
+  bruma project migrate [目录] --untrack [--confirm-external-owner]  备份 project.yml 并取消跟踪，保留工作区原件
   bruma project confirm [目录] [--confirm-external-owner]  用户核对配置后确认启用；register --draft 只创建待补全骨架
   bruma project list                           本机发现、登记状态和配置问题
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
@@ -293,7 +293,7 @@ async function localCommand(settings) {
     if (rest.length) throw new UsageError('用法：bruma init [--description <说明>]')
     allowed.push('description')
   }
-  if (command === 'project' && ['register', 'migrate'].includes(action)) allowed.push('description')
+  if (command === 'project' && action === 'register') allowed.push('description')
   if (command === 'project' && action === 'register') allowed.push('integration', 'check', 'publish', 'draft')
   if (command === 'project' && action === 'migrate') allowed.push('untrack')
   if (command === 'project' && ['register', 'confirm', 'migrate'].includes(action)) allowed.push('confirm-external-owner')

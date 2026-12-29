@@ -113,7 +113,7 @@
       <label>项目说明<input id="register-description" required maxlength="240"></label>
       <label>接入方式<select id="register-integration"><option value="none">仅登记</option><option value="full">完全接入 CI 和 CD</option><option value="ci">仅接入 CI</option><option value="cd">仅接入 CD</option></select></label>
       <label id="check-field" hidden><span id="register-check-label">CI 检查命令</span><input id="register-check" placeholder="例如 npm test"></label>
-      <label id="publish-field" hidden>CD 发布命令<input id="register-publish" placeholder="例如 ./scripts/deploy.sh"></label>
+      <label id="publish-field" hidden>CD 发布命令<input id="register-publish" placeholder="例如 ./scripts/publish.sh"></label>
       <p id="draft-hint" class="muted" hidden>尚未配置评估阶段。先保存本机骨架，让 Coding Agent 补全测试与评估；你确认启用前，Worker 不会运行这个项目。</p>
       <p id="register-hint" class="muted"></p>
       <p id="register-error" class="warning" role="alert" hidden></p>

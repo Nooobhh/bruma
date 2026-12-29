@@ -1,10 +1,5 @@
-import { parse } from 'yaml'
-import { LEGACY_DELIVERY_FILE, PROJECT_FILE, ProjectError, parseProjectFile } from './project.ts'
-
 // 只解析配置，独立发现不加载交付引擎。
 export interface DeliveryConfig {
-  /** 审查要点文件，在 main 上。 */
-  review?: string
   /** 检查时 `boxci run` 的阶段；不写就不检查。 */
   check: string[]
   merge: 'squash' | 'merge' | 'rebase'
@@ -22,7 +17,7 @@ export class DeliveryError extends Error {}
 
 export function deliveryOf(raw: unknown, where: string): DeliveryConfig {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new DeliveryError(`${where} 最外层要是键值对`)
-  const { review, check, merge, publish, health, wait, version, evaluate, ...extra } = raw as Record<string, unknown>
+  const { check, merge, publish, health, wait, version, evaluate, ...extra } = raw as Record<string, unknown>
   if (Object.keys(extra).length) throw new DeliveryError(`${where} 里不认识 ${Object.keys(extra).join('、')}`)
   const text = (value: unknown, name: string) => {
     if (value === undefined) return undefined
@@ -50,27 +45,8 @@ export function deliveryOf(raw: unknown, where: string): DeliveryConfig {
     if (value.examples !== undefined && (!Array.isArray(value.examples) || value.examples.some(item => typeof item !== 'string' || item.startsWith('/') || item.split('/').includes('..')))) throw new DeliveryError('evaluate.examples must be safe project-relative paths')
     config.evaluate = { stage, dir: normalizedDir.replace(/\/+$/g, ''), junit: normalizedJUnit, examples: (value.examples ?? []) as string[] }
   }
-  const points = text(review, 'review'); if (points) config.review = points
   const ship = text(publish, 'publish'); if (ship) config.publish = ship
   const live = text(health, 'health'); if (live) config.health = live
   const bump = text(version, 'version'); if (bump) config.version = bump
   return config
-}
-
-/** 按文件是哪一种取出交付配置。project.yml 里 check 写的阶段要在 stages 里有。 */
-export function deliveryFrom(path: string, source: string): DeliveryConfig {
-  if (path !== PROJECT_FILE) return parseDeliveryConfig(source)
-  let project
-  try { project = parseProjectFile(source) } catch (error) { throw error instanceof ProjectError ? new DeliveryError(error.message) : error }
-  if (!project.delivery) throw new DeliveryError(`${PROJECT_FILE} 没有启用自动交付：不应调用交付流程`)
-  const config = deliveryOf(project.delivery, `${PROJECT_FILE} 的 delivery`)
-  const missing = config.check.filter(stage => !project.stages.includes(stage))
-  if (missing.length) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.check 写了 ${missing.join('、')}，stages 里没有这个阶段`)
-  if (config.evaluate && !project.stages.includes(config.evaluate.stage)) throw new DeliveryError(`${PROJECT_FILE} 的 delivery.evaluate.stage 写了 ${config.evaluate.stage}，stages 里没有这个阶段`)
-  return config
-}
-
-/** 旧的 delivery.yml；没有这个文件（undefined）时只审查和合并。 */
-export function parseDeliveryConfig(source: string | undefined): DeliveryConfig {
-  return deliveryOf((source ? parse(source) : {}) ?? {}, LEGACY_DELIVERY_FILE)
 }

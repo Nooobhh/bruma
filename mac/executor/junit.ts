@@ -62,7 +62,7 @@ export function assertionFailure({ state, type, message, detail, file, classname
     }
   }
   if (type === 'testCodeFailure') {
-    const cause = /^\s*cause: (.*)$/m.exec(detail)?.[1] ?? ''
+    const cause = /^\s*cause:\s*([^\r\n]*)/m.exec(detail)?.[1] ?? ''
     return /^(?:AssertionError|TestingLibraryElementError)\b/.test(cause)
   }
   if (type) return /(?:^|\.)(?:AssertionError|TestingLibraryElementError)$/.test(type) || type === 'Failed' && /^Failed:/.test(message || detail)

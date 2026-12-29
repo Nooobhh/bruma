@@ -132,6 +132,7 @@ test('JUnit 不把普通异常、堆栈中的 TestingLibraryElementError 或未�
     '<failure>TypeError: runtime\n    at TestingLibraryElementError (page.tsx:1)</failure>',
     '<failure>TestingLibraryElementErrorWrapper: runtime</failure>',
     '<failure type="testCodeFailure">cause: TypeError: runtime\n    cause: TestingLibraryElementError: missing</failure>',
+    `<failure type="testCodeFailure">[Error [ERR_TEST_FAILURE]: runtime] {\n  cause:\n    TypeError: runtime {\n      cause: TestingLibraryElementError: missing\n    }\n}</failure>`,
     '<error type="TestingLibraryElementError"/>',
     '<skipped type="TestingLibraryElementError"/>',
   ]) {

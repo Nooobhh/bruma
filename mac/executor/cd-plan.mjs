@@ -79,7 +79,7 @@ function backfillBinding(task, pull) {
 // 仅为无意图、无发布动作的当前合入提供确认入口。超过 GitHub 文件列表上限时也必须看到代码改动。
 function candidate(task, project, { statuses, pull, result }, commit) {
   if (!pull || result?.state === 'cancelled' || task.environment !== 'default' ||
-      task.uncertain || task.sent || task.succeeded || statuses.has(PUBLISH_STATUS) || statuses.has('bruma/version') ||
+      task.uncertain || task.sent || task.succeeded || statuses.has(MERGE_STATUS) || statuses.has(PUBLISH_STATUS) || statuses.has('bruma/version') ||
       !Number.isSafeInteger(pull.number) || !/^[a-f0-9]{40}$/.test(pull.head.sha) || commit.sha !== task.merge ||
       !commit.parents?.[0]?.sha || !commit.commit?.tree?.sha) return
   const code = path => path && !isDoc(project.config.lanes, path)
@@ -166,6 +166,8 @@ export function workerShip(settings, overrides = {}) {
   return ciShip(settings, overrides, {
     gate: local.gate, decide: local.decide, list: local.list,
     async backfillCandidate(task, project, remote, evidence) {
+      const head = evidence.pull?.head?.sha
+      if (!head || (await remote.cd(task, project.config).statusesOf(head)).has(MERGE_STATUS)) return
       return candidate(task, project, evidence, await remote.cd(task, project.config).commit())
     },
     async checkBackfill(task, project, remote) {

@@ -239,6 +239,19 @@ test('手动合入缺少 bruma/merge 时默认停住，用户绑定当前合入 
   assert.ok(f.commands.includes('send'))
 })
 
+test('已有独立合并意图的 verify 任务不标记为可人工补发', async t => {
+  const f = await merged(t)
+  f.statuses[f.task.head] = [{ context: 'bruma/merge', state: 'pending', description: '合并意图' }]
+  f.statuses[f.state.merged] = []
+  f.state.activity = { data: { r0: { defaultBranchRef: { name: 'trunk', target: { oid: f.state.merged } },
+    pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } } }
+  const worker = f.make()
+  await f.scan(worker)
+  const row = worker.status().tasks.find(item => item.kind === 'publish')
+  assert.equal(row.state, 'verify')
+  assert.equal(row.backfill, undefined)
+})
+
 test('核验从目标检出运行，线上已有更新提交时单独记录实际版本，不调用发布', async t => {
   const f = await merged(t)
   const observed = 'a'.repeat(40)

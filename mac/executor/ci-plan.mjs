@@ -320,7 +320,7 @@ export async function confirmCI(ctx, ref, saved) {
 }
 
 async function runCI(ctx) {
-  const { task, project, evidence } = ctx
+  const { task, project, evidence, settingsPath } = ctx
   const io = evidenceIO(ctx)
   const { check, evaluate: settings } = project.config.ci
   let checked = checkPassed(task, evidence.statuses)
@@ -345,7 +345,7 @@ async function runCI(ctx) {
         return { state: 'success', reason: '仅文档，免评估' }
       }
       if (!checked) {
-        await boxRun(ctx, tree, tree.merged, check)
+        await boxRun({ ...ctx, project, task, settingsPath }, tree, tree.merged, check)
         await io.check()
         checked = true
       }
@@ -370,9 +370,15 @@ async function runCI(ctx) {
     if (error.result) throw error
     if (error instanceof Unavailable) return retry(error.message)
     if (error instanceof EvaluationMergeConflict || error instanceof CheckFailure) {
-      const reason = error instanceof CheckFailure ? `${error.message}，复现：boxci run ${check.join(' ')}` : error.message
-      await io.check(reason)
-      return { state: 'repair', reason }
+      if (error instanceof CheckFailure) {
+        const { message: failureMessage, summary = [], log } = error.report
+        const reason = `${failureMessage}，复现：boxci run ${check.join(' ')}`
+        await io.checkFailure({ task, check, reason, summary, log })
+        await io.check(reason)
+        return { state: 'repair', reason }
+      }
+      await io.check(error.message)
+      return { state: 'repair', reason: error.message }
     }
     if (error instanceof SnapshotFailure) {
       diagnostic(task.number, error.message)
@@ -444,7 +450,7 @@ function shipPlan(kind, ci, run, cd) {
 export function ciShip(settings, { settingsPath, modelEnv, ...overrides } = {}, delivery) {
   const judge = overrides.judge ?? standaloneJudge(settings, { settingsPath, modelEnv })
   const ship = context => {
-    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), ...overrides, judge, ...context }
+    const ctx = { entry: join(settings.repo, 'bin/boxci.mjs'), settingsPath, ...overrides, judge, ...context }
     const step = run => controls => {
       const input = { ...ctx, ...controls }
       input.gate = delivery?.gate(input)

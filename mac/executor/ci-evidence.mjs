@@ -53,6 +53,18 @@ export function evidenceIO({ task, remote, evidence: { statuses }, write }) {
   }
   return {
     check: failure => status(CHECK_STATUS, failure ? 'failure' : 'success', `${mark(task)} ${failure || '检查通过'}`),
+    async checkFailure({ task: source, check, reason, summary, log }) {
+      const header = '<!-- bruma:check -->\n' + JSON.stringify({ head: source.head, base: source.base, revision: source.revision }) + '\n'
+      for await (const { body } of remote.comments()) if (typeof body === 'string' && body.startsWith(header)) return
+      const unique = [...new Set(summary)]
+      const failedStep = unique.find(line => /第 \d+ 步失败（退出码 \d+）/.test(line))
+      const selected = failedStep && unique.length > 8 ? [...unique.filter(line => line !== failedStep).slice(0, 7), failedStep] : unique.slice(0, 8)
+      const lines = selected.map(line => `- ${line}`)
+      lines.push(`复现：boxci run ${check.join(' ')}`)
+      if (log) lines.push(`完整日志：\`${log}\``)
+      const publicReason = reason.replace(/，复现：boxci run .*$/, '')
+      await write(() => remote.comment(header + [publicReason, '失败摘要：', ...lines].join('\n\n')), '检查失败评论')
+    },
     async lane(kind) {
       const description = laneProof(task, kind)
       await status(LANE_STATUS, 'success', description)

@@ -140,8 +140,14 @@ function follow(box, jobId, steps, logFile, verbose) {
 function watch(child, steps, logFile, verbose, onInterrupt) {
   return new Promise(resolve => {
     const log = createWriteStream(logFile)
-    process.once('SIGINT', onInterrupt)
-    process.once('SIGTERM', onInterrupt)
+    let interrupted = false
+    const interrupt = () => {
+      if (interrupted) return
+      interrupted = true
+      onInterrupt()
+    }
+    process.once('SIGINT', interrupt)
+    process.once('SIGTERM', interrupt)
     let rest = ''
     const show = line => {
       const mark = /^::boxci:: (start|end) (\S+) (\d+)(?: (\d+) (\d+))?$/.exec(line)
@@ -163,8 +169,8 @@ function watch(child, steps, logFile, verbose, onInterrupt) {
     child.stderr.setEncoding('utf8').on('data', feed)
     child.on('close', () => {
       if (rest) show(rest)
-      process.removeListener('SIGINT', onInterrupt)
-      process.removeListener('SIGTERM', onInterrupt)
+      process.removeListener('SIGINT', interrupt)
+      process.removeListener('SIGTERM', interrupt)
       log.end(resolve)
     })
   })
@@ -245,7 +251,10 @@ async function runLocal({ root, config, name, steps, commit, version, options })
     // 自成一个进程组：中断时连它起的命令一起结束。
     const { BRUMA_RUN_DIR, BRUMA_TEST_FILES, BRUMA_CONFIG_REVISION, ...env } = process.env
     const child = spawn('bash', [join(work, 'run.sh')], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
-    await watch(child, steps, log, options.verbose, () => { console.log('收到中断，正在停掉'); try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill() } })
+    await watch(child, steps, log, options.verbose, () => {
+      console.log('收到中断，正在停掉')
+      try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
+    })
     const tsv = join(work, 'result.tsv')
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
     const artifacts = []

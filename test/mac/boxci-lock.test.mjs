@@ -27,7 +27,7 @@ function fixture(t) {
   const git = (...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@localhost', ...args], { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-q')
   writeFileSync(join(cwd, '.bruma/project.yml'), JSON.stringify({ box: 'worker', local: ['hold', 'probe'], stages: {
-    hold: 'mkdir "$HOME/busy"; while [ ! -e "$HOME/release" ]; do sleep 0.05; done; rmdir "$HOME/busy"',
+    hold: 'trap "rmdir \\\"$HOME/busy\\\" 2>/dev/null || true" EXIT; trap "exit 143" TERM INT; mkdir "$HOME/busy"; while [ ! -e "$HOME/release" ]; do sleep 0.05; done',
     probe: 'test ! -e "$HOME/busy"',
   } }))
   git('add', '-f', '.bruma/project.yml'); git('commit', '-qm', 'init')
@@ -72,14 +72,25 @@ for (const worker of [true, false]) test(`${worker ? 'Worker' : 'CLI'} 先持锁
   assert.equal(readFileSync(lock, 'utf8'), '')
 })
 
-for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} 停止本机任务并释放锁`, async t => {
+for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} 停止本机任务并释放锁、清理工作目录并允许下一轮运行`, async t => {
   const { home, lock, run } = fixture(t)
+  const before = new Set((await import('node:fs')).readdirSync(tmpdir()).filter(name => name.startsWith('boxci-sample-')))
   const first = run('hold')
   await first.until(() => existsSync(join(home, 'busy')))
-  assert.ok(existsSync(lock))
   first.child.kill(signal)
   await first.done
   assert.equal(readFileSync(lock, 'utf8'), '')
+  assert.ok(!existsSync(join(home, 'busy')))
+  const deadline = Date.now() + 2000
+  let after
+  do {
+    after = (await import('node:fs')).readdirSync(tmpdir()).filter(name => name.startsWith('boxci-sample-'))
+    if (!after.some(name => !before.has(name))) break
+    await delay(20)
+  } while (Date.now() < deadline)
+  assert.deepEqual(after.filter(name => !before.has(name)), [])
+  const probe = run('probe')
+  assert.equal(await probe.done, 0, probe.output())
 })
 
 test('接管死亡 PID 的旧锁，释放时不能删掉同 PID 的新 token', async t => {

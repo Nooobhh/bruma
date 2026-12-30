@@ -137,7 +137,7 @@ function follow(box, jobId, steps, logFile, verbose) {
   return watch(child, steps, logFile, verbose, () => { console.log('收到中断，正在停掉机器上的任务'); instabox(['jobs', 'kill', box, jobId]) })
 }
 /** 跟着一个进程的输出直到它结束。日志全量写进文件；屏幕上默认只显示每一步的开始和结果。 */
-function watch(child, steps, logFile, verbose, onInterrupt) {
+function watch(child, steps, logFile, verbose, onInterrupt, drainGroup = false) {
   return new Promise(resolve => {
     const log = createWriteStream(logFile)
     let interrupted = false
@@ -167,8 +167,17 @@ function watch(child, steps, logFile, verbose, onInterrupt) {
     }
     child.stdout.setEncoding('utf8').on('data', feed)
     child.stderr.setEncoding('utf8').on('data', feed)
-    child.on('close', () => {
+    child.on('close', async () => {
       if (rest) show(rest)
+      if (drainGroup) {
+        for (;;) {
+          try { process.kill(-child.pid, 0) } catch (error) {
+            if (error.code === 'ESRCH') break
+            throw error
+          }
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      }
       process.removeListener('SIGINT', interrupt)
       process.removeListener('SIGTERM', interrupt)
       log.end(resolve)
@@ -254,7 +263,7 @@ async function runLocal({ root, config, name, steps, commit, version, options })
     await watch(child, steps, log, options.verbose, () => {
       console.log('收到中断，正在停掉')
       try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
-    })
+    }, true)
     const tsv = join(work, 'result.tsv')
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
     const artifacts = []

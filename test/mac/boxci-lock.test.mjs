@@ -94,6 +94,58 @@ for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} 停止本机任务�
   assert.equal(await probe.done, 0, probe.output())
 })
 
+test('中断后等待重定向输出的后代进程退出，再清理工作目录并释放锁', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'boxci-drain-'))
+  const cwd = join(home, 'sample'), cache = join(home, 'cache'), temp = join(home, 'tmp')
+  mkdirSync(join(cwd, '.bruma'), { recursive: true })
+  mkdirSync(temp)
+  const env = { ...process.env, HOME: home, BOXCI_HOME: cache, TMPDIR: temp, PR31_NODE: process.execPath }
+  const children = []
+  t.after(async () => {
+    writeFileSync(join(home, 'allow-exit'), '')
+    for (const child of children) {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
+      await Promise.race([once(child, 'close'), delay(2000)])
+    }
+    rmSync(home, { recursive: true, force: true })
+  })
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@localhost', ...args], { cwd, env })
+  git('init', '-q')
+  writeFileSync(join(cwd, 'drain.mjs'), `import { existsSync, writeFileSync } from 'node:fs'\nimport { join } from 'node:path'\nconst mark = name => join(process.env.HOME, name)\nconst work = process.cwd()\nprocess.on('SIGTERM', () => writeFileSync(mark('draining'), ''))\nwriteFileSync(mark('ready'), work)\nsetInterval(() => {\n  if (existsSync(mark('allow-exit'))) {\n    writeFileSync(mark('finished'), existsSync(work) ? 'present' : 'missing')\n    process.exit(0)\n  }\n}, 20)\n`)
+  writeFileSync(join(cwd, '.bruma/project.yml'), JSON.stringify({ box: 'worker', local: ['hold', 'probe'], stages: {
+    hold: '"$PR31_NODE" drain.mjs > "$HOME/descendant.log" 2>&1 & wait "$!"',
+    probe: 'test -f "$HOME/finished"',
+  } }))
+  git('add', '-f', '.bruma/project.yml', 'drain.mjs'); git('commit', '-qm', 'fixture')
+  const first = spawn(process.execPath, [cli, 'run', 'hold'], { cwd, env })
+  children.push(first)
+  let output = ''
+  first.stdout.setEncoding('utf8').on('data', text => { output += text })
+  first.stderr.setEncoding('utf8').on('data', text => { output += text })
+  const done = once(first, 'close')
+  const deadline = Date.now() + 5000
+  while (!existsSync(join(home, 'ready'))) {
+    assert.ok(Date.now() < deadline, output)
+    await delay(20)
+  }
+  const work = readFileSync(join(home, 'ready'), 'utf8')
+  first.kill('SIGTERM')
+  const drainingDeadline = Date.now() + 5000
+  while (!existsSync(join(home, 'draining'))) {
+    assert.ok(Date.now() < drainingDeadline, output)
+    await delay(20)
+  }
+  await delay(100)
+  assert.equal(first.exitCode, null, output)
+  assert.ok(existsSync(work), output)
+  assert.ok(existsSync(join(cache, 'local.lock')))
+  writeFileSync(join(home, 'allow-exit'), '')
+  await done
+  assert.equal(readFileSync(join(home, 'finished'), 'utf8'), 'present')
+  assert.ok(!existsSync(work))
+  assert.equal(readFileSync(join(cache, 'local.lock'), 'utf8'), '')
+})
+
 test('接管死亡 PID 的旧锁，释放时不能删掉同 PID 的新 token', async t => {
   const { home, lock, run } = fixture(t)
   const dead = spawn(process.execPath, ['-e', ''])

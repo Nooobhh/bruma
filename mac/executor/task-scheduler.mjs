@@ -1,8 +1,11 @@
 // 单个常驻进程拥有队列。手动和自动只提交目标，不提交执行命令。GitHub 是恢复依据，心跳不是账本。
+import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { admission, cicd, disabledReason, switchFile } from './local-projects.mjs'
 import { PROJECT_FILE } from './project.ts'
+import { CHECK_STATUS, REVIEW_STATUS, CONFIRM_STATUS } from './evidence.ts'
+import { checkPassed } from './ci-evidence.mjs'
 import { activity, taskSource } from './task-github.mjs'
 
 export const scheduling = () => ({ active: new Map(), lookups: new Map(), lanes: new Map(), tasks: new Map(), branches: new Map() })
@@ -78,9 +81,35 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
     if (task.kind === 'publish' && !(current.config.cd?.publish || current.config.cd?.version)) halt(cancelled('未配置发布'))
     const evidence = await remote.evidence(task, current.config, fresh, !!ship?.reconcileCD)
     valid(project, token)
-    // CI 的状态、评论和只建一次的原件都可逐笔对账；其他动作结果不明仍停下。
     const reconcileCI = task.kind === 'pr' && current.config.ci && ship?.reconcileCI
     const reconcileCD = current.config.cd && ship?.reconcileCD
+    const retryMark = `#${task.number} ${createHash('sha256').update(`${task.head}\0${task.base}\0${task.revision}`).digest('hex').slice(0, 24)} `
+    const retryCheckFailure = evidence.statuses.get(CHECK_STATUS)?.state === 'failure' && evidence.statuses.get(CHECK_STATUS).description?.startsWith(retryMark)
+    const retryReviewError = evidence.statuses.get(REVIEW_STATUS)?.state === 'error' && evidence.statuses.get(REVIEW_STATUS).description?.startsWith(retryMark) && checkPassed(task, evidence.statuses)
+    task.retryable = !!(retryCheckFailure || retryReviewError)
+    if (task.retryRequested) {
+      if (task.kind !== 'pr' || !reconcileCI) halt(paused('该任务没有可重试的 CI'))
+      const { statuses } = evidence
+      const check = statuses.get(CHECK_STATUS), review = statuses.get(REVIEW_STATUS), confirm = statuses.get(CONFIRM_STATUS)
+      const stamp = `#${task.number} ${createHash('sha256').update(`${task.head}\0${task.base}\0${task.revision}`).digest('hex').slice(0, 24)} `
+      const checkFailure = check?.state === 'failure' && check.description?.startsWith(stamp)
+      const reviewError = review?.state === 'error' && review.description?.startsWith(stamp)
+      const retryableReview = reviewError && checkPassed(task, statuses) && !evidence.original?.pending && !evidence.result?.pending
+      if ((confirm && confirm.state !== 'success') || review?.state === 'failure' || (!checkFailure && !retryableReview)) {
+        halt(paused('仅可重试普通检查失败或评估执行错误；人工裁决和评估打回不可重试'))
+      }
+      const context = checkFailure ? CHECK_STATUS : REVIEW_STATUS
+      const previous = statuses.get(context)
+      await guard()
+      task.uncertain = true
+      await remote.ci(task).status({ context, state: 'pending', description: `${previous.description.slice(0, 104)} · 手动重试 ${Date.now()}` })
+      task.uncertain = false
+      statuses.set(context, { ...previous, state: 'pending', description: `${previous.description.slice(0, 112)} · 手动重试` })
+      evidence.result = undefined
+      task.retryRequested = false
+      task.retryable = false
+    }
+    // CI 的状态、评论和只建一次的原件都可逐笔对账；其他动作结果不明仍停下。
     if (reconcileCD) evidence.result = await reconcileCD(task, current, evidence, fresh)
     else if (reconcileCI) evidence.result = reconcileCI(task, current, evidence)
     if (evidence.result?.state === 'success') {
@@ -237,6 +266,34 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       if (!error.result || error.result.state === 'retry') throw error
     }
   }
+  function retry(project, key) {
+    const target = [...tasks.values()].find(item => item.repo === project.repo && item.key === key)
+    if (!target || target.kind !== 'pr') throw new Error('找不到可重试的当前任务')
+    return retryPull(project, target.number)
+  }
+  function retryPull(project, number) {
+    shipGate(path, ship)
+    if (stopped) throw new Error('执行方已停')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('PR 编号必须是正整数')
+    const token = epoch(project), lookupKey = `${project.repo}#${number}:${token}:${project.revision}`
+    const existing = lookups.get(lookupKey)
+    if (existing && !existing.stopped()) return existing
+    const remote = source(project, () => valid(project, token))
+    const lookup = check(project, token).then(async current => {
+      const target = await remote.base()
+      const candidate = await remote.pull(target, number)
+      valid(project, token)
+      const accepted = submit(current, { ...candidate, retryRequested: true }, { lookup: remote, token })
+      return accepted
+    })
+    const queued = lookup.then(accepted => accepted.queued)
+    const done = lookup.then(accepted => accepted.done)
+    queued.catch(() => {}); done.catch(() => {})
+    const handle = { queued, done, token, stopped: () => stopped }
+    lookups.set(lookupKey, handle)
+    lookup.finally(() => { if (lookups.get(lookupKey) === handle) lookups.delete(lookupKey) }).catch(() => {})
+    return handle
+  }
   function shipPull(project, number) {
     shipGate(path, ship)
     if (stopped) throw new Error('执行方已停')
@@ -303,6 +360,8 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       return submit(project, target)
     },
     shipPull,
+    retryPull,
+    retry,
     status: () => ({ tasks: [...tasks.values()], branches: Object.fromEntries([...branches].filter(([, b]) => !b.unverified).map(([repo, { branch, base }]) => [repo, { branch, base }])) }),
     stop() { stopped = true },
     idle: () => active.size === 0 && lookups.size === 0,

@@ -997,7 +997,7 @@ test('独立 CLI 离线不自启；安装 guard 共用主仓库准入，关闸�
     const result = run([join(share, 'guard.mjs')], { tool_name: 'Bash', tool_input: { command }, cwd })
     assert.equal(result.status, code, `${command} ${result.stderr}`)
   }
-  for (const args of [['ship'], ['ship', 'example/demo#1'], ['pending'], ['approve', 'old']]) {
+  for (const args of [['ship'], ['ship', 'example/demo#1'], ['retry'], ['retry', 'example/demo#1'], ['pending'], ['approve', 'old']]) {
     const offline = run([cli, ...args], {}, {}, work)
     assert.equal(offline.status, 75, offline.stderr); assert.match(offline.stderr, /Worker 不在线/)
   }

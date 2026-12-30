@@ -23,6 +23,7 @@ const USAGE = `Bruma 本机独立 Worker
   bruma project list                           本机发现、登记状态和配置问题
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
   bruma ship <owner/repo#PR> [--wait]          将已有 PR 交给本机 Worker；--wait 等待执行完成
+  bruma retry <owner/repo#PR> [--wait]         显式重跑可恢复的 CI 失败；不改代码
   bruma pending                                查看需本机人工裁决的任务及裁决编号
   bruma approve <裁决编号|owner/repo#PR> [--reject]  批准或拒绝本机待裁决项
   bruma dispute <owner/repo#PR> --head <提交> --eval-ref <引用> --test-id <测试 ID> --kind <类型> --scenario <场景> --expect <预期> --failure <失败输出> --evidence-file <证据文件>
@@ -347,7 +348,7 @@ async function workerCommand() {
   if (archived(settings)) throw new UsageError('旧中台模式已归档至 archive/hub-v1，请切换到本机独立模式（standalone）')
   if (settings?.mode !== 'standalone') throw new UsageError(`bruma ${command} 只用于本机独立模式，请先 bruma app install`)
   if (['project', 'worker', 'init'].includes(command)) return localCommand(settings)
-  if (['approve', 'dispute', 'ship'].includes(command)) {
+  if (['approve', 'dispute', 'ship', 'retry'].includes(command)) {
     const { shipGate } = await import('../mac/executor/task-scheduler.mjs')
     shipGate(SETTINGS, true)
   }
@@ -371,7 +372,7 @@ async function workerCommand() {
     }
     console.log(flags.json ? JSON.stringify(data) : pending.length ? pending.map(format).join('\n') : '没有待裁决任务')
   }
-  if (command === 'ship') {
+  if (command === 'retry' || command === 'ship') {
     const { configHint, discoverLocal } = await import('../mac/executor/local-projects.mjs')
     const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(rest[0] ?? '')
     const repo = match?.[1].toLowerCase()
@@ -386,7 +387,7 @@ async function workerCommand() {
     if (!Number.isSafeInteger(number) || number <= 0) throw new UsageError('PR 编号必须是正整数')
     if (!project) throw new UsageError(`${match[1]} 未登记或配置无效；先运行 bruma project list`)
     if (!project.ci && !project.cd) throw new UsageError(`${match[1]} 仅登记，未启用 CI/CD`)
-    const result = await callWorker(health, { action: 'ship', repo: project.repo, number, wait: flags.wait === true })
+    const result = await callWorker(health, { action: command, repo: project.repo, number, wait: flags.wait === true })
     const progress = result.task.state === 'running' ? '本机 Worker 正在执行' : '已交给本机 Worker 排队执行'
     show(result, flags.wait ? `${target}：${result.task.state}，${result.task.reason}` : `${target} ${progress}。运行 bruma worker cicd status 查看进度。`)
     return
@@ -443,7 +444,7 @@ async function workerCommand() {
 const commands = {
   app, hooks, 'push-check': pushCheck,
   health: workerCommand, init: workerCommand, project: workerCommand, worker: workerCommand,
-  ship: workerCommand, pending: workerCommand, approve: workerCommand, dispute: workerCommand,
+  ship: workerCommand, retry: workerCommand, pending: workerCommand, approve: workerCommand, dispute: workerCommand,
 }
 
 if (flags.help || !command) {

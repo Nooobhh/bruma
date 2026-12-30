@@ -363,6 +363,19 @@ test('base 在最后一遍运行中变化不留旧通过；CD-only 和手动发�
   assert.deepEqual(ciShip({ repo: idle.root })({ task: { kind: 'publish' }, project: idle.project }), [])
 })
 
+test('显式重试用 GitHub pending 状态打破同头普通检查失败，并复用既有评估原件', { timeout: 15000 }, async t => {
+  const f = setup(t)
+  const task = { ...f.task, revision: f.project.revision }
+  const marker = `#1 ${digest(`${task.head}\0${task.base}\0${task.revision}`).slice(0, 24)} `
+  f.statuses[f.task.head] = [{ context: 'bruma/check', state: 'failure', description: `${marker}检查失败` }]
+  assert.equal(reconcileCI(task, f.project, { statuses: new Map([['bruma/check', { state: 'failure', description: `${marker}检查失败` }]]) })?.state, 'repair')
+  setWorkerEnabled(true, join(f.root, 'executor.json'))
+  const retried = await f.queue.retryPull(f.project, 1).done
+  assert.equal(retried.state, 'success', retried.reason)
+  assert.ok(f.writes.some(([, fields]) => fields.context === 'bruma/check' && fields.state === 'pending' && /手动重试/.test(fields.description)))
+  assert.equal(f.writes.filter(([path]) => path === ref).length, 1)
+})
+
 test('冲突只报检查失败，基线和合并都通过的验收不能放行', { timeout: 10000 }, async t => {
   const f = setup(t, { conflict: true })
   assert.equal((await f.run()).state, 'repair'); assert.equal(f.writes.length, 1); assert.equal(f.inputs.length, 0)

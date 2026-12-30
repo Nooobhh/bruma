@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
 import { evaluationCommand, nodeJUnit, planSteps } from '../cli/boxci.mjs'
-import { failedTest } from './failure.ts'
+import { checkReport } from './check-log.mjs'
 import { assertionFailure, junitCases } from './junit.ts'
 import { mergedHead } from './merged.ts'
 import { childEnv } from './proxy.ts'
@@ -98,7 +98,13 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
         })) throw new SnapshotFailure('BoxCI 结果与本次检查不符')
     if (!result.ok && !result.steps.some(row => row.status === 'failed' && row.code > 0)) throw new SnapshotFailure('BoxCI 检查未正常运行')
     if (!files.length) {
-      if (!result.ok) throw new CheckFailure(failedTest(readFileSync(join(dir, 'run.log'), 'utf8')) ? '测试失败' : '检查未跑通')
+      if (!result.ok) {
+        const step = result.steps.find(row => row.status === 'failed' && row.code > 0)
+        const report = checkReport(join(dir, 'run.log'), project.settingsPath, project.task, step)
+        const error = new CheckFailure(report.message)
+        error.report = report
+        throw error
+      }
       return true
     }
     const name = project.config.ci.evaluate.junit.replace(/^\$OUT\/(?:\.\/)?/, '')

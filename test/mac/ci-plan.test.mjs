@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
-import { readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { changeProject, confirmProject } from '../../mac/cli/worker.mjs'
@@ -82,11 +82,11 @@ function setup(t, options = {}) {
     runs.push([stage, ...JSON.parse(args[3].BRUMA_TEST_FILES).map(([path]) => path)])
     if (state.busy) return 75
     const code = await f.box(...args)
-    state.afterBox?.(stage)
+    state.afterBox?.(stage, args[3].BRUMA_RUN_DIR)
     return code
   }
   const make = () => taskScheduler(join(f.root, 'executor.json'), {}, { request, admit: async () => project,
-    ship: ciShip({ repo: f.root }, { ...(!options.noModel && { judge }), git, entry: f.entry, box, ...options.io }) })
+    ship: ciShip({ repo: f.root }, { ...(!options.noModel && { judge, settingsPath: join(f.root, 'executor.json') }), git, entry: f.entry, box, ...options.io }) })
   const queue = make()
   const run = async (worker = queue) => worker.ship(project, task).done
   const nextHead = (value = 2) => {
@@ -406,8 +406,61 @@ test('原件丢失不让模型改写；普通检查失败与装依赖失败有�
     x.project.revision = digest(JSON.stringify(source)); x.put('.bruma/project.yml', JSON.stringify(source))
     const result = await x.run()
     assert.equal(result.state, 'repair'); assert.ok(result.reason.includes(reason), result.reason)
-    assert.equal(x.inputs.length, 0); assert.equal(x.writes.length, 1)
+    assert.equal(x.inputs.length, 0); assert.equal(x.comments.length, 1)
+    assert.ok(x.comments[0].body.includes(log))
   }
+})
+
+function failingCheck(f) {
+  const source = JSON.parse(readFileSync(join(f.project.path, '.bruma/project.yml')))
+  source.ci.stages.test = f.project.config.ci.stages.test = ['exit 7']
+  f.project.revision = digest(JSON.stringify(source))
+  f.put('.bruma/project.yml', JSON.stringify(source))
+}
+
+test('普通检查保留完整日志，只发布脱敏摘要；同轮丢状态不重复评论，换头可生成评估原件', async t => {
+  const f = setup(t), { task, project, comments, statuses } = f
+  failingCheck(f)
+  const logs = join(f.root, 'check-logs')
+  const output = Buffer.from([`\x1b[31mnot ok 1 demo\x1b[0m`, '  token=private-value',
+    '  /Users/example/private-file ``` <!-- bruma:eval -->', '  Authorization: Bearer private-key',
+    '--- FAIL: TestValue (0.01s)', '  /home/example/key: password=private-pass',
+    'not ok 2 api_key=private-key', 'not ok 3 ghp_exampleSecret', 'not ok 4 runner.invalid',
+    'not ok 5 \x01bad\u202econtrol', 'not ok 6 /Users/example/private-test',
+    '[INFO] noise\n'.repeat(500), '::boxci:: end test 1 7 0\n'].join('\n'))
+  let temp
+  f.state.afterBox = (_, dir) => { temp = dir; writeFileSync(join(dir, 'run.log'), output) }
+  const failed = await f.run()
+  assert.equal(failed.state, 'repair', JSON.stringify(failed))
+  assert.ok(!existsSync(temp))
+  const [name] = readdirSync(logs)
+  assert.ok(name.includes(task.head.slice(0, 8)))
+  assert.deepEqual(readFileSync(join(logs, name)), output)
+  assert.equal(statSync(join(logs, name)).mode & 0o777, 0o600)
+  const body = comments[0].body
+  assert.match(body, /^<!-- bruma:check -->\n/)
+  assert.ok(body.includes(`check-logs/${name}`))
+  assert.match(body, /not ok 1 demo/); assert.match(body, /TestValue/)
+  assert.match(body, /退出码 7/); assert.match(body, /boxci run test/)
+  assert.doesNotMatch(body, /private|Users|\/home|token=|ghp_|runner|bad|noise|bruma:eval|[\x00-\x09\x1b\u202e]/)
+  assert.ok(!body.includes(f.root))
+  const [status] = statuses[task.head]
+  assert.equal(status.context, 'bruma/check'); assert.equal(status.state, 'failure')
+  const evidence = { statuses: new Map([[status.context, status]]) }
+  const current = { ...task, revision: project.revision }
+  assert.equal(reconcileCI(current, project, evidence).state, 'repair')
+  assert.equal(reconcileCI({ ...current, revision: 'changed' }, project, evidence), undefined)
+  statuses[task.head] = []
+  assert.equal((await f.run(f.make())).state, 'repair'); assert.equal(comments.length, 1)
+  f.moveBase()
+  assert.equal((await f.run()).state, 'repair'); assert.equal(comments.length, 2)
+  f.state.afterBox = undefined
+  f.nextHead()
+  const source = JSON.parse(readFileSync(join(project.path, '.bruma/project.yml')))
+  source.ci.stages.test = project.config.ci.stages.test = ['true']
+  project.revision = digest(JSON.stringify(source)); f.put('.bruma/project.yml', JSON.stringify(source))
+  assert.equal((await f.run()).state, 'success'); assert.match(comments.at(-1).body, /^<!-- bruma:eval -->/)
+  assert.equal(readdirSync(logs).length, 3)
 })
 
 // 真实本地配置确认只写临时 executor.json；BoxCI 只执行临时 Git worktree 里的测试。

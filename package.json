@@ -1,6 +1,6 @@
 {
   "name": "bruma",
-  "version": "0.41.2",
+  "version": "0.41.3",
   "private": true,
   "type": "module",
   "description": "独立运行的 macOS Worker，按项目配置检查、评估和交付拉取请求",

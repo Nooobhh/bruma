@@ -34,6 +34,7 @@ ci:
 
 - `ci.check` 与 `ci.evaluate.stage` 必须指向不同的已定义阶段。可用 `ci.evaluate.examples` 指定默认分支上已有的参考文件。JUnit 报告放在 `$OUT` 顶层，测试失败也要写出报告并保留非零退出码。Mac 解析报告需要 `/usr/bin/xmllint`。
 - `boxci` 读取已提交的 HEAD，默认在本机临时目录执行。worktree 用 `boxci run --config <主仓>/.bruma/project.yml test`。指定 `ci.box` 后，只有整轮阶段均在 `ci.local` 中才留在本机，否则整轮送到指定机器。
+- 使用同一缓存目录（默认 `~/.cache/boxci`）的本机任务一次只跑一轮。手动运行和 Worker 触发的任务跨项目排队，等待提示会列出占用项目和进程号。macOS 上进程退出即释放锁，不要手动删除 `local.lock`。
 - 在 Bruma.app 的「设置 → 评估模型」填写 API 地址、模型名和密钥，下一次评估生效。密钥在 `~/.local/share/bruma/secrets.json`（明文 `0600`）。模型会收到项目说明、PR 标题与正文、代码差异、文件路径和参考材料，不获得工具。输入和命令不得包含密钥；临时目录不是沙箱。
 
 ### Go 项目如何输出 JUnit
@@ -47,6 +48,8 @@ ci:
 Agent 推送功能分支，创建或复用同仓、面向默认分支的正式 PR。`bruma ship owner/repo#123` 请求立即处理已有 PR；不加 `--wait` 时，收到交接回执不代表交付成功。Worker 也会定期扫描。已安装的 Hook 会拦截接入项目中 Agent 自行合并或直推默认分支的操作；Worker 仍独立核验仓库、配置、PR 和开关。
 
 启用 CI 时，纯文档通常免检，小改动通常只跑普通检查。`lanes.critical` 和 `lanes.confirm` 命中时不享受这些豁免。完整流程通过普通检查后，由单一评估模型生成行为测试，Worker 在默认分支基线和候选合并快照上运行同一组用例，比较逐例结果。缺失报告或无法核实原件不等于通过。
+
+`bruma/check` 失败时，先看 PR 评论里的失败摘要和复现命令。完整日志保存在运行 Worker 的 Mac 上，保存成功时评论会列出路径。默认目录是 `~/.local/share/bruma/check-logs/`，自定义配置时在 `executor.json` 同级的 `check-logs/`，保留最近 50 份。日志可能含敏感输出，分享前只摘取必要内容并脱敏。
 
 | 状态 | 下一步 |
 | --- | --- |
@@ -69,7 +72,7 @@ bruma pending
 
 ## 合并与发布
 
-`integration: ci` 不合并、不发布。`cd` 允许合并和配置的发布，不执行 Bruma CI。`full` 同时启用 CI 与 CD。`lanes.confirm` 命中时，合并前还需要本机人工裁决。
+`integration: ci` 不合并、不发布。`cd` 允许合并和配置的发布，不执行 Bruma CI。`full` 同时启用 CI 与 CD。`lanes.confirm` 命中时，合并前还需要本机人工裁决。走 `docs` 免检的 PR 合并后不发布，`bruma health` 的版本可能仍是上一次发布的提交。
 
 例如，已安装 Bruma.app 的用户要通过 Bruma 仓库更新本机 Worker，可在上面的配置中将 `integration` 改为 `full`，再加入以下配置并重新确认。其他项目请使用自己的发布命令。
 

@@ -54,11 +54,13 @@ bruma pending
 
 `lanes.critical` 强制走完整流程；`lanes.confirm` 还要求合并前由人确认。生成的测试有误时，可用 `bruma dispute` 提交证据。待裁决项只由人在 Bruma.app 或通过 `bruma approve` 处理。
 
+`bruma/check` 失败时，PR 评论会列出摘要、复现命令和可用的本机日志路径。普通检查失败或评估执行出错时，可用 `bruma retry` 重跑，不能用它绕过断言失败。手动合并的提交仍是默认分支最新提交且符合补发条件时，只能由用户本人在 Bruma.app 或通过 `bruma backfill` 确认补发。
+
 详见[配置与失败处理指南](docs/worker-pr-handoff.md)和 [Coding Agent 技能](skills/bruma/SKILL.md)。旧版中台文档保存在 [`archive/hub-v1` 归档标签](https://github.com/Nooobhh/bruma/tree/archive/hub-v1)中。
 
 ## 命令在哪里执行
 
-`boxci` 默认在本机临时目录运行已提交的代码。将 `ci.box` 设为 InstaBox 机器名可启用远端 CI；整轮阶段都在 `ci.local` 中时仍在本机执行。发布命令从 Mac 执行，不放进 `boxci`。
+`boxci` 默认在本机临时目录运行已提交的代码。共用缓存目录的本机任务跨项目排队，手动运行和 Worker 触发的任务也不并行。将 `ci.box` 设为 InstaBox 机器名可启用远端 CI；整轮阶段都在 `ci.local` 中时仍在本机执行。发布命令从 Mac 执行，不放进 `boxci`。
 
 ```bash
 boxci run test

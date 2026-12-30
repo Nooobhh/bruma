@@ -54,11 +54,13 @@ bruma pending
 
 `lanes.critical` forces the full path; `lanes.confirm` also requires a human decision before merging. If a generated test is wrong, submit evidence with `bruma dispute`. Only a person should resolve a pending decision in Bruma.app or with `bruma approve`.
 
+If `bruma/check` fails, see the PR comment for a summary, a reproduction command and, when available, the log path on the Worker Mac. You can use `bruma retry` to rerun a failed check or recover from an evaluation execution error, not to override a failed assertion. If a manual merge is still at the tip of the default branch and eligible for deployment, only you can confirm it in Bruma.app or with `bruma backfill`.
+
 See the [configuration and failure recovery guide](docs/worker-pr-handoff.md) and the [coding agent skill](skills/bruma/SKILL.md). Legacy hub documentation is preserved under the [`archive/hub-v1` tag](https://github.com/Nooobhh/bruma/tree/archive/hub-v1).
 
 ## Where commands run
 
-`boxci` runs committed code in a local temporary directory by default. Set `ci.box` to an InstaBox machine for remote CI. A run stays local if all requested stages are in `ci.local`. Publishing runs from the Mac, not in `boxci`.
+`boxci` runs committed code in a local temporary directory by default. Local runs sharing a cache directory queue behind one another, even across projects and whether started by you or the Worker. Set `ci.box` to an InstaBox machine for remote CI. A run stays local if all requested stages are in `ci.local`. Publishing runs from the Mac, not in `boxci`.
 
 ```bash
 boxci run test

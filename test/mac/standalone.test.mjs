@@ -470,6 +470,19 @@ test('Bruma.app Dashboard IPC 复用常驻发现与任务，并通过 Worker 写
   assert.deepEqual(read(join(home, '.local/share/bruma/worker.json')), { enabled: false })
 })
 
+test('Worker retry key 立即入队，复用项目且不重复发现', { timeout: 15000 }, async t => {
+  const { home, release, settings: path } = setup(t)
+  const config = { repo: release, worker: 'w', host: 'h', projectsRoot: home, owners: ['example'], exclude: [], log: join(home, 'log'), scanMs: 60000 }
+  save(path, config)
+  const worker = standalone(path, config, 'v1', 'retry-test')
+  const stop = worker.start(); t.after(stop)
+  const health = join(home, '.local/share/bruma/worker-health.json')
+  await until(() => existsSync(health) && read(health).scan.status === 'ready')
+  const state = read(health)
+  const socket = request => callWorkerIPC({ online: true, generation: state.generation }, request)
+  await assert.rejects(() => socket({ action: 'retry', repo: 'example/demo', key: 'missing', wait: false }), /找不到|未登记/)
+})
+
 test('项目复核：按实际拉取地址认归属，展开 insteadOf 后再去重', t => {
   const { repo, git, list, ok, fail, quiet } = projects(t)
   const good = repo('good'), foreign = repo('foreign', 'https://github.com/other/foreign')

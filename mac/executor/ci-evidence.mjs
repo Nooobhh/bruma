@@ -6,7 +6,7 @@ import { FULL_LABEL, LANE_NAME, LANE_STATUS, laneOf, matches } from './lanes.ts'
 export const evalRef = task => `refs/bruma/eval/${task.number}`
 export const caseId = item => `${item.file}::${item.name}`
 const tuple = task => `${task.head}\0${task.base}\0${task.revision}`
-const mark = task => `#${task.number} ${createHash('sha256').update(tuple(task)).digest('hex').slice(0, 24)}`
+export const mark = task => `#${task.number} ${createHash('sha256').update(tuple(task)).digest('hex').slice(0, 24)}`
 const bound = (task, ref) => `${mark(task)} ${createHash('sha256').update(ref).digest('hex').slice(0, 12)}`
 const prefix = '<!-- bruma:eval -->\n'
 const dispute = '<!-- bruma:dispute -->'
@@ -42,6 +42,12 @@ export function reconcileCI(task, project, { statuses, result }) {
   if (!project.config.ci.evaluate && checkPassed(task, statuses)) return stop('verify', '普通检查已通过，未配置 ci.evaluate，没有评估证据')
 }
 export const checkPassed = (task, statuses) => statuses.get(CHECK_STATUS)?.state === 'success' && statuses.get(CHECK_STATUS).description === `${mark(task)} 检查通过`
+export const retryableContext = (task, statuses) => {
+  const prefix = mark(task) + ' '
+  const check = statuses.get(CHECK_STATUS), review = statuses.get(REVIEW_STATUS)
+  if (check?.state === 'failure' && check.description?.startsWith(prefix)) return CHECK_STATUS
+  if (review?.state === 'error' && review.description?.startsWith(prefix) && checkPassed(task, statuses)) return REVIEW_STATUS
+}
 
 export function evidenceIO({ task, remote, evidence: { statuses }, write }) {
   async function status(context, state, description) {

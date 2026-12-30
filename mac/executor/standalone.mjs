@@ -104,9 +104,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
         if (request.action === 'retry' && request.number === undefined && typeof request.key === 'string') {
           const match = scheduler.status().tasks.find(task => task.repo === repo && task.key === request.key)
           if (!match) throw Error('找不到可重试的当前任务')
-          const { projects } = await discoverLocal(settings, { settingsPath: path })
-          const current = projects.find(item => item.repo === repo && item.registered)
-          return { task: await scheduler.retry(current, request.key).done }
+          const handle = scheduler.retry(project, request.key)
+          return request.wait === false ? await handle.queued : { task: await handle.done }
         }
         if (request.number !== undefined) {
           if (!Number.isSafeInteger(request.number) || request.number <= 0) throw Error('PR 编号无效')

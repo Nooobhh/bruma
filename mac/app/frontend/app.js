@@ -28,8 +28,8 @@ function taskRow(task) {
   const row = element(task.url && !canDecide && !canRetry ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
   const copy = element('div', 'copy')
   const name = task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7)
-  const heading = canDecide && task.url ? element('button', 'task-link', name) : element('strong', '', name)
-  if (canDecide && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  const heading = (canDecide || canRetry) && task.url ? element('button', 'task-link', name) : element('strong', '', name)
+  if ((canDecide || canRetry) && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
   copy.append(heading, element('p', '', task.repo))
   if (canDecide) {
     const detail = [task.decision.testId && '测试：' + task.decision.testId, task.decision.evidence].filter(Boolean).join(' · ')

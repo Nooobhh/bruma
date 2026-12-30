@@ -376,6 +376,32 @@ test('显式重试用 GitHub pending 状态打破同头普通检查失败，并�
   assert.equal(f.writes.filter(([path]) => path === ref).length, 1)
 })
 
+test('首次普通检查失败立即标为可重试，完成 retry 后清除标记', { timeout: 15000 }, async t => {
+  const f = setup(t)
+  f.state.afterBox = () => { if (!f.writes.some(([, row]) => row.context === 'bruma/check')) f.state.busy = true }
+  const first = await f.run()
+  assert.equal(first.state, 'retry')
+  f.state.busy = false
+  f.state.afterBox = undefined
+  const task = { ...f.task, revision: f.project.revision }
+  assert.equal((await f.queue.ship(f.project, task).done).state, 'success')
+  assert.equal(f.queue.status().tasks[0].retryable, false)
+})
+
+test('不可重试任务 retry 不覆盖 manual、success 或评估打回状态', { timeout: 15000 }, async t => {
+  for (const [state, decision] of [['manual', { id: 'decision-1' }], ['success', undefined], ['repair', undefined]]) {
+    const f = setup(t), queue = f.make({ ship: () => [step('处理', () => {}, 'ci')] })
+    const handle = queue.ship(f.project, f.task)
+    await handle.done
+    const stored = queue.status().tasks[0]
+    stored.state = state; stored.reason = state === 'repair' ? '评估未过' : state
+    stored.retryable = false
+    if (decision) stored.decision = decision
+    await assert.rejects(() => queue.retryPull(f.project, 1).done, /不可重试|正在执行/)
+    assert.equal(stored.state, state); assert.deepEqual(stored.decision, decision)
+  }
+})
+
 test('冲突只报检查失败，基线和合并都通过的验收不能放行', { timeout: 10000 }, async t => {
   const f = setup(t, { conflict: true })
   assert.equal((await f.run()).state, 'repair'); assert.equal(f.writes.length, 1); assert.equal(f.inputs.length, 0)

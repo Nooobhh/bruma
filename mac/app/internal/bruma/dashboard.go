@@ -211,7 +211,7 @@ func (s *DashboardService) RetryTask(repo, key string) (DashboardTask, error) {
 	if status.Level == Down {
 		return result.Task, fmt.Errorf("本机 Worker 不在线")
 	}
-	err := callWorkerTimeout(status.generation, map[string]any{"action": "retry", "repo": strings.ToLower(repo), "key": key, "wait": true}, &result, 75*time.Second)
+	err := callWorkerTimeout(status.generation, map[string]any{"action": "retry", "repo": strings.ToLower(repo), "key": key, "wait": false}, &result, 75*time.Second)
 	return result.Task, err
 }
 

@@ -132,7 +132,7 @@ func TestStandaloneRetryUsesWorker(t *testing.T) {
 		}
 		defer connection.Close()
 		var request map[string]any
-		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "retry" || request["repo"] != "example/demo" || request["key"] != "example/demo#1:h:b" {
+		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "retry" || request["repo"] != "example/demo" || request["key"] != "example/demo#1:h:b" || request["wait"] != false {
 			return
 		}
 		_, _ = io.WriteString(connection, `{"ok":true,"task":{"key":"example/demo#1:h:b","repo":"example/demo","kind":"pr","number":1,"state":"success","reason":"已重试"}}`)

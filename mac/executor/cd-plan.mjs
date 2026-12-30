@@ -2,8 +2,8 @@ import { ciShip, confirmCI, refAt } from './ci-plan.mjs'
 import { publicationSteps, resumeDelivery } from './cd-publish.mjs'
 import { checkPassed, deliveryLane, lanePassed, reconcileCI } from './ci-evidence.mjs'
 import { ciGit, withSnapshot } from './ci-snapshot.mjs'
-import { CONFIRM_STATUS, MERGE_STATUS } from './evidence.ts'
-import { LANE_STATUS, laneFromStatus, parseNumstat } from './lanes.ts'
+import { CONFIRM_STATUS, MERGE_STATUS, PUBLISH_STATUS } from './evidence.ts'
+import { LANE_STATUS, isDoc, laneFromStatus, parseNumstat } from './lanes.ts'
 import { decisions, fingerprint, recorded } from './local-decision.mjs'
 import { resumePull } from './task-github.mjs'
 
@@ -72,8 +72,23 @@ async function merge(ctx, paths) {
   return { state: 'success', reason: lane === 'docs' ? '仅文档，已合并' : '已合并', merge: result.sha, remaining }
 }
 
+function backfillBinding(task, pull) {
+  return fingerprint(['backfill', task.repo, task.branch, task.merge, task.environment, task.revision, pull.number, pull.head.sha])
+}
+
+// 仅为无意图、无发布动作的当前合入提供确认入口。超过 GitHub 文件列表上限时也必须看到代码改动。
+function candidate(task, project, { statuses, pull, result }, commit) {
+  if (!pull || result?.state === 'cancelled' || task.environment !== 'default' ||
+      task.uncertain || task.sent || task.succeeded || statuses.has(MERGE_STATUS) || statuses.has(PUBLISH_STATUS) || statuses.has('bruma/version') ||
+      !Number.isSafeInteger(pull.number) || !/^[a-f0-9]{40}$/.test(pull.head.sha) || commit.sha !== task.merge ||
+      !commit.parents?.[0]?.sha || !commit.commit?.tree?.sha) return
+  const code = path => path && !isDoc(project.config.lanes, path)
+  if (!commit.files?.some(file => code(file.filename) || code(file.previous_filename))) return
+  return backfillBinding(task, pull)
+}
+
 // 合入后不能拿第三方合并或旧的 check/review 当成独立 Worker 的准入记录。
-async function authorize(ctx, paths) {
+async function authorize(ctx, paths, local, target, pushing) {
   const { task, project, cd, evidence, git = ciGit } = ctx
   const { pull, statuses } = evidence
   const commit = await cd.commit(), tree = commit.commit?.tree?.sha
@@ -96,7 +111,18 @@ async function authorize(ctx, paths) {
   }
   const head = pull.head.sha, number = pull.number
   const rows = await cd.statusesOf(head), proof = rows.get(MERGE_STATUS)
-  if (!proof && !task.uncertain) return { ...verify('没有独立合并意图，不补发历史 PR'), uncertain: false }
+  if (!proof) {
+    const approval = local.backfill(backfillBinding(task, pull))
+    if (approval) {
+      // 只允许本轮自己切出的版本；断电后不凭远端 tag、标题或状态改投别的提交。
+      if (target && target !== task.merge && target !== approval.versionSha) return verify('补发版本目标不符')
+      if (pushing && target) local.saveBackfill({ ...approval, versionSha: target })
+      return
+    }
+    const backfill = candidate(task, project, evidence, commit)
+    return { ...verify('没有独立合并意图，不补发历史 PR'), uncertain: !!task.uncertain,
+      ...(backfill && { backfill, number, url: `https://github.com/${task.repo}/pull/${number}` }) }
+  }
   if (project.config.cd.merge === 'rebase') {
     // 多提交 rebase 的合入 SHA 是最后一个提交，不是直接接在受测 base 上。
     const start = /^#\d+ 准备合并 ([0-9a-f]{40}) /.exec(proof?.description)?.[1]
@@ -136,8 +162,23 @@ async function authorize(ctx, paths) {
 }
 
 export function workerShip(settings, overrides = {}) {
+  const local = decisions(overrides.now ?? Date.now, overrides.decisionsPath)
   return ciShip(settings, overrides, {
-    ...decisions(overrides.now ?? Date.now, overrides.decisionsPath),
+    gate: local.gate, decide: local.decide, list: local.list,
+    async backfillCandidate(task, project, remote, evidence) {
+      const head = evidence.pull?.head?.sha
+      if (!head || (await remote.cd(task, project.config).statusesOf(head)).has(MERGE_STATUS)) return
+      return candidate(task, project, evidence, await remote.cd(task, project.config).commit())
+    },
+    async checkBackfill(task, project, remote) {
+      const evidence = await remote.evidence(task, project.config, false, true)
+      const cd = remote.cd(task, project.config)
+      const binding = candidate(task, project, evidence, await cd.commit())
+      if (!binding || task.backfill !== binding || (await cd.statusesOf(evidence.pull.head.sha)).has(MERGE_STATUS)) {
+        throw Error('已发布、已有交付记录或不再是可补发的合入提交')
+      }
+    },
+    confirmBackfill: (task) => local.confirmBackfill({ ...task, backfill: task.backfill }),
     reconcileCD(task, project, evidence, fresh) {
       if (task.kind !== 'pr') return resumeDelivery(task, project, evidence, fresh, overrides.now?.() ?? Date.now())
       const { statuses, result } = evidence
@@ -150,7 +191,7 @@ export function workerShip(settings, overrides = {}) {
     steps(ctx, step) {
       const paths = ctx.project.config.lanes.confirm
       return ctx.task.kind === 'pr' ? { merge: step(input => merge(input, paths)) }
-        : publicationSteps(ctx, step, input => authorize(input, paths))
+        : publicationSteps(ctx, step, (input, target, pushing) => authorize(input, paths, local, target, pushing))
     },
   })
 }

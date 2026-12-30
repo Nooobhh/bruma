@@ -22,20 +22,23 @@ function element(tag, className, text = '') {
   return node
 }
 
+const submitting = new Set()
 function taskRow(task) {
   const canDecide = !panel && task.state === 'manual' && task.decision?.id
   const canRetry = !panel && task.kind === 'pr' && task.retryable
-  const row = element(task.url && !canDecide && !canRetry ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
+  const canBackfill = !panel && task.kind === 'publish' && task.state === 'verify' && task.backfill && control?.enabled
+  const hasAction = canDecide || canRetry || canBackfill
+  const row = element(task.url && !hasAction ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
   const copy = element('div', 'copy')
-  const name = task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7)
-  const heading = (canDecide || canRetry) && task.url ? element('button', 'task-link', name) : element('strong', '', name)
-  if ((canDecide || canRetry) && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  const name = task.kind === 'pr' ? 'PR #' + task.number : (task.number ? `PR #${task.number} · ` : '发布 · ') + task.merge.slice(0, 8)
+  const heading = hasAction && task.url ? element('button', 'task-link', name) : element('strong', '', name)
+  if (hasAction && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
   copy.append(heading, element('p', '', task.repo))
   if (canDecide) {
     const detail = [task.decision.testId && '测试：' + task.decision.testId, task.decision.evidence].filter(Boolean).join(' · ')
     if (detail) copy.append(element('p', 'decision-evidence', detail))
   }
-  row.title = [name, task.reason].filter(Boolean).join('\n')
+  row.title = [name, task.merge, task.reason].filter(Boolean).join('\n')
   row.append(copy)
   if (!panel) row.append(element('p', 'reason', task.reason))
   const badge = element('span', 'badge', labels[task.state] || task.state)
@@ -60,16 +63,23 @@ function taskRow(task) {
     reject.addEventListener('click', () => void decide('reject'))
     actions.append(approve, reject)
     row.append(actions)
-  } else if (canRetry) {
-    const button = element('button', 'decision-approve', '重试')
+  } else if (canRetry || canBackfill) {
+    const button = element('button', 'decision-approve', canBackfill ? '确认补发' : '重试')
+    if (canBackfill) button.title = `跳过合并前检查，按已确认配置补发 ${task.repo}@${task.merge}`
+    button.disabled = submitting.has(task.key)
     button.addEventListener('click', async () => {
+      if (submitting.has(task.key)) return
+      submitting.add(task.key)
       button.disabled = true
       try {
-        await service('RetryTask', task.repo, task.key)
-        void refresh()
+        if (canBackfill) await service('ConfirmBackfill', task.repo, task.key, task.backfill)
+        else await service('RetryTask', task.repo, task.key)
       } catch (error) {
         button.disabled = false
         showError(error)
+      } finally {
+        submitting.delete(task.key)
+        void refresh()
       }
     })
     row.append(button)
@@ -324,6 +334,7 @@ async function refreshSettings() {
 
 function render(data) {
   const { status, worker, detail, problem, cicd } = data
+  control = cicd
   projects = (data.projects || []).filter(project => project.registered || project.disabled)
   const tasks = (data.tasks || []).sort((a, b) => priority(a) - priority(b))
   hasQueuedOrRunningTasks = tasks.some(task => task.state === 'queued' || task.state === 'running')
@@ -362,7 +373,6 @@ function render(data) {
   list('overview-projects', visibleProjects.slice(0, 4).map(projectRow), message || '尚未发现项目')
   byId('project-problems').replaceChildren(...(data.problems || []).map(item =>
     element('p', 'warning', [item.name || item.repo, item.error].filter(Boolean).join(' · '))))
-  control = cicd
   canEdit = !!control
   renderProjectList()
   const toggle = byId('cicd-toggle')

@@ -315,6 +315,9 @@ export function verdict(command, cwd, look, byRepo = () => false, team = undefin
     const at = basename(words[0]) === 'node' ? words.findIndex(word => basename(word) === 'bruma.mjs') : 0
     if (at >= 0 && /^bruma(?:\.mjs)?$/.test(basename(words[at]))) {
       const args = words.slice(at + 1).filter(arg => arg !== '--json' && arg !== '--')
+      if (args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '--commit') === 'backfill') {
+        return 'bruma 拦下了：Coding Agent 不能代用户确认补发 CD。请用户在 Bruma.app 点击「确认补发」或亲自在终端操作。'
+      }
       if (args[0] === 'project' && (args[1] === 'confirm' || args[1] === 'migrate' || (args[1] === 'register' && !args.includes('--draft')))) {
         return 'bruma 拦下了：Coding Agent 不能自行确认启用配置。请用户在 Bruma.app 点击「确认启用」或亲自在终端运行 bruma project confirm。起草请用 project register --draft。'
       }

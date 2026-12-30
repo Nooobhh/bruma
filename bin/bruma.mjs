@@ -24,6 +24,7 @@ const USAGE = `Bruma 本机独立 Worker
   bruma worker cicd on|off|status              本机 CI/CD 总开关和任务状态
   bruma ship <owner/repo#PR> [--wait]          将已有 PR 交给本机 Worker；--wait 等待执行完成
   bruma retry <owner/repo#PR> [--wait]         显式重跑可恢复的 CI 失败；不改代码
+  bruma backfill <owner/repo> --commit <完整合入 SHA> [--wait]  仅用户：确认补发手动合并的当前提交
   bruma pending                                查看需本机人工裁决的任务及裁决编号
   bruma approve <裁决编号|owner/repo#PR> [--reject]  批准或拒绝本机待裁决项
   bruma dispute <owner/repo#PR> --head <提交> --eval-ref <引用> --test-id <测试 ID> --kind <类型> --scenario <场景> --expect <预期> --failure <失败输出> --evidence-file <证据文件>
@@ -46,7 +47,7 @@ const { values: flags, positionals } = (() => {
         mode: { type: 'string' }, worker: { type: 'string' }, host: { type: 'string' },
         'work-root': { type: 'string' }, 'projects-root': { type: 'string' },
         description: { type: 'string' }, untrack: { type: 'boolean' }, 'confirm-external-owner': { type: 'boolean' }, draft: { type: 'boolean' },
-        wait: { type: 'boolean' },
+        wait: { type: 'boolean' }, commit: { type: 'string' },
         integration: { type: 'string' }, check: { type: 'string' }, publish: { type: 'string' },
         head: { type: 'string' }, 'eval-ref': { type: 'string' }, 'test-id': { type: 'string' }, kind: { type: 'string' }, scenario: { type: 'string' }, expect: { type: 'string' }, failure: { type: 'string' }, 'evidence-file': { type: 'string' }, evidence: { type: 'string' }, reject: { type: 'boolean' },
       },
@@ -320,6 +321,7 @@ async function localCommand(settings) {
     for (const task of health.tasks ?? []) {
       const progress = task.state === 'paused' || task.state === 'cancelled' || task.state === 'verify'
         ? [task.writes?.length && `已写：${task.writes.join('、')}`, task.sent && `已发出：${task.sent.sha.slice(0, 8)}`, task.remaining?.length && `待对账或继续：${task.remaining.join('、')}`].filter(Boolean) : []
+      if (task.state === 'verify' && task.backfill) progress.push(`仅用户确认补发：bruma backfill ${task.repo} --commit ${task.merge}`)
       lines.push([`${task.repo}${task.number ? `#${task.number}` : ''}@${(task.head ?? task.merge).slice(0, 8)} ${task.state}：${task.reason}${task.stopping ? `，将停止：${task.stopping}` : ''}`, ...progress].join('；'))
     }
   }
@@ -348,7 +350,13 @@ async function workerCommand() {
   if (archived(settings)) throw new UsageError('旧中台模式已归档至 archive/hub-v1，请切换到本机独立模式（standalone）')
   if (settings?.mode !== 'standalone') throw new UsageError(`bruma ${command} 只用于本机独立模式，请先 bruma app install`)
   if (['project', 'worker', 'init'].includes(command)) return localCommand(settings)
-  if (['approve', 'dispute', 'ship', 'retry'].includes(command)) {
+  if (command === 'backfill') {
+    if (rest.length !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(rest[0]) || !/^[a-f0-9]{40}$/i.test(flags.commit ?? '') ||
+        Object.keys(flags).some(key => !['commit', 'wait', 'json'].includes(key))) {
+      throw new UsageError('用法：bruma backfill <owner/repo> --commit <完整合入 SHA> [--wait] [--json]')
+    }
+  } else if (flags.commit !== undefined) throw new UsageError('--commit 仅用于 bruma backfill')
+  if (['approve', 'dispute', 'ship', 'retry', 'backfill'].includes(command)) {
     const { shipGate } = await import('../mac/executor/task-scheduler.mjs')
     shipGate(SETTINGS, true)
   }
@@ -393,6 +401,16 @@ async function workerCommand() {
     return
   }
   if (!health.online) throw Object.assign(new Error('本机 Worker 不在线，请先启动 Bruma.app 或检查 bruma health'), { exit: 75 })
+  if (command === 'backfill') {
+    const repo = rest[0].toLowerCase(), merge = flags.commit.toLowerCase()
+    const task = health.tasks?.find(t => t.repo === repo && t.kind === 'publish' && t.merge === merge && t.state === 'verify' && t.backfill)
+    if (!task) throw new UsageError('没有对应的可补发任务，请查看 bruma worker cicd status')
+    const { callWorker } = await import('../mac/cli/worker-ipc.mjs')
+    const result = await callWorker(health, { action: command, repo, key: task.key, binding: task.backfill, wait: !!flags.wait })
+    show(result, `${repo}@${merge}：${flags.wait ? `${result.task.state}，${result.task.reason}` : '已确认补发，运行 bruma worker cicd status 查看进度。'}`)
+    if (flags.wait && result.task.state !== 'success') process.exitCode = 1
+    return
+  }
   if (command === 'approve') {
     const [target] = need(1, '裁决编号或 owner/repo#PR')
     const pending = (health.tasks ?? []).filter(task => task.state === 'manual' && task.decision?.id)
@@ -444,7 +462,7 @@ async function workerCommand() {
 const commands = {
   app, hooks, 'push-check': pushCheck,
   health: workerCommand, init: workerCommand, project: workerCommand, worker: workerCommand,
-  ship: workerCommand, retry: workerCommand, pending: workerCommand, approve: workerCommand, dispute: workerCommand,
+  ship: workerCommand, retry: workerCommand, backfill: workerCommand, pending: workerCommand, approve: workerCommand, dispute: workerCommand,
 }
 
 if (flags.help || !command) {

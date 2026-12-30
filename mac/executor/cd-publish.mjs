@@ -101,7 +101,7 @@ export function publicationSteps({ task, project, evidence }, step, authorize) {
       })
       const cut = await cutRelease(async args => {
         if (args[2] !== 'push') return git(cwd, args)
-        const changed = await authorize(ctx)
+        const changed = await authorize(ctx, (await run(['rev-parse', 'HEAD'])).trim(), true)
         if (changed) throw Object.assign(Error(changed.reason), { result: changed })
         return ctx.write(() => git(cwd, args), '版本推送')
       }, cwd, task.branch, task.merge, bump)
@@ -110,12 +110,12 @@ export function publicationSteps({ task, project, evidence }, step, authorize) {
       if (!cut) return
       await ctx.guard()
       const tag = `v${cut.version}`
-      for await (const release of ctx.cd.releases()) if (release.tag_name === tag) return
+      for await (const release of ctx.cd.releases()) if (release.tag_name === tag) return authorize(ctx, target)
       // 冷启动时临时库没有上次推送的 tag；先核它确实指向本次目标，不能让 API 凭空创建 tag。
       await run(['fetch', '-q', '--no-tags', 'origin', `refs/tags/${tag}:refs/tags/${tag}`])
       if ((await run(['rev-parse', 'FETCH_HEAD^{commit}'])).trim() !== target) return verify('版本 tag 指向其他提交')
       const notes = (await run(['for-each-ref', '--format=%(contents)', `refs/tags/${tag}`])).trim()
-      const changed = await authorize(ctx)
+      const changed = await authorize(ctx, target)
       if (changed) return changed
       await ctx.write(() => ctx.cd.release(tag, notes), 'GitHub Release')
     })
@@ -127,7 +127,7 @@ export function publicationSteps({ task, project, evidence }, step, authorize) {
     return { ...success(target, live), finished: true }
   }
   const publish = async ctx => {
-    const blocked = await authorize(ctx)
+    const blocked = await authorize(ctx, target)
     if (blocked) return blocked
     if (config.health) {
       const live = await checkout(ctx, target, cwd => probe(ctx, target, cwd))
@@ -139,7 +139,7 @@ export function publicationSteps({ task, project, evidence }, step, authorize) {
       const latest = await ctx.cd.statusesOf(task.merge)
       const intent = latest.get(PUBLISH_STATUS)
       if (intent?.state !== 'pending' || intent.description !== `${key(task)} ${target} 准备发布 ${attempt}`) return verify('发布意图未核实')
-      const changed = await authorize({ ...ctx, evidence: { ...evidence, statuses: latest } })
+      const changed = await authorize({ ...ctx, evidence: { ...evidence, statuses: latest } }, target)
       if (changed) return changed
       return ctx.write(() => {
         ctx.sending(target, attempt)

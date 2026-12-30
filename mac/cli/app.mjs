@@ -57,7 +57,8 @@ export function infoPlist() {
   <key>CFBundleIconFile</key><string>Bruma.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
-  <key>LSUIElement</key><true/>`)
+  <key>LSUIElement</key><true/>
+  <key>NSAppSleepDisabled</key><true/>`)
 }
 
 /** mac/app 源码连同构建参数、Info.plist 的指纹，记在装好的 Bruma.app 里：没变就不重新构建，Bruma.app 也不重起。 */

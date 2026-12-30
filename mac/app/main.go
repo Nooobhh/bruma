@@ -64,11 +64,14 @@ func main() {
 	if problem == nil && !check {
 		input, env, problem = runtimeModels.RuntimeInput(settings, os.Environ())
 	}
+	endActivity := beginWorkerActivity()
+	defer endActivity()
 	var executor *bruma.Child
 	stopExecutor := func() {
 		if executor != nil {
 			executor.Stop(10 * time.Second)
 		}
+		endActivity() // 重启走 os.Exit，不执行 defer。
 	}
 	if problem == nil && !check {
 		executor = &bruma.Child{Name: "执行方", Path: settings.Node, Args: []string{filepath.Join(settings.Repo, "bin", "executor.mjs"), "--settings", path}, Log: out,
@@ -102,6 +105,7 @@ func main() {
 	var mainWindow, panel *application.WebviewWindow
 	assets, err := fs.Sub(frontend, "frontend")
 	if err != nil {
+		endActivity()
 		logger.Fatal(err)
 	}
 	dashboard := &bruma.DashboardService{
@@ -249,6 +253,7 @@ func main() {
 	}()
 	logger.Print("Bruma.app 启动")
 	if err := app.Run(); err != nil {
+		endActivity()
 		logger.Fatal(err)
 	}
 }

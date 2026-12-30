@@ -73,7 +73,7 @@ export async function withSnapshot({ task, project, guard, git = ciGit }, use) {
 }
 
 /** 只认这次调用独占的结果目录，不能从日志或 latest.json 推断是哪次运行。 */
-export async function boxRun({ project, entry, box = runBox, guard }, tree, parent, stages, files = []) {
+export async function boxRun({ project, task, settingsPath, entry, box = runBox, guard }, tree, parent, stages, files = []) {
   await guard()
   const commit = files.length ? await tree.snapshot(parent, files) : parent
   await tree.run(['checkout', '--detach', '--force', commit])
@@ -100,7 +100,7 @@ export async function boxRun({ project, entry, box = runBox, guard }, tree, pare
     if (!files.length) {
       if (!result.ok) {
         const step = result.steps.find(row => row.status === 'failed' && row.code > 0)
-        const report = checkReport(join(dir, 'run.log'), project.settingsPath, project.task, step)
+        const report = checkReport(join(dir, 'run.log'), settingsPath, task, step)
         const error = new CheckFailure(report.message)
         error.report = report
         throw error

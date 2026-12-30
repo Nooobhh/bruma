@@ -345,7 +345,7 @@ async function runCI(ctx) {
         return { state: 'success', reason: '仅文档，免评估' }
       }
       if (!checked) {
-        await boxRun({ ...ctx, project: { ...project, settingsPath, task }, task }, tree, tree.merged, check)
+        await boxRun({ ...ctx, project, task, settingsPath }, tree, tree.merged, check)
         await io.check()
         checked = true
       }
@@ -373,8 +373,8 @@ async function runCI(ctx) {
       if (error instanceof CheckFailure) {
         const { message: failureMessage, summary = [], log } = error.report
         const reason = `${failureMessage}，复现：boxci run ${check.join(' ')}`
-        await io.check(reason)
         await io.checkFailure({ task, check, reason, summary, log })
+        await io.check(reason)
         return { state: 'repair', reason }
       }
       await io.check(error.message)

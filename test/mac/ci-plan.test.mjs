@@ -44,6 +44,7 @@ function setup(t, options = {}) {
     if (!fields) state.reads++
     if ((state.unavailable && route.includes('/statuses?')) || (state.commentsDown && route.includes('/comments?'))) throw Error('503')
     const url = new URL(`https://example.invalid/${route}`), path = url.pathname.slice(`/repos/${project.repo}`.length)
+    if (state.commentsWriteDown && fields && path === '/issues/1/comments') throw Error('503')
     const pr = { number: 1, state: 'open', title: '取值', body: '应为 2', head: { ref: 'author', sha: task.head, repo: { full_name: task.repo } }, base: { ref: task.branch, sha: task.base } }
     if (fields) {
       writes.push([path, fields])
@@ -425,7 +426,7 @@ test('普通检查保留完整日志，只发布脱敏摘要；同轮丢状态�
   const output = Buffer.from([`\x1b[31mnot ok 1 demo\x1b[0m`, '  token=private-value',
     '  /Users/example/private-file ``` <!-- bruma:eval -->', '  Authorization: Bearer private-key',
     '--- FAIL: TestValue (0.01s)', '  /home/example/key: password=private-pass',
-    'not ok 2 api_key=private-key', 'not ok 3 ghp_exampleSecret', 'not ok 4 runner.invalid',
+    'not ok 2 api_key=private-key', 'not ok 3 ghp_exampleSecret', 'not ok 4 another failure',
     'not ok 5 \x01bad\u202econtrol', 'not ok 6 /Users/example/private-test',
     '[INFO] noise\n'.repeat(500), '::boxci:: end test 1 7 0\n'].join('\n'))
   let temp
@@ -461,6 +462,20 @@ test('普通检查保留完整日志，只发布脱敏摘要；同轮丢状态�
   project.revision = digest(JSON.stringify(source)); f.put('.bruma/project.yml', JSON.stringify(source))
   assert.equal((await f.run()).state, 'success'); assert.match(comments.at(-1).body, /^<!-- bruma:eval -->/)
   assert.equal(readdirSync(logs).length, 3)
+})
+
+test('检查失败评论写入失败时不留下 failure 状态；恢复后先评论再写状态', async t => {
+  const f = setup(t), { state, writes, comments } = f
+  failingCheck(f)
+  state.commentsWriteDown = true
+  const first = await f.run()
+  assert.equal(first.state, 'verify')
+  assert.deepEqual(writes, [])
+  state.commentsWriteDown = false
+  const second = await f.run(f.make())
+  assert.equal(second.state, 'repair')
+  assert.equal(comments.length, 1)
+  assert.deepEqual(writes.map(([, row]) => row.context ?? '/issues/1/comments'), ['/issues/1/comments', 'bruma/check'])
 })
 
 // 真实本地配置确认只写临时 executor.json；BoxCI 只执行临时 Git worktree 里的测试。

@@ -23,20 +23,23 @@ function save(settingsPath, task, bytes) {
 }
 
 // digest 的缩进上下文和未识别时的尾行都可能含私密输出。只取测试标题、错误类型和诊断编号。
-function publicSummary(output) {
+export function publicSummary(output) {
   const { found, lines } = digest(output)
   if (!found) return []
-  const host = hostname().split('.')[0].toLowerCase()
+  const host = hostname().toLowerCase()
+  const hostShort = host.split('.')[0]
+  const unsafe = /(?:^|[\s(['"=])(?:\/Users\/|\/home\/|\/private\/|[A-Za-z]:[\\/](?:Users|home)[\\/])/i
+  const credential = /(?:token|secret|password|passwd|api[_ -]?key|authorization|bearer|cookie)\s*[:=]|(?:gh[pousr]_|github_pat_|sk-|AKIA)[A-Za-z0-9_-]{8,}|https?:\/\/[^\s/@:]+:[^\s/@]+@/i
   const result = []
   for (const line of lines) {
     const title = line.trim()
     const code = /\berror (TS\d+)\b|^error\[(E\d+)\]|^(AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|panic|fatal|error|boxci)\b/.exec(title)
     if (code) { result.push(code[0]); continue }
-    if (!/^(?:--- FAIL: |not ok \d+ |FAIL |[×✗✕] |FAILED |test .+ \.\.\. FAILED$|npm ERR! |ERR_PNPM_)/.test(title)) continue
-    const name = title.replace(/ \([\d.]+m?s\)$/, '').replace(/ \.\.\. FAILED$/, '')
-    if (!/^[\p{L}\p{N} _!×✗✕-]+$/u.test(name.replace(/^--- FAIL: /, '')) ||
-        /token|secret|password|passwd|api[_ -]?key|authorization|bearer|cookie|private|gh[pousr]_|github_pat_|sk-|AKIA|[\w-]{32}/i.test(name) ||
-        host && name.toLowerCase().split(' ').includes(host)) continue
+    if (!/^(?:--- FAIL: |not ok \d+ |FAIL\s+|[×✗✕] |FAILED |test .+ \.\.\. FAILED$|npm ERR! |ERR_PNPM_)/.test(title)) continue
+    const name = title.replace(/ \([\d.]+m?s\)$/, '').slice(0, 160)
+    const lower = name.toLowerCase()
+    if (/[\x00-\x1f\x7f-\x9f]/.test(name) || unsafe.test(name) || credential.test(name) ||
+        (hostShort.length > 2 && lower.includes(hostShort)) || (host.length > hostShort.length && lower.includes(host))) continue
     result.push(name)
   }
   return [...new Set(result)]

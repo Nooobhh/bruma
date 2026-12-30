@@ -113,7 +113,7 @@ func TestDashboardHiddenOrDisconnected(t *testing.T) {
 	}
 }
 
-func TestStandaloneRetryUsesWorker(t *testing.T) {
+func TestStandaloneRetryAndBackfillUseWorker(t *testing.T) {
 	generation := "33333333-3333-4333-8333-333333333333"
 	directory := filepath.Join("/tmp", "bruma-"+generation)
 	if err := os.Mkdir(directory, 0700); err != nil {
@@ -126,16 +126,21 @@ func TestStandaloneRetryUsesWorker(t *testing.T) {
 	}
 	defer listener.Close()
 	go func() {
-		connection, err := listener.Accept()
-		if err != nil {
-			return
+		for _, action := range []string{"retry", "backfill"} {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var request map[string]any
+			if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != action || request["repo"] != "example/demo" || request["wait"] != false ||
+				(action == "retry" && request["key"] != "example/demo#1:h:b") ||
+				(action == "backfill" && (request["key"] != "example/demo@default:m" || request["binding"] != "receipt")) {
+				connection.Close()
+				return
+			}
+			_, _ = io.WriteString(connection, `{"ok":true,"task":{"repo":"example/demo","state":"queued"}}`)
+			connection.Close()
 		}
-		defer connection.Close()
-		var request map[string]any
-		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "retry" || request["repo"] != "example/demo" || request["key"] != "example/demo#1:h:b" || request["wait"] != false {
-			return
-		}
-		_, _ = io.WriteString(connection, `{"ok":true,"task":{"key":"example/demo#1:h:b","repo":"example/demo","kind":"pr","number":1,"state":"success","reason":"已重试"}}`)
 	}()
 	settingsPath := write(t, `{"repo":"/repo","worker":"worker","host":"host","log":"/log","node":"/node","mode":"standalone"}`)
 	settings, err := Load(settingsPath)
@@ -152,8 +157,15 @@ func TestStandaloneRetryUsesWorker(t *testing.T) {
 	}
 	service := &DashboardService{SettingsPath: settingsPath, Settings: settings, Executor: child, Visible: func(bool) bool { return true }}
 	task, err := service.RetryTask("example/demo", "example/demo#1:h:b")
-	if err != nil || task.State != "success" {
+	if err != nil || task.State != "queued" {
 		t.Fatalf("本机重试结果：%+v %v", task, err)
+	}
+	if _, err := service.ConfirmBackfill("example/demo", "example/demo@default:m", ""); err == nil {
+		t.Fatal("缺少绑定仍可补发")
+	}
+	task, err = service.ConfirmBackfill("Example/Demo", "example/demo@default:m", "receipt")
+	if err != nil || task.State != "queued" {
+		t.Fatalf("本机补发结果：%+v %v", task, err)
 	}
 }
 

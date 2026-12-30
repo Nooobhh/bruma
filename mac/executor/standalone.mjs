@@ -94,13 +94,19 @@ export function standalone(path, settings, version, instance, { shared = schedul
           if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
           return { task: await scheduler.decide(project, match.key, request.id, request.choice).done }
         }
-        if (!['ship', 'retry'].includes(request?.action) || typeof request.repo !== 'string') throw Error('Worker 请求无效')
+        if (!['ship', 'retry', 'backfill'].includes(request?.action) || typeof request.repo !== 'string') throw Error('Worker 请求无效')
         const repo = request.repo.toLowerCase()
         const { projects } = await discoverLocal(settings, { settingsPath: path })
         const project = projects.find(item => item.repo === repo && item.registered)
         if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
         if (configHint(project)) throw Error(configHint(project))
         if (!project.ci && !project.cd) throw Error('项目仅登记，未启用 CI/CD')
+        if (request.action === 'backfill') {
+          if (!project.cd) throw Error('项目未启用 CD')
+          if (typeof request.key !== 'string' || typeof request.binding !== 'string' || request.number !== undefined) throw Error('缺少明确的补发目标')
+          const handle = await scheduler.backfill(project, request.key, request.binding)
+          return request.wait === false ? await handle.queued : { task: await handle.done }
+        }
         if (request.action === 'retry' && request.number === undefined && typeof request.key === 'string') {
           const match = scheduler.status().tasks.find(task => task.repo === repo && task.key === request.key)
           if (!match) throw Error('找不到可重试的当前任务')

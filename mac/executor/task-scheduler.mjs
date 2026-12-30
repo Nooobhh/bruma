@@ -109,6 +109,10 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
     // CI 的状态、评论和只建一次的原件都可逐笔对账；其他动作结果不明仍停下。
     if (reconcileCD) evidence.result = await reconcileCD(task, current, evidence, fresh)
     else if (reconcileCI) evidence.result = reconcileCI(task, current, evidence)
+    if (task.kind === 'publish' && evidence.result?.state === 'verify' && ship?.backfillCandidate) {
+      const binding = await ship.backfillCandidate(task, current, remote, evidence)
+      if (binding) evidence.result = { ...evidence.result, backfill: binding, number: evidence.pull?.number, url: evidence.pull && `https://github.com/${task.repo}/pull/${evidence.pull.number}` }
+    }
     const finish = result => {
       task.retryable = retryable(task, evidence.statuses)
       return result
@@ -271,6 +275,27 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       if (!error.result || error.result.state === 'retry') throw error
     }
   }
+  async function backfill(project, key, binding) {
+    shipGate(path, ship)
+    const task = tasks.get(key), token = epoch(project), lookupKey = `backfill:${key}`
+    const eligible = () => !stopped && task && task === tasks.get(key) && !active.has(key) && task.state === 'verify' &&
+      task.kind === 'publish' && task.repo === project.repo && task.revision === project.revision && binding && task.backfill === binding
+    if (!eligible() || lookups.has(lookupKey)) throw Error('补发目标已变化或正在执行，请刷新任务')
+    // 查证失败不能用 queued/paused 覆盖原任务。查证期间扫描可能已经接手同一个目标。
+    lookups.set(lookupKey, true)
+    try {
+      const current = await check(project, token), cd = current.config.cd
+      if (!cd?.publish && !cd?.version) throw Error('项目未配置发布')
+      const remote = source(current, () => valid(project, token))
+      if (!await remote.current(task, current.config)) throw Error('不是默认分支当前可补发的合入提交')
+      await ship.checkBackfill(task, current, remote)
+      await check(project, token)
+      if (!eligible()) throw Error('补发目标已变化或正在执行，请刷新任务')
+      ship.confirmBackfill(task)
+      const { kind, branch, base, merge, environment, number, url } = task
+      return submit(current, { kind, branch, base, merge, environment, number, url }, { token })
+    } finally { lookups.delete(lookupKey) }
+  }
   function retry(project, key) {
     const target = [...tasks.values()].find(item => item.repo === project.repo && item.key === key)
     if (!target || target.kind !== 'pr') throw new Error('找不到可重试的当前任务')
@@ -365,6 +390,7 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       return submit(project, target)
     },
     shipPull,
+    backfill,
     retryPull,
     retry,
     status: () => ({ tasks: [...tasks.values()], branches: Object.fromEntries([...branches].filter(([, b]) => !b.unverified).map(([repo, { branch, base }]) => [repo, { branch, base }])) }),

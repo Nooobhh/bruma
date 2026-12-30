@@ -53,6 +53,7 @@ Agent 推送功能分支，创建或复用同仓、面向默认分支的正式 P
 | `repair` | 按 PR 评论里的基线、头提交和命令，在临时检出中复现。评估断言打回必须改代码；普通检查失败可用 `bruma retry owner/repo#123 [--wait]` 显式重跑同头提交。评估原件位于 `refs/bruma/eval/<PR>`。 |
 | `manual` | 用 `bruma pending` 核对待裁决项。用户在 Bruma.app 处理，或运行 `bruma approve <裁决编号>`，拒绝时加 `--reject`。 |
 | `retry` | 自动瞬时故障等待 Worker 重试；用户也可对普通检查失败或评估执行错误运行 `bruma retry owner/repo#123 [--wait]`。评估断言打回、待裁决、人工确认和合并失败不接受重试。 |
+| `verify`（手动合并补发） | GitHub 手动合并后缺少独立 `bruma/merge` 意图时，Worker 默认不补发历史 PR。用户核对任务和完整合入 SHA 后，可在 Bruma.app 点击「确认补发」，或运行 `bruma backfill owner/repo --commit <完整合入 SHA> [--wait]`。Worker 只接受当前默认分支最新、非纯文档、仍未发布的 `default` 环境提交，并重新核对配置 revision；Agent 不代用户确认。 |
 
 评估预期与公开契约冲突时，先在 `refs/bruma/eval/<PR>` 原件引用中核对本轮元数据文件 `.bruma-evaluation.json`，并确认它记录的 base、head 与 PR 失败评论一致。准备脱敏证据文件，说明契约出处、最小输入、实际和预期输出及复现命令，再按失败评论中的原件提交、测试 ID 与失败信息发起争议：
 

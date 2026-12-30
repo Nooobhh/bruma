@@ -397,6 +397,15 @@ test('作为 hook 运行：拦下退出码 2；输入坏了、出错一律放行
   assert.equal(run('').status, 0)
 })
 
+test('独立模式：Agent 不代用户确认补发，仍能查进度', () => {
+  const sha = 'a'.repeat(40)
+  for (const command of [`bruma backfill example/demo --commit ${sha}`, `node /tmp/bruma.mjs --json --commit ${sha} backfill example/demo`,
+    `env A=1 /bin/bruma --wait backfill example/demo --commit=${sha}`]) {
+    assert.match(verdict(command, '/work', () => false), /不能代用户确认补发/)
+  }
+  assert.equal(verdict('bruma worker cicd status --json', '/work', () => false), null)
+})
+
 test('独立模式：配置确认只能由用户执行，允许起草和查询', () => {
   const local = () => null
   for (const command of ['bruma project confirm', 'node /tmp/bruma.mjs project confirm /work',

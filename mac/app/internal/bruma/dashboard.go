@@ -73,6 +73,7 @@ type DashboardTask struct {
 	State     string             `json:"state"`
 	Reason    string             `json:"reason"`
 	Retryable bool               `json:"retryable,omitempty"`
+	Backfill  string             `json:"backfill,omitempty"`
 	URL       string             `json:"url"`
 	Decision  *DashboardDecision `json:"decision,omitempty"`
 }
@@ -198,6 +199,17 @@ func (s *DashboardService) projectRequest(path string, request map[string]any) (
 }
 
 func (s *DashboardService) RetryTask(repo, key string) (DashboardTask, error) {
+	return s.enqueueTask(repo, key, map[string]any{"action": "retry"})
+}
+
+func (s *DashboardService) ConfirmBackfill(repo, key, binding string) (DashboardTask, error) {
+	if strings.TrimSpace(binding) == "" {
+		return DashboardTask{}, fmt.Errorf("缺少补发目标")
+	}
+	return s.enqueueTask(repo, key, map[string]any{"action": "backfill", "binding": binding})
+}
+
+func (s *DashboardService) enqueueTask(repo, key string, request map[string]any) (DashboardTask, error) {
 	var result struct {
 		Task DashboardTask `json:"task"`
 	}
@@ -205,13 +217,14 @@ func (s *DashboardService) RetryTask(repo, key string) (DashboardTask, error) {
 		return result.Task, s.Problem
 	}
 	if strings.TrimSpace(repo) == "" || strings.TrimSpace(key) == "" {
-		return result.Task, fmt.Errorf("缺少重试目标")
+		return result.Task, fmt.Errorf("缺少任务目标")
 	}
 	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
 	if status.Level == Down {
 		return result.Task, fmt.Errorf("本机 Worker 不在线")
 	}
-	err := callWorkerTimeout(status.generation, map[string]any{"action": "retry", "repo": strings.ToLower(repo), "key": key, "wait": false}, &result, 75*time.Second)
+	request["repo"], request["key"], request["wait"] = strings.ToLower(repo), key, false
+	err := callWorkerTimeout(status.generation, request, &result, 75*time.Second)
 	return result.Task, err
 }
 

@@ -34,10 +34,11 @@ bruma worker cicd status
 ```bash
 bruma ship owner/repo#123
 bruma retry owner/repo#123 --wait
+bruma backfill owner/repo --commit <完整合入 SHA> --wait
 bruma worker cicd status
 ```
 
-`ship` 只交接已有 PR。`retry` 仅供用户显式重跑同头提交的普通检查失败或评估执行错误，不改代码；评估断言打回、争议待裁决、人工确认和合并失败均不可重试。回报 PR 链接和实际状态，不把入队说成已完成。只开 CI 不会合并，只有 CD 不跑 Bruma CI。需要授权或被 Hook 拦下时，带上提示停下，不绕行。**绝不自行合并 PR 或直推默认分支。**
+`ship` 只交接已有 PR。`retry` 仅供用户显式重跑同头提交的普通检查失败或评估执行错误，不改代码；评估断言打回、争议待裁决、人工确认和合并失败均不可重试。对于 GitHub 手动合并、缺少 `bruma/merge` 意图而停在 `verify` 的当前合入，只有用户明确确认后才能补发：可在 Bruma.app 点击「确认补发」，或运行 `bruma backfill owner/repo --commit <完整合入 SHA> [--wait]`。命令严格绑定仓库、默认分支、合入 SHA、`default` 环境和配置 revision；不是当前默认分支提交、已有发布记录、纯文档提交或配置已变化都会拒绝。Agent 不得代用户确认补发。回报 PR 链接和实际状态，不把入队说成已完成。只开 CI 不会合并，只有 CD 不跑 Bruma CI。需要授权或被 Hook 拦下时，带上提示停下，不绕行。**绝不自行合并 PR 或直推默认分支。**
 
 ## 收到打回
 

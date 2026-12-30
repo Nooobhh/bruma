@@ -78,6 +78,22 @@ export function decisions(now, storePath) {
     }
     return changed
   }
+  // 补发与合并前裁决分开，GitHub 状态不能替代本机凭据。先落盘再让在途计划读到。
+  function backfill(binding) {
+    const item = choices.get(binding)
+    if (item?.kind === 'backfill' && item.choice === 'approve' && item.expires > now()) return item
+  }
+  function saveBackfill(item) {
+    prune()
+    const next = new Map(choices).set(item.binding, item)
+    saveStore(storePath, next)
+    choices.set(item.binding, item)
+  }
+  function confirmBackfill({ repo, branch, merge, environment, revision, number, backfill: binding }) {
+    if (!binding || backfill(binding)) throw Error('补发确认无效或已确认')
+    saveBackfill({ id: randomUUID(), kind: 'backfill', choice: 'approve', binding, repo, branch, merge, environment: environment ?? 'default',
+      revision, number, decidedAt: new Date(now()).toISOString(), expires: now() + 24 * 3600_000 })
+  }
   function decide(task, id, choice) {
     if (task.state !== 'manual' || !id || task.decision?.id !== id || !['approve', 'reject'].includes(choice)) throw Error('不是当前待裁决项')
     if (now() >= task.decision.expires) throw Error('裁决已过期，请重新核对')
@@ -150,5 +166,5 @@ export function decisions(now, storePath) {
     prune()
     return [...choices.values()]
   }
-  return { gate, decide, list }
+  return { gate, decide, list, backfill, confirmBackfill, saveBackfill }
 }

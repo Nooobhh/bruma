@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { acquireLocalLock } from '../../mac/cli/boxci-lock.mjs'
 
 const cli = fileURLToPath(new URL('../../bin/boxci.mjs', import.meta.url))
 
@@ -109,4 +110,15 @@ test('接管死亡 PID 的旧锁，释放时不能删掉同 PID 的新 token', a
   const next = run('probe')
   assert.equal(await next.done, 0, next.output())
   assert.equal(readFileSync(lock, 'utf8'), '')
+})
+
+test('非 macOS 接管死进程锁并关闭文件描述符', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'boxci-lock-portable-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const lock = join(home, 'local.lock')
+  writeFileSync(lock, JSON.stringify({ pid: 99999999, token: 'dead' }))
+  const release = await acquireLocalLock({ home, project: 'sample', stages: ['test'], source: 'cli', platform: 'linux', intervalMs: 10 })
+  assert.equal(JSON.parse(readFileSync(lock, 'utf8')).pid, process.pid)
+  release()
+  assert.equal(existsSync(lock), false)
 })

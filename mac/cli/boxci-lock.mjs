@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const O_EXLOCK = 0x20
-const isMac = process.platform === 'darwin'
+const macOS = process.platform === 'darwin'
 
 export class LocalLockTimeout extends Error {}
 
@@ -19,7 +19,8 @@ function metadata(file) {
 }
 
 /** macOS 内核锁会随进程退出自动释放；锁文件保留，避免 unlink 与下一位持锁者竞态。 */
-export async function acquireLocalLock({ home, project, stages, source, waitMs = 60 * 60 * 1000, intervalMs = 1000, onWait = () => {} }) {
+export async function acquireLocalLock({ home, project, stages, source, platform = process.platform, waitMs = 60 * 60 * 1000, intervalMs = 1000, onWait = () => {} }) {
+  const macOS = platform === 'darwin'
   const file = join(home, 'local.lock')
   const deadline = Date.now() + waitMs
   let told = false
@@ -27,7 +28,7 @@ export async function acquireLocalLock({ home, project, stages, source, waitMs =
     mkdirSync(home, { recursive: true })
     let fd
     let created = false
-    if (isMac) {
+    if (macOS) {
       try {
         fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NONBLOCK | O_EXLOCK, 0o600)
         try { created = readFileSync(file, 'utf8').length === 0 } catch {}
@@ -49,28 +50,31 @@ export async function acquireLocalLock({ home, project, stages, source, waitMs =
         return () => {
           const current = metadata(file)
           if (current?.pid === holder.pid && current?.token === holder.token) {
-            if (isMac) ftruncateSync(fd, 0)
+            if (macOS) ftruncateSync(fd, 0)
             else rmSync(file, { force: true })
           }
-          if (isMac) closeSync(fd)
+          closeSync(fd)
         }
       }
     }
     let holder = metadata(file)
-    if (isMac && holder?.pid && !alive(holder.pid)) {
+    if (holder?.pid && !alive(holder.pid)) {
       const current = metadata(file)
       if (JSON.stringify(current) === JSON.stringify(holder)) {
-        let fd
-        try { fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK | O_EXLOCK) }
-        catch (error) {
-          if (error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK') continue
-          throw error
+        if (!macOS) rmSync(file, { force: true })
+        else {
+          let fd
+          try { fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK | O_EXLOCK) }
+          catch (error) {
+            if (error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK') continue
+            throw error
+          }
+          try {
+            const locked = metadata(file)
+            if (JSON.stringify(locked) === JSON.stringify(holder)) ftruncateSync(fd, 0)
+            holder = metadata(file)
+          } finally { closeSync(fd) }
         }
-        try {
-          const locked = metadata(file)
-          if (JSON.stringify(locked) === JSON.stringify(holder)) ftruncateSync(fd, 0)
-          holder = metadata(file)
-        } finally { closeSync(fd) }
       }
     }
     if (Date.now() >= deadline) throw new LocalLockTimeout(`等了太久，本机 boxci 一直被进程 ${holder?.pid ?? '未知'} 占着`)

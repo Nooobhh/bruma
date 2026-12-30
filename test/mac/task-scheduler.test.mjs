@@ -73,6 +73,34 @@ test('发现：非 main、分页、普通草稿和 fork/工单过滤；状态跨
   assert.equal(resumePull(new Map([['bruma/review', { state: 'failure', description: '超过轮数，交给人' }]])).state, 'manual')
 })
 
+test('扫描跳过基线落后的 PR，清理旧任务并继续处理后续 PR 和新合入的发布', testOptions, async t => {
+  const { state, make, drain } = fixture(t)
+  const runs = [], next = sha(801)
+  state.pulls = [pr(1)]
+  state.statuses[sha(1)] = [{ context: 'bruma/confirm', state: 'pending' }]
+  const queue = make({ ship: ({ task }) => [step('执行', () => { runs.push(task.number ?? task.merge) })] })
+  assert.equal((await drain(queue)).find(task => task.number === 1).state, 'manual')
+
+  state.base = next
+  state.pulls.push({ ...pr(2), base: { ref: branch, sha: next } })
+  state.commits[next] = { sha: next, files: [{ filename: 'code' }], parents: [{ sha: base }] }
+  state.merged[next] = [{ ...pr(3), state: 'closed', merged_at: '2021-01-01T00:00:00Z', merge_commit_sha: next }]
+  state.statuses[sha(3)] = [{ context: 'bruma/review', state: 'success' }, { context: 'bruma/check', state: 'success' }]
+  const tasks = await drain(queue)
+  assert.deepEqual(runs, [2, next])
+  assert.deepEqual(tasks.map(task => [task.number ?? task.merge, task.state]), [[2, 'success'], [next, 'success']])
+  assert.deepEqual(queue.status().branches[repo], { branch, base: next })
+})
+
+for (const field of ['head', 'base']) test(`扫描遇到无效的 PR ${field} SHA 仍报错`, testOptions, async t => {
+  const { state, make, project } = fixture(t)
+  state.pulls[0].base.sha = sha(799)
+  state.pulls[0][field].sha = 'invalid'
+  const queue = make()
+  assert.match((await queue.scan([project]))[0].error, /PR #1/)
+  assert.deepEqual(queue.status().tasks, [])
+})
+
 test('off 发生在整页草稿返回时：停止后续远端请求，不等所有分页读完', testOptions, async t => {
   const { project, request, state, enabled, make } = fixture(t)
   state.pulls = Array(100).fill({ ...pr(1), draft: true })
@@ -279,6 +307,22 @@ function glimpse(state) {
       isDraft: p.draft, updatedAt: p.updatedAt, labels: { nodes: p.labels ?? [] } })),
   } }
 }
+
+test('批量探测：只有 PR 基线追上默认分支时，下一轮恢复调度', testOptions, async t => {
+  const { state, make, drain } = fixture(t)
+  state.pulls = [pr(1)]
+  state.pulls[0].base.sha = sha(799)
+  state.statuses[base] = published
+  const runs = []
+  const queue = make({ request: async (route, { query }) => {
+    const r0 = glimpse(state)
+    if (query.includes('baseRefOid')) r0.pullRequests.nodes[0].baseRefOid = state.pulls[0].base.sha
+    return { data: { r0 } }
+  }, ship: ({ task }) => [step('检查', () => { runs.push(task.number) }, 'ci')] })
+  await drain(queue); assert.deepEqual(runs, [])
+  state.pulls[0].base.sha = base
+  await drain(queue); assert.deepEqual(runs, [1])
+})
 
 test('批量探测：16 个各有两个未变化 PR 的项目，按 90 秒一轮，整小时只兜底细查一次', { timeout: 15000 }, async t => {
   const { state, project, config, make, request } = fixture(t)

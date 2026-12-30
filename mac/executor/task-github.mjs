@@ -27,7 +27,7 @@ export async function activity(projects, request = github) {
   const commit = 'oid status { contexts { id } }'
   const fields = `defaultBranchRef { name target { ... on Commit { ${commit} } } }
     pullRequests(states: OPEN, first: 50) { pageInfo { hasNextPage } nodes {
-      number baseRefName headRefOid isDraft updatedAt labels(first: 10) { nodes { name } }
+      number baseRefName baseRefOid headRefOid isDraft updatedAt labels(first: 10) { nodes { name } }
       comments(last: 1) { nodes { id updatedAt } } commits(last: 1) { nodes { commit { ${commit} } } }
     } }`
   const query = `query { ${projects.map(({ repo }, i) => {
@@ -111,7 +111,8 @@ export function taskSource(project, request = github, validate) {
   async function* pulls(target) {
     for await (const pr of pages(`/pulls?state=open&base=${encodeURIComponent(target.branch)}`)) {
       if (pr.state !== 'open' || !eligible(repo, pr, target.branch)) continue
-      if (!id(pr.head.sha) || pr.base.sha !== target.base) throw new Error(`PR #${pr.number} 的提交与默认分支不一致`)
+      if (!id(pr.head.sha) || !id(pr.base.sha)) throw new Error(`PR #${pr.number} 的头提交或基准提交无效`)
+      if (pr.base.sha !== target.base) continue
       yield { ...target, kind: 'pr', number: pr.number, head: pr.head.sha }
     }
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -553,9 +553,48 @@ async function compare(f, path, name, content) {
   assert.match(f.comments[0].body, /基线 failed，合并 passed/)
 }
 
+function vitestModules(root) {
+  const entry = 'vitest/vitest.mjs'
+  const hasVitest = dir => statSync(join(dir, entry), { throwIfNoEntry: false })?.isFile()
+  const local = join(root, 'node_modules')
+  if (hasVitest(local)) return local
+  const env = { ...process.env }
+  for (const key of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[key]
+  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, env, encoding: 'utf8' })
+  const common = git.status === 0 ? git.stdout.trim() : ''
+  if (basename(common) === '.git') {
+    const main = join(dirname(common), 'node_modules')
+    if (hasVitest(main)) return main
+  }
+  throw new Error(`找不到 node_modules/${entry}，请在当前检出或主仓运行 npm ci`)
+}
+
+test('Vitest 依赖：worktree 缺入口时回退到主仓，本地完整时优先，两处都缺时报错', t => {
+  const { root, project, g } = fixture(t)
+  const checkout = join(root, 'checkout')
+  g('worktree', 'add', '-q', '--detach', checkout)
+  const main = join(realpathSync(project.path), 'node_modules'), local = join(checkout, 'node_modules')
+  mkdirSync(join(main, 'vitest'), { recursive: true })
+  writeFileSync(join(main, 'vitest/vitest.mjs'), '')
+  assert.equal(vitestModules(checkout), main)
+  const original = process.env, other = join(root, 'origin.git')
+  try {
+    process.env = { ...original, GIT_DIR: other, GIT_COMMON_DIR: other }
+    assert.equal(vitestModules(checkout), main)
+  } finally {
+    process.env = original
+  }
+  mkdirSync(join(local, 'vitest'), { recursive: true })
+  assert.equal(vitestModules(checkout), main)
+  writeFileSync(join(local, 'vitest/vitest.mjs'), '')
+  assert.equal(vitestModules(checkout), local)
+  for (const dir of [main, local]) rmSync(join(dir, 'vitest/vitest.mjs'))
+  assert.throws(() => vitestModules(checkout), /vitest\/vitest\.mjs.*npm ci/)
+})
+
 for (const web of [false, true]) test(`真实 Vitest：骨架、确认、双快照（${web ? 'web 子目录新增导出' : '根目录'}）`, async t => {
   const f = setup(t), dir = web ? 'web/.bruma/tests' : '.bruma/tests'
-  const modules = fileURLToPath(new URL('../../node_modules', import.meta.url))
+  const modules = vitestModules(fileURLToPath(new URL('../../', import.meta.url)))
   if (web) {
     f.put('value.mjs', 'export const value = 2\nexport function added() { return value }\n')
     f.task.head = f.commit('add export'); f.publish()

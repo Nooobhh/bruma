@@ -30,6 +30,8 @@ test('LaunchAgent：登录就起，崩了拉起、自己退出（菜单里点退
   const plist = launchAgent({ program: '/Users/a&b/Applications/Bruma.app/Contents/MacOS/Bruma.app', log: '/tmp/app.log' })
   assert.match(plist, new RegExp(`<key>Label</key><string>${APP_LABEL}</string>`))
   assert.match(plist, /<key>RunAtLoad<\/key><true\/>/)
+  assert.match(plist, /<key>ProcessType<\/key><string>Interactive<\/string>/)
+  assert.match(infoPlist(), /<key>NSAppSleepDisabled<\/key><true\/>/)
   assert.match(plist, /<key>KeepAlive<\/key><dict><key>SuccessfulExit<\/key><false\/><\/dict>/)
   assert.match(plist, /\/Users\/a&amp;b\/Applications/)
   for (const [name, text] of [['launchAgent', plist], ['infoPlist', infoPlist()]]) {

@@ -38,6 +38,6 @@ export function fixture(t, { conflict, ignored, lanes = { critical: ['value.mjs'
   put('.bruma/project.yml', source); put('.bruma/other', 'private')
   const project = { path, repo: 'example/sample', revision: digest(source), config: localConfig(source) }
   const task = { repo: project.repo, kind: 'pr', number: 1, branch: 'trunk', head, base }
-  const box = (entry, cwd, args, env) => runBox(entry, cwd, args, { ...env, HOME: root, PATH: `${root}/bin:${process.env.PATH}`, GIT_ALLOW_PROTOCOL: 'file' })
+  const box = (entry, cwd, args, env) => runBox(entry, cwd, args, { ...env, HOME: root, BOXCI_HOME: join(root, 'boxci'), PATH: `${root}/bin:${process.env.PATH}`, GIT_ALLOW_PROTOCOL: 'file' })
   return { root, project, task, put, commit, publish, g, guard: async () => {}, box, entry: fileURLToPath(new URL('../../bin/boxci.mjs', import.meta.url)) }
 }

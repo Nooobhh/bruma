@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { acquireLocalLock, LocalLockTimeout } from '../mac/cli/boxci-lock.mjs'
 import { UsageError, configFile, evaluationCommand, loadConfig, parseResult, planSteps, renderRoom, renderScript, runsLocally, summarize } from '../mac/cli/boxci.mjs'
 
 const HOME = process.env.BOXCI_HOME ?? join(homedir(), '.cache', 'boxci')
@@ -86,7 +86,7 @@ async function lock(box, waitMs = 60 * 60 * 1000) {
     if (!alive) { rmSync(file, { force: true }); continue }
     if (Date.now() > deadline) throw new BoxError(`等了太久，机器 ${box} 一直被进程 ${holder} 占着`)
     if (!told) { console.log(`机器 ${box} 正在跑另一轮（进程 ${holder}），排队等它结束`); told = true }
-    await sleep(5000)
+    await new Promise(resolve => setTimeout(resolve, 5000))
   }
 }
 
@@ -137,10 +137,17 @@ function follow(box, jobId, steps, logFile, verbose) {
   return watch(child, steps, logFile, verbose, () => { console.log('收到中断，正在停掉机器上的任务'); instabox(['jobs', 'kill', box, jobId]) })
 }
 /** 跟着一个进程的输出直到它结束。日志全量写进文件；屏幕上默认只显示每一步的开始和结果。 */
-function watch(child, steps, logFile, verbose, onInterrupt) {
+function watch(child, steps, logFile, verbose, onInterrupt, drainGroup = false) {
   return new Promise(resolve => {
     const log = createWriteStream(logFile)
-    process.once('SIGINT', onInterrupt)
+    let interrupted = false
+    const interrupt = () => {
+      if (interrupted) return
+      interrupted = true
+      onInterrupt()
+    }
+    process.once('SIGINT', interrupt)
+    process.once('SIGTERM', interrupt)
     let rest = ''
     const show = line => {
       const mark = /^::boxci:: (start|end) (\S+) (\d+)(?: (\d+) (\d+))?$/.exec(line)
@@ -160,9 +167,19 @@ function watch(child, steps, logFile, verbose, onInterrupt) {
     }
     child.stdout.setEncoding('utf8').on('data', feed)
     child.stderr.setEncoding('utf8').on('data', feed)
-    child.on('close', () => {
+    child.on('close', async () => {
       if (rest) show(rest)
-      process.removeListener('SIGINT', onInterrupt)
+      if (drainGroup) {
+        for (;;) {
+          try { process.kill(-child.pid, 0) } catch (error) {
+            if (error.code === 'ESRCH') break
+            throw error
+          }
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      }
+      process.removeListener('SIGINT', interrupt)
+      process.removeListener('SIGTERM', interrupt)
       log.end(resolve)
     })
   })
@@ -225,8 +242,12 @@ function finish(result, runDir, verbose) {
  * 不在你的工作目录里跑，没提交的改动、已有的 node_modules 都不会混进来。
  */
 async function runLocal({ root, config, name, steps, commit, version, options }) {
-  const work = mkdtempSync(join(tmpdir(), `boxci-${name}-`))
+  mkdirSync(HOME, { recursive: true })
+  const release = await acquireLocalLock({ home: HOME, project: name, stages: [...new Set(options.stages)], source: workerDir ? 'worker' : 'cli',
+    onWait: holder => console.log(`本机正由 ${holder?.source === 'worker' ? 'Bruma Worker' : '另一轮本机 boxci'} 运行项目 ${holder?.project ?? '未知'}（PID ${holder?.pid ?? '未知'}），正在排队等待`) })
+  let work
   try {
+    work = mkdtempSync(join(tmpdir(), `boxci-${name}-`))
     const runDir = runDirectory(name, commit)
     mkdirSync(join(work, 'src'))
     const startedAt = new Date().toISOString()
@@ -239,7 +260,10 @@ async function runLocal({ root, config, name, steps, commit, version, options })
     // 自成一个进程组：中断时连它起的命令一起结束。
     const { BRUMA_RUN_DIR, BRUMA_TEST_FILES, BRUMA_CONFIG_REVISION, ...env } = process.env
     const child = spawn('bash', [join(work, 'run.sh')], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
-    await watch(child, steps, log, options.verbose, () => { console.log('收到中断，正在停掉'); try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill() } })
+    await watch(child, steps, log, options.verbose, () => {
+      console.log('收到中断，正在停掉')
+      try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
+    }, true)
     const tsv = join(work, 'result.tsv')
     const summary = summarize(steps, parseResult(existsSync(tsv) ? readFileSync(tsv, 'utf8') : ''))
     const artifacts = []
@@ -262,7 +286,10 @@ async function runLocal({ root, config, name, steps, commit, version, options })
       }
     }
     return finish({ project: name, box: LOCAL, commit, version, stages: [...new Set(options.stages)], ...summary, artifacts, log, startedAt, finishedAt: new Date().toISOString() }, runDir, options.verbose)
-  } finally { rmSync(work, { recursive: true, force: true }) }
+  } finally {
+    if (work) rmSync(work, { recursive: true, force: true })
+    release()
+  }
 }
 
 async function run(options) {
@@ -278,7 +305,13 @@ async function run(options) {
   if (git(root, ['status', '--porcelain'])) console.log(`注意：工作区有没提交的改动，这一轮跑的是已提交的 ${commit}`)
   // 显式指定机器时，不沿用项目的 local 豁免。
   const target = options.box ? { box: options.box } : config
-  if (runsLocally(target, options.stages)) return runLocal({ root, config, name, steps, commit, version, options })
+  if (runsLocally(target, options.stages)) {
+    try { return await runLocal({ root, config, name, steps, commit, version, options }) }
+    catch (error) {
+      if (error instanceof LocalLockTimeout) throw new BoxError(error.message)
+      throw error
+    }
+  }
   const box = target.box
   const dir = `${REMOTE_ROOT}/${name}`
   const unlock = await lock(box)

@@ -33,10 +33,11 @@ bruma worker cicd status
 
 ```bash
 bruma ship owner/repo#123
+bruma retry owner/repo#123 --wait
 bruma worker cicd status
 ```
 
-`ship` 只交接已有 PR。回报 PR 链接和实际状态，不把入队说成已合并。只开 CI 不会合并，只有 CD 不跑 Bruma CI。需要授权或被 Hook 拦下时，带上提示停下，不绕行。**绝不自行合并 PR 或直推默认分支。**
+`ship` 只交接已有 PR。`retry` 仅供用户显式重跑同头提交的普通检查失败或评估执行错误，不改代码；评估断言打回、争议待裁决、人工确认和合并失败均不可重试。回报 PR 链接和实际状态，不把入队说成已完成。只开 CI 不会合并，只有 CD 不跑 Bruma CI。需要授权或被 Hook 拦下时，带上提示停下，不绕行。**绝不自行合并 PR 或直推默认分支。**
 
 ## 收到打回
 

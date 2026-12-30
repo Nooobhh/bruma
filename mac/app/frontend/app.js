@@ -24,11 +24,12 @@ function element(tag, className, text = '') {
 
 function taskRow(task) {
   const canDecide = !panel && task.state === 'manual' && task.decision?.id
-  const row = element(task.url && !canDecide ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
+  const canRetry = !panel && task.kind === 'pr' && task.retryable
+  const row = element(task.url && !canDecide && !canRetry ? 'button' : 'article', 'row task' + (canDecide ? ' task-manual' : ''))
   const copy = element('div', 'copy')
   const name = task.kind === 'pr' ? 'PR #' + task.number : '发布 · ' + task.merge.slice(0, 7)
-  const heading = canDecide && task.url ? element('button', 'task-link', name) : element('strong', '', name)
-  if (canDecide && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
+  const heading = (canDecide || canRetry) && task.url ? element('button', 'task-link', name) : element('strong', '', name)
+  if ((canDecide || canRetry) && task.url) heading.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
   copy.append(heading, element('p', '', task.repo))
   if (canDecide) {
     const detail = [task.decision.testId && '测试：' + task.decision.testId, task.decision.evidence].filter(Boolean).join(' · ')
@@ -59,6 +60,19 @@ function taskRow(task) {
     reject.addEventListener('click', () => void decide('reject'))
     actions.append(approve, reject)
     row.append(actions)
+  } else if (canRetry) {
+    const button = element('button', 'decision-approve', '重试')
+    button.addEventListener('click', async () => {
+      button.disabled = true
+      try {
+        await service('RetryTask', task.repo, task.key)
+        void refresh()
+      } catch (error) {
+        button.disabled = false
+        showError(error)
+      }
+    })
+    row.append(button)
   } else if (task.url) {
     row.addEventListener('click', () => service('OpenPullRequest', task.url).catch(showError))
   }

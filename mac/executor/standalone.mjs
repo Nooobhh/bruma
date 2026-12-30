@@ -38,6 +38,8 @@ export function standalone(path, settings, version, instance, { shared = schedul
     shared,
     ship: (project, target) => scheduler.ship(project, target),
     shipPull: (project, number) => scheduler.shipPull(project, number),
+  retryPull: (project, number) => scheduler.retryPull(project, number),
+  retry: (project, key) => scheduler.retry(project, key),
     decide: (project, key, id, choice) => scheduler.decide(project, key, id, choice),
     start() {
       let stopped = false, next, busy = false, again = false, pending
@@ -92,16 +94,22 @@ export function standalone(path, settings, version, instance, { shared = schedul
           if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
           return { task: await scheduler.decide(project, match.key, request.id, request.choice).done }
         }
-        if (request?.action !== 'ship' || typeof request.repo !== 'string') throw Error('Worker 请求无效')
+        if (!['ship', 'retry'].includes(request?.action) || typeof request.repo !== 'string') throw Error('Worker 请求无效')
         const repo = request.repo.toLowerCase()
         const { projects } = await discoverLocal(settings, { settingsPath: path })
         const project = projects.find(item => item.repo === repo && item.registered)
         if (!project) throw Error('项目未登记或配置无效，请先查看 bruma project list')
         if (configHint(project)) throw Error(configHint(project))
         if (!project.ci && !project.cd) throw Error('项目仅登记，未启用 CI/CD')
+        if (request.action === 'retry' && request.number === undefined && typeof request.key === 'string') {
+          const match = scheduler.status().tasks.find(task => task.repo === repo && task.key === request.key)
+          if (!match) throw Error('找不到可重试的当前任务')
+          const handle = scheduler.retry(project, request.key)
+          return request.wait === false ? await handle.queued : { task: await handle.done }
+        }
         if (request.number !== undefined) {
           if (!Number.isSafeInteger(request.number) || request.number <= 0) throw Error('PR 编号无效')
-          const handle = scheduler.shipPull(project, request.number)
+          const handle = request.action === 'retry' ? scheduler.retryPull(project, request.number) : scheduler.shipPull(project, request.number)
           return request.wait === false ? await handle.queued : { task: await handle.done }
         }
         if (typeof request.key !== 'string') throw Error('Worker 请求无效')

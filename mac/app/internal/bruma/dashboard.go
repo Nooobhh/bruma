@@ -65,15 +65,16 @@ type DashboardDecision struct {
 }
 
 type DashboardTask struct {
-	Key      string             `json:"key"`
-	Repo     string             `json:"repo"`
-	Kind     string             `json:"kind"`
-	Number   int                `json:"number"`
-	Merge    string             `json:"merge"`
-	State    string             `json:"state"`
-	Reason   string             `json:"reason"`
-	URL      string             `json:"url"`
-	Decision *DashboardDecision `json:"decision,omitempty"`
+	Key       string             `json:"key"`
+	Repo      string             `json:"repo"`
+	Kind      string             `json:"kind"`
+	Number    int                `json:"number"`
+	Merge     string             `json:"merge"`
+	State     string             `json:"state"`
+	Reason    string             `json:"reason"`
+	Retryable bool               `json:"retryable,omitempty"`
+	URL       string             `json:"url"`
+	Decision  *DashboardDecision `json:"decision,omitempty"`
 }
 
 type DashboardProblem struct {
@@ -194,6 +195,24 @@ func (s *DashboardService) projectRequest(path string, request map[string]any) (
 	request["path"] = filepath.Clean(path)
 	err := callWorkerTimeout(status.generation, request, &result, 75*time.Second)
 	return result.Project, err
+}
+
+func (s *DashboardService) RetryTask(repo, key string) (DashboardTask, error) {
+	var result struct {
+		Task DashboardTask `json:"task"`
+	}
+	if s.Problem != nil {
+		return result.Task, s.Problem
+	}
+	if strings.TrimSpace(repo) == "" || strings.TrimSpace(key) == "" {
+		return result.Task, fmt.Errorf("缺少重试目标")
+	}
+	status, _ := Probe(s.SettingsPath, s.Settings, s.Executor)
+	if status.Level == Down {
+		return result.Task, fmt.Errorf("本机 Worker 不在线")
+	}
+	err := callWorkerTimeout(status.generation, map[string]any{"action": "retry", "repo": strings.ToLower(repo), "key": key, "wait": false}, &result, 75*time.Second)
+	return result.Task, err
 }
 
 func (s *DashboardService) Decide(repo, key, id, choice string) (DashboardTask, error) {

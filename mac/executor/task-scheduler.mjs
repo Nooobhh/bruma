@@ -3,6 +3,8 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { admission, cicd, disabledReason, switchFile } from './local-projects.mjs'
 import { PROJECT_FILE } from './project.ts'
+import { REVIEW_STATUS, CONFIRM_STATUS } from './evidence.ts'
+import { mark, retryableContext } from './ci-evidence.mjs'
 import { activity, taskSource } from './task-github.mjs'
 
 export const scheduling = () => ({ active: new Map(), lookups: new Map(), lanes: new Map(), tasks: new Map(), branches: new Map() })
@@ -10,6 +12,11 @@ export const taskKey = t => t.kind === 'pr' ? `${t.repo}#${t.number}:${t.head}:$
 const stamp = file => statSync(file, { bigint: true, throwIfNoEntry: false })?.ctimeNs
 const paused = reason => ({ state: 'paused', reason })
 const cancelled = reason => ({ state: 'cancelled', reason })
+const retryable = (task, statuses) => {
+  const context = retryableContext(task, statuses)
+  const confirm = statuses.get(CONFIRM_STATUS), review = statuses.get(REVIEW_STATUS)
+  return !!context && (!confirm || confirm.state === 'success') && (!review || review.state !== 'failure')
+}
 const halt = result => { throw Object.assign(new Error(result.reason), { result }) }
 export function shipGate(path, ship) {
   const control = cicd(path)
@@ -78,27 +85,50 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
     if (task.kind === 'publish' && !(current.config.cd?.publish || current.config.cd?.version)) halt(cancelled('未配置发布'))
     const evidence = await remote.evidence(task, current.config, fresh, !!ship?.reconcileCD)
     valid(project, token)
-    // CI 的状态、评论和只建一次的原件都可逐笔对账；其他动作结果不明仍停下。
     const reconcileCI = task.kind === 'pr' && current.config.ci && ship?.reconcileCI
     const reconcileCD = current.config.cd && ship?.reconcileCD
+    task.retryable = retryable(task, evidence.statuses)
+    if (task.retryRequested) {
+      if (task.kind !== 'pr' || !reconcileCI) halt(paused('该任务没有可重试的 CI'))
+      const { statuses } = evidence
+      const context = retryableContext(task, statuses)
+      if (!retryable(task, statuses) || !context) {
+        halt(paused('仅可重试普通检查失败或评估执行错误；人工裁决和评估打回不可重试'))
+      }
+      const previous = statuses.get(context)
+      const description = `${mark(task)} 手动重试`
+      await guard()
+      task.uncertain = true
+      await remote.ci(task).status({ context, state: 'pending', description })
+      task.uncertain = false
+      statuses.set(context, { ...previous, state: 'pending', description })
+      evidence.result = undefined
+      task.retryRequested = false
+      task.retryable = false
+    }
+    // CI 的状态、评论和只建一次的原件都可逐笔对账；其他动作结果不明仍停下。
     if (reconcileCD) evidence.result = await reconcileCD(task, current, evidence, fresh)
     else if (reconcileCI) evidence.result = reconcileCI(task, current, evidence)
+    const finish = result => {
+      task.retryable = retryable(task, evidence.statuses)
+      return result
+    }
     if (evidence.result?.state === 'success') {
       task.uncertain = false
       // 步骤已返回不等于远端已有发布记录；只有对账成功才结束对新候选的跟踪。
       const info = branches.get(task.repo)
       if (task.kind === 'publish' && info?.candidate === task.merge) delete info.candidate
     }
-    if (evidence.result) return evidence.result
-    if (!ship) return paused(disabledReason)
-    if (!reconcileCI && !reconcileCD && task.uncertain) return { state: 'verify', reason: '上次动作结果不明，等待核对' }
-    if (!reconcileCI && !reconcileCD && task.succeeded) return { state: 'success', reason: task.succeeded }
+    if (evidence.result) return finish(evidence.result)
+    if (!ship) return finish(paused(disabledReason))
+    if (!reconcileCI && !reconcileCD && task.uncertain) return finish({ state: 'verify', reason: '上次动作结果不明，等待核对' })
+    if (!reconcileCI && !reconcileCD && task.succeeded) return finish({ state: 'success', reason: task.succeeded })
     await guard()
     // ship 只生成计划；一步一个动作。步骤内如有多次写入，每次通过 write 重新核验。
     const plan = await ship({ task: { ...task }, project: current, evidence, token,
       remote: task.kind === 'pr' && (reconcileCI || reconcileCD) ? remote.ci(task) : undefined,
       cd: reconcileCD ? remote.cd(task, current.config) : undefined })
-    if (!plan?.length) return paused('没有可执行步骤')
+    if (!plan?.length) return finish(paused('没有可执行步骤'))
     task.completed = []
     task.remaining = plan.map(step => step.name)
     for (const step of plan) {
@@ -120,7 +150,7 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       })
       if (outcome?.publishedSha) task.publishedSha = outcome.publishedSha
       task.uncertain = outcome?.state === 'verify' && (outcome.uncertain ?? true)
-      if (outcome?.state && outcome.state !== 'success') return outcome
+      if (outcome?.state && outcome.state !== 'success') return finish(outcome)
       task.completed.push(step.name)
       task.remaining.shift()
       // 关闸只能阻止后续动作，不能撤销已确认的末步写入。
@@ -128,21 +158,25 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       if (outcome?.remaining?.length) {
         update(task, outcome)
         valid(project, token)
-        return outcome
+        return finish(outcome)
       }
-      if (outcome?.finished) return { ...outcome, remaining: [] }
-      if (!task.remaining.length && outcome?.state === 'success') return outcome
+      if (outcome?.finished) return finish({ ...outcome, remaining: [] })
+      if (!task.remaining.length && outcome?.state === 'success') return finish(outcome)
     }
-    return { state: 'success', reason: '步骤已完成' }
+    return finish({ state: 'success', reason: '步骤已完成' })
   }
   // 直到同仓前一个任务结束才读取证据。占位和查重之间没有 await，热换也沿用同一张表。
   function submit(project, target, { fresh = false, lookup, token = epoch(project) } = {}) {
     const { repo, revision } = project
     const key = taskKey({ ...target, repo })
     const existing = active.get(key)
-    if (existing && existing.token === token && existing.task.revision === revision && !existing.stopped()) return existing
+    if (existing && existing.token === token && existing.task.revision === revision && !existing.stopped()) {
+      if (target.retryRequested) throw new Error('当前任务不可重试或正在执行')
+      return existing
+    }
     // 登记或加载批次已换：旧任务仍占着仓库链尾，新请求必须在它收尾后重新对账。
     const previous = tasks.get(key)
+    if (target.retryRequested && previous && !previous.retryable) throw new Error('当前任务不可重试或正在执行')
     const task = { ...target, repo, revision, key, ...(target.kind === 'pr' ? { url: `https://github.com/${repo}/pull/${target.number}` } : {}), state: 'queued', reason: '等候同仓任务', completed: [], remaining: [], writes: [] }
     const remote = lookup ?? source(project, () => valid(project, token))
     const done = (lanes.get(repo) ?? Promise.resolve()).then(async () => {
@@ -237,6 +271,34 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       if (!error.result || error.result.state === 'retry') throw error
     }
   }
+  function retry(project, key) {
+    const target = [...tasks.values()].find(item => item.repo === project.repo && item.key === key)
+    if (!target || target.kind !== 'pr') throw new Error('找不到可重试的当前任务')
+    return retryPull(project, target.number)
+  }
+  function retryPull(project, number) {
+    shipGate(path, ship)
+    if (stopped) throw new Error('执行方已停')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('PR 编号必须是正整数')
+    const token = epoch(project), lookupKey = `retry:${project.repo}#${number}:${token}:${project.revision}`
+    const existing = lookups.get(lookupKey)
+    if (existing && !existing.stopped()) return existing
+    const remote = source(project, () => valid(project, token))
+    const lookup = check(project, token).then(async current => {
+      const target = await remote.base()
+      const candidate = await remote.pull(target, number)
+      valid(project, token)
+      const accepted = submit(current, { ...candidate, retryRequested: true }, { lookup: remote, token })
+      return accepted
+    })
+    const queued = lookup.then(accepted => accepted.queued)
+    const done = lookup.then(accepted => accepted.done)
+    queued.catch(() => {}); done.catch(() => {})
+    const handle = { queued, done, token, stopped: () => stopped }
+    lookups.set(lookupKey, handle)
+    lookup.finally(() => { if (lookups.get(lookupKey) === handle) lookups.delete(lookupKey) }).catch(() => {})
+    return handle
+  }
   function shipPull(project, number) {
     shipGate(path, ship)
     if (stopped) throw new Error('执行方已停')
@@ -303,6 +365,8 @@ export function taskScheduler(path, settings, { shared = scheduling(), request, 
       return submit(project, target)
     },
     shipPull,
+    retryPull,
+    retry,
     status: () => ({ tasks: [...tasks.values()], branches: Object.fromEntries([...branches].filter(([, b]) => !b.unverified).map(([repo, { branch, base }]) => [repo, { branch, base }])) }),
     stop() { stopped = true },
     idle: () => active.size === 0 && lookups.size === 0,

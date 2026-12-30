@@ -113,6 +113,50 @@ func TestDashboardHiddenOrDisconnected(t *testing.T) {
 	}
 }
 
+func TestStandaloneRetryUsesWorker(t *testing.T) {
+	generation := "33333333-3333-4333-8333-333333333333"
+	directory := filepath.Join("/tmp", "bruma-"+generation)
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	listener, err := net.Listen("unix", filepath.Join(directory, "worker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		var request map[string]any
+		if json.NewDecoder(connection).Decode(&request) != nil || request["action"] != "retry" || request["repo"] != "example/demo" || request["key"] != "example/demo#1:h:b" || request["wait"] != false {
+			return
+		}
+		_, _ = io.WriteString(connection, `{"ok":true,"task":{"key":"example/demo#1:h:b","repo":"example/demo","kind":"pr","number":1,"state":"success","reason":"已重试"}}`)
+	}()
+	settingsPath := write(t, `{"repo":"/repo","worker":"worker","host":"host","log":"/log","node":"/node","mode":"standalone"}`)
+	settings, err := Load(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := &Child{Name: "worker", Path: "/bin/sleep", Args: []string{"30"}, Log: &lockedBuffer{}}
+	go child.Run()
+	defer child.Stop(time.Second)
+	eventually(t, "执行方启动", child.Running)
+	beat := fmt.Sprintf(`{"worker":"worker","host":"host","repo":"/repo","pid":%d,"parent":%d,"instance":"one","generation":%q,"heartbeat":%d,"version":"v1","scan":{"status":"ready","registered":1},"cicd":{"reason":"按项目配置运行 CI/CD","runnable":true}}`, child.PID(), os.Getpid(), generation, time.Now().UnixMilli())
+	if err := os.WriteFile(filepath.Join(filepath.Dir(settingsPath), "worker-health.json"), []byte(beat), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := &DashboardService{SettingsPath: settingsPath, Settings: settings, Executor: child, Visible: func(bool) bool { return true }}
+	task, err := service.RetryTask("example/demo", "example/demo#1:h:b")
+	if err != nil || task.State != "success" {
+		t.Fatalf("本机重试结果：%+v %v", task, err)
+	}
+}
+
 func TestStandaloneDecideUsesWorker(t *testing.T) {
 	generation := "22222222-2222-4222-8222-222222222222"
 	directory := filepath.Join("/tmp", "bruma-"+generation)

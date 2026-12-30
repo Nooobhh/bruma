@@ -220,6 +220,25 @@ test('无独立合并意图的历史 PR 只核对一次，无变化不每轮细�
   await f.scan(worker); assert.equal(f.state.requests, requests); assert.deepEqual(f.commands, [])
 })
 
+test('手动合入缺少 bruma/merge 时默认停住，用户绑定当前合入 SHA 后才补发', async t => {
+  const f = await merged(t)
+  f.statuses[f.task.head] = []
+  f.statuses[f.state.merged] = []
+  f.state.activity = { data: { r0: { defaultBranchRef: { name: 'trunk', target: { oid: f.state.merged } },
+    pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } } }
+  const worker = f.make()
+  const blocked = await f.scan(worker)
+  assert.equal(blocked.state, 'verify', JSON.stringify(blocked))
+  const row = worker.status().tasks.find(item => item.kind === 'publish')
+  assert.equal(row.state, 'verify'); assert.match(row.reason, /没有独立合并意图/); assert.ok(row.backfill)
+  assert.equal(f.state.merges, 1)
+  const handle = await worker.backfill(f.project, row.key, row.backfill)
+  const done = await handle.done
+  assert.equal(done.state, 'success', JSON.stringify(done))
+  assert.equal(f.state.merges, 1)
+  assert.ok(f.commands.includes('send'))
+})
+
 test('核验从目标检出运行，线上已有更新提交时单独记录实际版本，不调用发布', async t => {
   const f = await merged(t)
   const observed = 'a'.repeat(40)

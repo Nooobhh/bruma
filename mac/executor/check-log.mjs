@@ -36,9 +36,10 @@ export function publicSummary(output) {
     const code = /\berror (TS\d+)\b|^error\[(E\d+)\]|^(AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|panic|fatal|error|boxci)\b/.exec(title)
     if (code) { result.push(code[0]); continue }
     if (!/^(?:--- FAIL: |not ok \d+ |FAIL\s+|[×✗✕] |FAILED |test .+ \.\.\. FAILED$|npm ERR! |ERR_PNPM_)/.test(title)) continue
-    const name = title.replace(/ \([\d.]+m?s\)$/, '').slice(0, 160)
+    const pytest = /^FAILED\s+(\S+?)(?:\s+-.*)?$/.exec(title)
+    const name = (pytest ? `FAILED ${pytest[1]}` : title.replace(/ \([\d.]+m?s\)$/, '')).slice(0, 160)
     const lower = name.toLowerCase()
-    if (/[\x00-\x1f\x7f-\x9f]/.test(name) || unsafe.test(name) || credential.test(name) ||
+    if (/[\x00-\x1f\x7f-\x9f]/.test(name) || /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(name) || unsafe.test(name) || credential.test(name) ||
         (hostShort.length > 2 && lower.includes(hostShort)) || (host.length > hostShort.length && lower.includes(host))) continue
     result.push(name)
   }
